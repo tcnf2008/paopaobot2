@@ -30,6 +30,11 @@ import {
   shouldPersistToolResult,
   type ToolCallPlan
 } from "./tooling/registry.ts";
+import {
+  buildPlannerPromptPackage,
+  summarizePlannerPromptPackage,
+  type PlannerPromptPackage
+} from "./planning/prompt.ts";
 
 type ConversationRow = {
   id: string;
@@ -320,6 +325,12 @@ export class PaopaoRuntime {
     return () => {
       this.events.off("runtime-event", listener);
     };
+  }
+
+  getPlannerPromptPackage(input: { userPrompt: string }): PlannerPromptPackage {
+    return buildPlannerPromptPackage({
+      userPrompt: input.userPrompt
+    });
   }
 
   openWorkspace(rootPath: string): OpenWorkspaceResult {
@@ -1413,6 +1424,9 @@ export class PaopaoRuntime {
     let toolStep: TaskStepSnapshot | null = null;
     let invocation: ToolInvocationSnapshot | null = null;
     let toolStartedAt = 0;
+    const plannerPromptPackage = this.getPlannerPromptPackage({
+      userPrompt: input.prompt
+    });
 
     try {
       toolPlan = planToolPrompt(input.prompt, {
@@ -1421,13 +1435,16 @@ export class PaopaoRuntime {
 
       if (!toolPlan) {
         throw new Error(
-          "Unsupported command. Use one of: `Read <path> [--offset N] [--limit N]`, `Grep <pattern> [--path subdir]`, `Bash <command>`."
+          `Unsupported command. Available tools: ${plannerPromptPackage.availableToolNames.join(", ")}. Use one of: \`Read <path> [--offset N] [--limit N]\`, \`Grep <pattern> [--path subdir]\`, \`Bash <command>\`.`
         );
       }
 
       const completedPlanStep = this.updateStep(planStep.id, {
         status: "succeeded",
-        outputPreview: `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
+        outputPreview: [
+          summarizePlannerPromptPackage(plannerPromptPackage),
+          `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
+        ].join("\n")
       });
 
       this.emitEvent({

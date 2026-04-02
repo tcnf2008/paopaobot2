@@ -31,6 +31,18 @@ type GrepToolInput = {
   multiline?: boolean;
 };
 
+const GREP_TOOL_DESCRIPTION = `A powerful search tool built on ripgrep for searching inside the workspace.
+
+Usage:
+- Always prefer Grep for codebase search tasks instead of running grep or rg through Bash.
+- pattern uses ripgrep-compatible regex syntax.
+- path must be an absolute workspace path when provided.
+- Use glob or type to narrow the search scope before reading files.
+- output_mode controls the result shape: content returns matching lines, files_with_matches returns only matching file paths, count returns match counts.
+- Use head_limit and offset to page through large result sets.
+- Use multiline: true only when the pattern needs to match across line boundaries.
+- A common workflow is: Grep to find candidate files, then Read the exact file segments you need.`;
+
 function collectPattern(tokens: string[]): { pattern: string; remaining: string[] } | null {
   const flagStart = tokens.findIndex((token) => token.startsWith("-"));
   if (flagStart === 0) {
@@ -52,30 +64,87 @@ function collectPattern(tokens: string[]): { pattern: string; remaining: string[
 
 export const GrepTool = buildTool({
   name: "Grep",
-  description:
-    "Search for text in files inside the workspace using ripgrep-compatible parameters. file paths in results are absolute.",
+  description: GREP_TOOL_DESCRIPTION,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
-      pattern: { type: "string", description: "Regex or plain-text pattern to search for." },
-      path: { type: "string", description: "Absolute workspace path to search under." },
-      glob: { type: "string", description: "Optional glob filter, for example '**/*.ts'." },
+      pattern: {
+        type: "string",
+        description:
+          "Ripgrep-compatible regex or plain-text pattern to search for in file contents."
+      },
+      path: {
+        type: "string",
+        description:
+          "Absolute file or directory path to search under. Defaults to the workspace root when omitted."
+      },
+      glob: {
+        type: "string",
+        description:
+          "Optional glob filter, for example '*.js' or '**/*.tsx', to narrow which files are searched."
+      },
       output_mode: {
         type: "string",
         enum: ["content", "files_with_matches", "count"],
-        description: "Return matching content, filenames only, or just the count."
+        description:
+          "Result shape. content returns matching lines, files_with_matches returns matching file paths only, count returns match counts."
       },
-      "-B": { type: "integer", minimum: 0, description: "Context lines before a match." },
-      "-A": { type: "integer", minimum: 0, description: "Context lines after a match." },
-      "-C": { type: "integer", minimum: 0, description: "Context lines around a match." },
-      context: { type: "integer", minimum: 0, description: "Alias for -C." },
-      "-n": { type: "boolean", description: "Include line numbers." },
-      "-i": { type: "boolean", description: "Case-insensitive search." },
-      type: { type: "string", description: "File type filter supported by ripgrep, like 'ts'." },
-      head_limit: { type: "integer", minimum: 1, description: "Maximum matches or files returned." },
-      offset: { type: "integer", minimum: 0, description: "Skip the first N matches or files." },
-      multiline: { type: "boolean", description: "Enable multiline search mode." }
+      "-B": {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Number of context lines to show before each match. Only meaningful when output_mode is content."
+      },
+      "-A": {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Number of context lines to show after each match. Only meaningful when output_mode is content."
+      },
+      "-C": {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Number of context lines to show before and after each match. Alias of context."
+      },
+      context: {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Number of context lines to show before and after each match. Only meaningful when output_mode is content."
+      },
+      "-n": {
+        type: "boolean",
+        description:
+          "Whether to include line numbers in content results. Ignored for files_with_matches."
+      },
+      "-i": {
+        type: "boolean",
+        description: "Whether to perform a case-insensitive search."
+      },
+      type: {
+        type: "string",
+        description:
+          "Ripgrep file type filter such as 'ts', 'py', or 'rust'. Use this instead of a broad glob when possible."
+      },
+      head_limit: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Maximum number of result lines or file entries to return after applying offset. Defaults to 50 in this runtime."
+      },
+      offset: {
+        type: "integer",
+        minimum: 0,
+        description:
+          "Skip the first N result lines or file entries before applying head_limit. Useful for pagination."
+      },
+      multiline: {
+        type: "boolean",
+        description:
+          "Enable multiline matching when the pattern needs to span line boundaries. Leave false for normal single-line searches."
+      }
     },
     required: ["pattern"]
   },

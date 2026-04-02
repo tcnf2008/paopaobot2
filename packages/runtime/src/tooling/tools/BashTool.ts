@@ -13,6 +13,18 @@ type BashToolInput = {
   dangerouslyDisableSandbox?: boolean;
 };
 
+const BASH_TOOL_DESCRIPTION = `Execute a shell command inside the current workspace.
+
+Usage:
+- Use Bash for shell, git, build, test, and other command-line operations that are better expressed as terminal commands.
+- command should be the exact shell command to run.
+- The command runs with the workspace root as the current working directory.
+- Use description to record a short human-readable reason for the command when helpful.
+- Use timeout to bound long-running commands.
+- Do not append '&' for background execution. The run_in_background field is reserved for future support and should normally be left unset for now.
+- Prefer non-destructive commands unless the user has clearly asked for a destructive operation.
+- Some dangerous commands are blocked by the runtime.`;
+
 function parseBashCommand(argsText: string): BashToolInput | null {
   const trimmed = argsText.trim();
   if (!trimmed) {
@@ -86,29 +98,36 @@ function assertSafeBashCommand(command: string): void {
 
 export const BashTool = buildTool({
   name: "Bash",
-  description:
-    "Execute a shell command inside the current workspace. Use command plus optional timeout, description, or run_in_background.",
+  description: BASH_TOOL_DESCRIPTION,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
-      command: { type: "string", description: "The shell command to execute." },
+      command: {
+        type: "string",
+        description:
+          "The exact shell command to execute in the workspace root."
+      },
       timeout: {
         type: "integer",
         minimum: 1,
-        description: "Optional timeout in milliseconds."
+        description:
+          "Optional timeout in milliseconds. Use this to bound long-running commands."
       },
       description: {
         type: "string",
-        description: "Human-readable explanation of why the command is being run."
+        description:
+          "Short active-voice description of what the command does. Keep it brief for simple commands and use it when the shell command would be hard to understand at a glance."
       },
       run_in_background: {
         type: "boolean",
-        description: "Whether the command should be started in the background."
+        description:
+          "Reserved for background execution. Do not use '&' in command when setting this. This runtime does not execute background tasks yet, so normally leave it unset."
       },
       dangerouslyDisableSandbox: {
         type: "boolean",
-        description: "Compatibility field reserved for future sandbox control."
+        description:
+          "Compatibility field reserved for future sandbox control. Leave unset unless runtime policy explicitly requires it."
       }
     },
     required: ["command"]

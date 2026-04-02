@@ -11,29 +11,40 @@ type ReadToolInput = {
 
 const DEFAULT_LIMIT = 200;
 const MAX_SEGMENT_CHARS = 120_000;
+const READ_TOOL_DESCRIPTION = `Read a file from the local workspace filesystem.
+
+Usage:
+- The file_path parameter must be an absolute path, not a relative path.
+- By default this reads up to ${DEFAULT_LIMIT} lines starting from the beginning of the file.
+- Use offset and limit for targeted reads when you already know which section you need.
+- Prefer narrower reads for large files instead of repeatedly reading the whole file.
+- This tool only reads files, not directories.
+- Read results are not automatically persisted as large tool_result artifacts. If the requested segment is too large, narrow the read range instead.`;
 
 export const ReadTool = buildTool({
   name: "Read",
   aliases: [],
-  description:
-    "Read a file from the workspace. Use absolute file_path and optional offset/limit for segmented reads.",
+  description: READ_TOOL_DESCRIPTION,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       file_path: {
         type: "string",
-        description: "Absolute path to the file that should be read."
+        description:
+          "Absolute path to the file to read. Do not use a relative path."
       },
       offset: {
         type: "integer",
         minimum: 0,
-        description: "Zero-based starting line number."
+        description:
+          "Zero-based starting line number. Omit this to start from the beginning of the file."
       },
       limit: {
         type: "integer",
         minimum: 1,
-        description: "Maximum number of lines to return."
+        description:
+          "Maximum number of lines to return. Use this with offset for targeted reads of large files. Defaults to 200."
       }
     },
     required: ["file_path"]
