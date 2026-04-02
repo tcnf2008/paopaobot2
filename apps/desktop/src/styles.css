@@ -68,10 +68,12 @@ textarea {
 .workspace-placeholder,
 .task-goal,
 .task-summary,
+.tool-summary,
 .detail-summary,
 .step-kind,
 .step-preview,
 .empty-state,
+.empty-inline,
 .error-text {
   color: #bfd0f5;
 }
@@ -287,8 +289,25 @@ textarea {
   padding-left: 18px;
 }
 
+.tool-list {
+  margin: 12px 0 0;
+  padding-left: 0;
+  list-style: none;
+}
+
 .step-item + .step-item {
   margin-top: 12px;
+}
+
+.tool-item + .tool-item {
+  margin-top: 12px;
+}
+
+.tool-item {
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(8, 13, 25, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.1);
 }
 
 .empty-state {

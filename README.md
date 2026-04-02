@@ -21,3 +21,25 @@
 ## 可供参考的claude code 源码
 
 - claude code 源码： /Users/wanghaipeng/github_projects/claude_code_whp/src
+
+## 本地开发环境
+
+这个仓库当前是 `pnpm workspace + Electron + React + TypeScript + Node runtime` 的桌面应用基线，不是纯前端页面项目。
+
+推荐环境基线：
+
+- `Node.js 22.22.1`
+- `pnpm 10.8.1`
+- macOS 开发机建议先装好 Xcode Command Line Tools
+
+快速启动：
+
+```bash
+corepack enable
+nvm install
+nvm use
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+更多说明见 [开发环境搭建](./docs/development-environment.md)。

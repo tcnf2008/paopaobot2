@@ -39,6 +39,16 @@ export type TaskStepKind =
 
 export type TaskStepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
 export type TaskRunStatus = "running" | "succeeded" | "failed" | "cancelled";
+export type ToolInvocationStatus = "running" | "succeeded" | "failed" | "cancelled";
+export type ToolName =
+  | "Read"
+  | "Edit"
+  | "Write"
+  | "Bash"
+  | "Grep"
+  | "Glob"
+  | "WebFetch"
+  | "WebSearch";
 export type ArtifactKind =
   | "diff"
   | "file"
@@ -123,10 +133,28 @@ export interface ArtifactSnapshot {
   createdAt: string;
 }
 
+export interface ToolInvocationSnapshot {
+  id: string;
+  toolUseId: string;
+  taskId: string;
+  taskRunId: string;
+  stepId: string | null;
+  toolName: ToolName;
+  status: ToolInvocationStatus;
+  inputSummary: string;
+  outputPreview: string | null;
+  outputArtifactId: string | null;
+  errorText: string | null;
+  durationMs: number | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
 export interface TaskDetailSnapshot {
   task: TaskSummary;
   runs: TaskRunSnapshot[];
   steps: TaskStepSnapshot[];
+  tools: ToolInvocationSnapshot[];
   artifacts: ArtifactSnapshot[];
 }
 

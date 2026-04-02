@@ -3,7 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "packageManager": "pnpm@10.8.1",
+  "engines": {
+    "node": ">=22.22.1 <23",
+    "pnpm": "10.8.1"
+  },
   "scripts": {
+    "setup": "corepack pnpm install --frozen-lockfile",
     "dev": "corepack pnpm --filter @paopao/desktop dev",
     "build": "corepack pnpm --filter @paopao/desktop build",
     "typecheck": "corepack pnpm --filter @paopao/desktop typecheck"

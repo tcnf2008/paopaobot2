@@ -172,7 +172,7 @@ export function App() {
           <div className="eyebrow">泡泡Bot</div>
           <h1>Desktop MVP Slice</h1>
           <p className="sidebar-copy">
-            跑通第一条纵向切片：打开工作区、发消息、创建任务、事件回流、任务详情联动。
+            第二条切片已接入真实工具。当前支持 `Read`、`Grep`、`Bash`，并会把工具调用写入 SQLite。
           </p>
         </div>
 
@@ -216,7 +216,13 @@ export function App() {
           <div className="message-list">
             {messages.length === 0 ? (
               <div className="empty-state">
-                打开一个工作区，然后发一条消息。Runtime 会把消息、任务、运行和步骤都写入 SQLite。
+                打开一个工作区，然后试试：
+                <br />
+                `Read README.md`
+                <br />
+                `Grep 任务 --path docs`
+                <br />
+                `Bash pwd`
               </div>
             ) : null}
 
@@ -345,6 +351,34 @@ export function App() {
                       </li>
                     ))}
                   </ol>
+                </div>
+
+                <div className="detail-block">
+                  <h4>Tool Calls</h4>
+                  {taskDetail.tools.length === 0 ? (
+                    <div className="empty-inline">No tool invocation recorded yet.</div>
+                  ) : (
+                    <ul className="tool-list">
+                      {taskDetail.tools.map((tool) => (
+                        <li
+                          key={tool.id}
+                          className="tool-item"
+                        >
+                          <div className="step-head">
+                            <span>
+                              {tool.toolName} · {tool.status}
+                            </span>
+                            <span>{tool.durationMs ? `${tool.durationMs} ms` : "pending"}</span>
+                          </div>
+                          <div className="tool-summary">{tool.inputSummary}</div>
+                          {tool.outputPreview ? (
+                            <div className="step-preview">{tool.outputPreview}</div>
+                          ) : null}
+                          {tool.errorText ? <div className="error-text">{tool.errorText}</div> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </>
             ) : (

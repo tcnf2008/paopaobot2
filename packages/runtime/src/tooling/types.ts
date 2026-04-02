@@ -1,0 +1,73 @@
+import type { ArtifactKind, ToolName } from "@paopao/shared";
+
+export type JsonSchema =
+  | {
+      type: "object";
+      properties?: Record<string, JsonSchema>;
+      required?: string[];
+      additionalProperties?: boolean;
+      description?: string;
+    }
+  | {
+      type: "string" | "integer" | "number" | "boolean";
+      enum?: Array<string | number | boolean>;
+      description?: string;
+      minimum?: number;
+      maximum?: number;
+    };
+
+export type ModelToolDefinition = {
+  name: ToolName;
+  description: string;
+  input_schema: JsonSchema;
+};
+
+export type ToolCommandParseContext = {
+  workspaceRoot: string;
+};
+
+export type ToolExecutionContext = {
+  workspaceRoot: string;
+};
+
+export type PersistedToolResultRef = {
+  artifactId: string;
+  storageUri: string;
+  sizeBytes: number;
+  preview: string;
+  previewSizeBytes: number;
+};
+
+export type ToolExecutionOutput = {
+  rawOutputText: string;
+  preview: string;
+  mimeType: string;
+  artifactKind?: ArtifactKind;
+  llmContent: Record<string, unknown>;
+  buildPersistedLlmContent?: (persisted: PersistedToolResultRef) => Record<string, unknown>;
+};
+
+export type RuntimeTool<Name extends ToolName, Input extends Record<string, unknown>> = {
+  name: Name;
+  aliases: string[];
+  description: string;
+  inputSchema: JsonSchema;
+  maxResultSizeChars: number;
+  isReadOnly: boolean;
+  isDestructive: boolean;
+  isConcurrencySafe: boolean;
+  parseCommand: (argsText: string, context: ToolCommandParseContext) => Input | null;
+  getInputSummary: (input: Input) => string;
+  getStepTitle: (input: Input) => string;
+  execute: (input: Input, context: ToolExecutionContext) => Promise<ToolExecutionOutput>;
+};
+
+export type RuntimeToolAny = RuntimeTool<ToolName, any>;
+
+export type ToolCallPlan<Name extends ToolName = ToolName, Input extends Record<string, unknown> = Record<string, unknown>> = {
+  toolName: Name;
+  input: Input;
+  inputJson: string;
+  inputSummary: string;
+  stepTitle: string;
+};

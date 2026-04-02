@@ -1,0 +1,97 @@
+import type { ToolName } from "@paopao/shared";
+import { splitLeadingCommand } from "./common.ts";
+import { BashTool } from "./tools/BashTool.ts";
+import { GrepTool } from "./tools/GrepTool.ts";
+import { ReadTool } from "./tools/ReadTool.ts";
+import type {
+  ModelToolDefinition,
+  RuntimeToolAny,
+  ToolCallPlan,
+  ToolExecutionContext,
+  ToolExecutionOutput
+} from "./types.ts";
+export type { ToolCallPlan } from "./types.ts";
+
+const runtimeTools = [ReadTool, GrepTool, BashTool] satisfies RuntimeToolAny[];
+
+const toolByName = new Map<ToolName, RuntimeToolAny>(
+  runtimeTools.map((tool) => [tool.name, tool])
+);
+
+const toolByCommand = new Map<string, RuntimeToolAny>(
+  runtimeTools.flatMap((tool) => [tool.name, ...tool.aliases].map((name) => [name.toLowerCase(), tool] as const))
+);
+
+export function getRuntimeTools(): RuntimeToolAny[] {
+  return runtimeTools;
+}
+
+export function getModelToolDefinitions(): ModelToolDefinition[] {
+  return runtimeTools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.inputSchema
+  }));
+}
+
+export function getToolByName(toolName: ToolName): RuntimeToolAny {
+  const tool = toolByName.get(toolName);
+  if (!tool) {
+    throw new Error(`Unsupported tool: ${toolName}`);
+  }
+  return tool;
+}
+
+export function getToolInputSummary(toolName: ToolName, input: unknown): string {
+  const tool = toolByName.get(toolName);
+  if (!tool) {
+    return toolName;
+  }
+  return tool.getInputSummary(input as Record<string, unknown>);
+}
+
+export function shouldPersistToolResult(toolName: ToolName, outputText: string): boolean {
+  const tool = getToolByName(toolName);
+  return Number.isFinite(tool.maxResultSizeChars) && outputText.length > tool.maxResultSizeChars;
+}
+
+export function planToolPrompt(
+  prompt: string,
+  context: {
+    workspaceRoot: string;
+  }
+): ToolCallPlan | null {
+  const command = splitLeadingCommand(prompt);
+  if (!command) {
+    return null;
+  }
+
+  const tool = toolByCommand.get(command.commandName.toLowerCase());
+  if (!tool) {
+    return null;
+  }
+
+  const input = tool.parseCommand(command.argsText, {
+    workspaceRoot: context.workspaceRoot
+  });
+
+  if (!input) {
+    return null;
+  }
+
+  return {
+    toolName: tool.name,
+    input,
+    inputJson: JSON.stringify(input),
+    inputSummary: tool.getInputSummary(input),
+    stepTitle: tool.getStepTitle(input)
+  };
+}
+
+export async function executeToolPlan(
+  plan: ToolCallPlan,
+  context: ToolExecutionContext
+): Promise<ToolExecutionOutput> {
+  const tool = getToolByName(plan.toolName);
+  return tool.execute(plan.input, context);
+}

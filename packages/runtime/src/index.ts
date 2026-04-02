@@ -19,8 +19,17 @@ import type {
   TaskStepSnapshot,
   TaskSummary,
   TaskListInput,
+  ToolInvocationSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
+import {
+  executeToolPlan,
+  getToolByName,
+  getToolInputSummary,
+  planToolPrompt,
+  shouldPersistToolResult,
+  type ToolCallPlan
+} from "./tooling/registry.ts";
 
 type ConversationRow = {
   id: string;
@@ -83,6 +92,23 @@ type WorkspaceRow = {
   name: string;
   root_path: string;
   last_opened_at: string | null;
+};
+
+type ToolInvocationRow = {
+  id: string;
+  tool_use_id: string;
+  task_id: string;
+  task_run_id: string;
+  step_id: string | null;
+  tool_name: ToolInvocationSnapshot["toolName"];
+  status: ToolInvocationSnapshot["status"];
+  input_json: string;
+  output_json: string | null;
+  output_artifact_id: string | null;
+  error_text: string | null;
+  duration_ms: number | null;
+  started_at: string;
+  ended_at: string | null;
 };
 
 type RuntimeOptions = {
@@ -239,16 +265,48 @@ function mapStep(row: TaskStepRow): TaskStepSnapshot {
   };
 }
 
+function mapToolInvocation(row: ToolInvocationRow): ToolInvocationSnapshot {
+  const parsedInput = JSON.parse(row.input_json) as Record<string, unknown>;
+  const parsedOutput = row.output_json ? (JSON.parse(row.output_json) as Record<string, unknown>) : null;
+
+  return {
+    id: row.id,
+    toolUseId: row.tool_use_id,
+    taskId: row.task_id,
+    taskRunId: row.task_run_id,
+    stepId: row.step_id,
+    toolName: row.tool_name,
+    status: row.status,
+    inputSummary: getToolInputSummary(row.tool_name, parsedInput),
+    outputPreview:
+      parsedOutput && typeof parsedOutput.preview === "string"
+        ? parsedOutput.preview
+        : parsedOutput && typeof parsedOutput.raw_output_text === "string"
+          ? parsedOutput.raw_output_text.slice(0, 512)
+          : null,
+    outputArtifactId: row.output_artifact_id,
+    errorText: row.error_text,
+    durationMs: row.duration_ms,
+    startedAt: row.started_at,
+    endedAt: row.ended_at
+  };
+}
+
 export class PaopaoRuntime {
   private readonly db: DatabaseSync;
 
   private readonly events = new EventEmitter();
 
-  constructor(options: RuntimeOptions = {}) {
-    const dataRoot = options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME);
-    fs.mkdirSync(dataRoot, { recursive: true });
+  private readonly dataRoot: string;
 
-    const dbPath = path.join(dataRoot, "app.db");
+  constructor(options: RuntimeOptions = {}) {
+    this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
+    fs.mkdirSync(this.dataRoot, { recursive: true });
+    fs.mkdirSync(path.join(this.dataRoot, "tool-results"), { recursive: true });
+    fs.mkdirSync(path.join(this.dataRoot, "artifacts", "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(this.dataRoot, "tmp"), { recursive: true });
+
+    const dbPath = path.join(this.dataRoot, "app.db");
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA foreign_keys = ON;");
 
@@ -380,6 +438,31 @@ export class PaopaoRuntime {
       )
       .all(input.taskId) as TaskStepRow[];
 
+    const tools = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            tool_use_id,
+            task_id,
+            task_run_id,
+            step_id,
+            tool_name,
+            status,
+            input_json,
+            output_json,
+            output_artifact_id,
+            error_text,
+            duration_ms,
+            started_at,
+            ended_at
+          FROM tool_invocations
+          WHERE task_id = ?
+          ORDER BY started_at DESC
+        `
+      )
+      .all(input.taskId) as ToolInvocationRow[];
+
     const artifacts = this.db
       .prepare(
         `
@@ -412,6 +495,7 @@ export class PaopaoRuntime {
       task: mapTask(taskRow),
       runs: runs.map(mapRun),
       steps: steps.map(mapStep),
+      tools: tools.map(mapToolInvocation),
       artifacts: artifacts.map((artifact) => ({
         id: artifact.id,
         taskId: artifact.task_id,
@@ -931,6 +1015,323 @@ export class PaopaoRuntime {
     return mapRun(row);
   }
 
+  private createToolInvocation(input: {
+    taskId: string;
+    taskRunId: string;
+    stepId: string;
+    plan: ToolCallPlan;
+  }): ToolInvocationSnapshot {
+    const now = nowIso();
+    const invocationId = createId("toolinv");
+    const toolUseId = createId("toolu");
+    const tool = getToolByName(input.plan.toolName);
+
+    this.db
+      .prepare(
+        `
+          INSERT INTO tool_invocations (
+            id,
+            tool_use_id,
+            task_run_id,
+            task_id,
+            step_id,
+            tool_name,
+            status,
+            is_read_only,
+            is_destructive,
+            is_concurrency_safe,
+            input_json,
+            started_at,
+            created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
+        `
+      )
+      .run(
+        invocationId,
+        toolUseId,
+        input.taskRunId,
+        input.taskId,
+        input.stepId,
+        input.plan.toolName,
+        tool.isReadOnly ? 1 : 0,
+        tool.isDestructive ? 1 : 0,
+        tool.isConcurrencySafe ? 1 : 0,
+        input.plan.inputJson,
+        now,
+        now
+      );
+
+    const row = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            tool_use_id,
+            task_id,
+            task_run_id,
+            step_id,
+            tool_name,
+            status,
+            input_json,
+            output_json,
+            output_artifact_id,
+            error_text,
+            duration_ms,
+            started_at,
+            ended_at
+          FROM tool_invocations
+          WHERE id = ?
+        `
+      )
+      .get(invocationId) as ToolInvocationRow;
+
+    return mapToolInvocation(row);
+  }
+
+  private createArtifact(input: {
+    workspaceId: string;
+    taskId: string;
+    taskRunId: string;
+    kind: ArtifactSnapshot["kind"];
+    title: string;
+    storageUri: string;
+    mimeType: string;
+    sizeBytes: number;
+    metadataJson: string;
+  }): ArtifactSnapshot {
+    const artifactId = createId("art");
+    const now = nowIso();
+
+    this.db
+      .prepare(
+        `
+          INSERT INTO artifacts (
+            id,
+            workspace_id,
+            task_id,
+            task_run_id,
+            kind,
+            title,
+            storage_uri,
+            mime_type,
+            size_bytes,
+            metadata_json,
+            created_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `
+      )
+      .run(
+        artifactId,
+        input.workspaceId,
+        input.taskId,
+        input.taskRunId,
+        input.kind,
+        input.title,
+        input.storageUri,
+        input.mimeType,
+        input.sizeBytes,
+        input.metadataJson,
+        now
+      );
+
+    return {
+      id: artifactId,
+      taskId: input.taskId,
+      taskRunId: input.taskRunId,
+      kind: input.kind,
+      title: input.title,
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      createdAt: now
+    };
+  }
+
+  private persistToolResultFile(input: {
+    toolUseId: string;
+    outputText: string;
+    mimeType: string;
+  }): { storageUri: string; sizeBytes: number } {
+    const extension = input.mimeType === "application/json" ? "json" : "txt";
+    const tmpPath = path.join(this.dataRoot, "tmp", `${input.toolUseId}.${extension}.tmp`);
+    const finalPath = path.join(this.dataRoot, "tool-results", `${input.toolUseId}.${extension}`);
+
+    fs.writeFileSync(tmpPath, input.outputText, "utf8");
+    fs.renameSync(tmpPath, finalPath);
+
+    return {
+      storageUri: finalPath,
+      sizeBytes: Buffer.byteLength(input.outputText, "utf8")
+    };
+  }
+
+  private completeToolInvocationSuccess(input: {
+    invocationId: string;
+    toolUseId: string;
+    taskId: string;
+    taskRunId: string;
+    workspaceId: string;
+    plan: ToolCallPlan;
+    result: Awaited<ReturnType<typeof executeToolPlan>>;
+    durationMs: number;
+  }): { invocation: ToolInvocationSnapshot; artifact: ArtifactSnapshot | null } {
+    const isLarge = shouldPersistToolResult(input.plan.toolName, input.result.rawOutputText);
+    const now = nowIso();
+    let artifact: ArtifactSnapshot | null = null;
+    let outputArtifactId: string | null = null;
+    let outputJson: string;
+    const originalSizeBytes = Buffer.byteLength(input.result.rawOutputText, "utf8");
+    const previewSizeBytes = Buffer.byteLength(input.result.preview, "utf8");
+
+    if (isLarge) {
+      const persisted = this.persistToolResultFile({
+        toolUseId: input.toolUseId,
+        outputText: input.result.rawOutputText,
+        mimeType: input.result.mimeType
+      });
+
+      artifact = this.createArtifact({
+        workspaceId: input.workspaceId,
+        taskId: input.taskId,
+        taskRunId: input.taskRunId,
+        kind: input.result.artifactKind ?? "tool_result",
+        title: `${input.plan.toolName} result`,
+        storageUri: persisted.storageUri,
+        mimeType: input.result.mimeType,
+        sizeBytes: persisted.sizeBytes,
+        metadataJson: JSON.stringify({
+          toolName: input.plan.toolName,
+          originalSizeBytes: persisted.sizeBytes
+        })
+      });
+
+      outputArtifactId = artifact.id;
+      outputJson = JSON.stringify({
+        persisted: true,
+        artifact_id: artifact.id,
+        storage_uri: persisted.storageUri,
+        content_type: "application/json",
+        tool_result_content_type: input.result.mimeType,
+        original_size_bytes: persisted.sizeBytes,
+        preview_size_bytes: previewSizeBytes,
+        truncated: true,
+        preview: input.result.preview,
+        raw_output_text: null,
+        llm_content: input.result.buildPersistedLlmContent
+          ? input.result.buildPersistedLlmContent({
+              artifactId: artifact.id,
+              storageUri: persisted.storageUri,
+              sizeBytes: persisted.sizeBytes,
+              preview: input.result.preview,
+              previewSizeBytes
+            })
+          : input.result.llmContent
+      });
+    } else {
+      outputJson = JSON.stringify({
+        persisted: false,
+        content_type: "application/json",
+        tool_result_content_type: input.result.mimeType,
+        original_size_bytes: originalSizeBytes,
+        preview_size_bytes: previewSizeBytes,
+        truncated: false,
+        preview: input.result.preview,
+        raw_output_text: input.result.rawOutputText,
+        llm_content: input.result.llmContent
+      });
+    }
+
+    this.db
+      .prepare(
+        `
+          UPDATE tool_invocations
+          SET status = 'succeeded',
+              output_json = ?,
+              output_artifact_id = ?,
+              duration_ms = ?,
+              ended_at = ?
+          WHERE id = ?
+        `
+      )
+      .run(outputJson, outputArtifactId, input.durationMs, now, input.invocationId);
+
+    const row = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            tool_use_id,
+            task_id,
+            task_run_id,
+            step_id,
+            tool_name,
+            status,
+            input_json,
+            output_json,
+            output_artifact_id,
+            error_text,
+            duration_ms,
+            started_at,
+            ended_at
+          FROM tool_invocations
+          WHERE id = ?
+        `
+      )
+      .get(input.invocationId) as ToolInvocationRow;
+
+    return {
+      invocation: mapToolInvocation(row),
+      artifact
+    };
+  }
+
+  private completeToolInvocationFailure(input: {
+    invocationId: string;
+    errorText: string;
+    durationMs: number;
+  }): ToolInvocationSnapshot {
+    const now = nowIso();
+    this.db
+      .prepare(
+        `
+          UPDATE tool_invocations
+          SET status = 'failed',
+              error_text = ?,
+              duration_ms = ?,
+              ended_at = ?
+          WHERE id = ?
+        `
+      )
+      .run(input.errorText, input.durationMs, now, input.invocationId);
+
+    const row = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            tool_use_id,
+            task_id,
+            task_run_id,
+            step_id,
+            tool_name,
+            status,
+            input_json,
+            output_json,
+            output_artifact_id,
+            error_text,
+            duration_ms,
+            started_at,
+            ended_at
+          FROM tool_invocations
+          WHERE id = ?
+        `
+      )
+      .get(input.invocationId) as ToolInvocationRow;
+
+    return mapToolInvocation(row);
+  }
+
   private getWorkspaceIdForTask(taskId: string): string {
     const row = this.db
       .prepare(
@@ -955,6 +1356,16 @@ export class PaopaoRuntime {
     taskId: string;
     prompt: string;
   }): Promise<void> {
+    const workspaceRoot = this.db
+      .prepare(
+        `
+          SELECT root_path
+          FROM workspaces
+          WHERE id = ?
+        `
+      )
+      .get(input.workspaceId) as { root_path: string };
+
     const runningTask = this.updateTask(
       input.taskId,
       `
@@ -987,7 +1398,7 @@ export class PaopaoRuntime {
       taskRunId: run.id,
       stepIndex: 1,
       kind: "plan",
-      title: "Analyze goal and create execution plan"
+      title: "Parse the user request into a tool plan"
     });
 
     this.emitEvent({
@@ -998,127 +1409,274 @@ export class PaopaoRuntime {
       }
     });
 
-    await sleep(180);
+    let toolPlan: ToolCallPlan | null = null;
+    let toolStep: TaskStepSnapshot | null = null;
+    let invocation: ToolInvocationSnapshot | null = null;
+    let toolStartedAt = 0;
 
-    const completedPlanStep = this.updateStep(planStep.id, {
-      status: "succeeded",
-      outputPreview: "Parsed the chat request, created the main task, and prepared a minimal execution path."
-    });
+    try {
+      toolPlan = planToolPrompt(input.prompt, {
+        workspaceRoot: workspaceRoot.root_path
+      });
 
-    this.emitEvent({
-      eventType: "task.step.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: completedPlanStep
+      if (!toolPlan) {
+        throw new Error(
+          "Unsupported command. Use one of: `Read <path> [--offset N] [--limit N]`, `Grep <pattern> [--path subdir]`, `Bash <command>`."
+        );
       }
-    });
 
-    const toolStep = this.createStep({
-      taskId: input.taskId,
-      taskRunId: run.id,
-      stepIndex: 2,
-      kind: "tool",
-      title: "Persist task state into SQLite"
-    });
+      const completedPlanStep = this.updateStep(planStep.id, {
+        status: "succeeded",
+        outputPreview: `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
+      });
 
-    this.emitEvent({
-      eventType: "task.step.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: toolStep
+      this.emitEvent({
+        eventType: "task.step.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          step: completedPlanStep
+        }
+      });
+
+      toolStep = this.createStep({
+        taskId: input.taskId,
+        taskRunId: run.id,
+        stepIndex: 2,
+        kind: "tool",
+        title: toolPlan.stepTitle
+      });
+
+      this.emitEvent({
+        eventType: "task.step.created",
+        workspaceId: input.workspaceId,
+        payload: {
+          step: toolStep
+        }
+      });
+
+      invocation = this.createToolInvocation({
+        taskId: input.taskId,
+        taskRunId: run.id,
+        stepId: toolStep.id,
+        plan: toolPlan
+      });
+
+      toolStartedAt = Date.now();
+      const toolResult = await executeToolPlan(toolPlan, {
+        workspaceRoot: workspaceRoot.root_path
+      });
+      const durationMs = Date.now() - toolStartedAt;
+
+      const completedInvocation = this.completeToolInvocationSuccess({
+        invocationId: invocation.id,
+        toolUseId: invocation.toolUseId,
+        taskId: input.taskId,
+        taskRunId: run.id,
+        workspaceId: input.workspaceId,
+        plan: toolPlan,
+        result: toolResult,
+        durationMs
+      });
+
+      if (completedInvocation.artifact) {
+        this.emitEvent({
+          eventType: "artifact.created",
+          workspaceId: input.workspaceId,
+          payload: {
+            artifact: completedInvocation.artifact
+          }
+        });
       }
-    });
 
-    await sleep(180);
+      const completedToolStep = this.updateStep(toolStep.id, {
+        status: "succeeded",
+        outputPreview: toolResult.preview
+      });
 
-    const completedToolStep = this.updateStep(toolStep.id, {
-      status: "succeeded",
-      outputPreview: "Stored the workspace, conversation, task, run, and messages so the UI can recover from refresh."
-    });
+      this.emitEvent({
+        eventType: "task.step.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          step: completedToolStep
+        }
+      });
 
-    this.emitEvent({
-      eventType: "task.step.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: completedToolStep
+      const summaryStep = this.createStep({
+        taskId: input.taskId,
+        taskRunId: run.id,
+        stepIndex: 3,
+        kind: "summary",
+        title: "Return execution summary"
+      });
+
+      this.emitEvent({
+        eventType: "task.step.created",
+        workspaceId: input.workspaceId,
+        payload: {
+          step: summaryStep
+        }
+      });
+
+      const summaryText = [
+        `Executed ${toolPlan.toolName} successfully.`,
+        `Input: ${toolPlan.inputSummary}`,
+        `Preview:`,
+        toolResult.preview || "(no output)"
+      ].join("\n");
+
+      const completedSummaryStep = this.updateStep(summaryStep.id, {
+        status: "succeeded",
+        outputPreview: summaryText
+      });
+
+      this.emitEvent({
+        eventType: "task.step.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          step: completedSummaryStep
+        }
+      });
+
+      const completedRun = this.updateRun(run.id, "succeeded");
+      this.emitEvent({
+        eventType: "task.run.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          run: completedRun
+        }
+      });
+
+      const succeededTask = this.updateTask(
+        input.taskId,
+        `
+          UPDATE tasks
+          SET status = 'succeeded', output_summary = ?, completed_at = ?, updated_at = ?
+          WHERE id = ?
+        `,
+        [summaryText, nowIso(), nowIso(), input.taskId]
+      );
+
+      this.emitEvent({
+        eventType: "task.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          task: succeededTask
+        }
+      });
+
+      const assistantMessage = this.insertConversationMessage({
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        role: "assistant",
+        messageType: "summary",
+        contentText: summaryText
+      });
+
+      this.emitEvent({
+        eventType: "conversation.message.created",
+        workspaceId: input.workspaceId,
+        payload: {
+          message: assistantMessage
+        }
+      });
+    } catch (error) {
+      const errorText = error instanceof Error ? error.message : "Tool execution failed.";
+
+      if (toolPlan && toolStep && invocation) {
+        const failedInvocation = this.completeToolInvocationFailure({
+          invocationId: invocation.id,
+          errorText,
+          durationMs: toolStartedAt > 0 ? Date.now() - toolStartedAt : 0
+        });
+
+        const completedFailedToolStep = this.updateStep(toolStep.id, {
+          status: "failed",
+          outputPreview: errorText
+        });
+
+        this.emitEvent({
+          eventType: "task.step.updated",
+          workspaceId: input.workspaceId,
+          payload: {
+            step: completedFailedToolStep
+          }
+        });
+
+        if (failedInvocation.errorText) {
+          this.emitEvent({
+            eventType: "task.updated",
+            workspaceId: input.workspaceId,
+            payload: {
+              task: this.updateTask(
+                input.taskId,
+                `
+                  UPDATE tasks
+                  SET error_summary = ?, updated_at = ?
+                  WHERE id = ?
+                `,
+                [failedInvocation.errorText, nowIso(), input.taskId]
+              )
+            }
+          });
+        }
+      } else {
+        const failedPlanStep = this.updateStep(planStep.id, {
+          status: "failed",
+          outputPreview: errorText
+        });
+
+        this.emitEvent({
+          eventType: "task.step.updated",
+          workspaceId: input.workspaceId,
+          payload: {
+            step: failedPlanStep
+          }
+        });
       }
-    });
 
-    const summaryStep = this.createStep({
-      taskId: input.taskId,
-      taskRunId: run.id,
-      stepIndex: 3,
-      kind: "summary",
-      title: "Return a chat summary"
-    });
+      const failedRun = this.updateRun(run.id, "failed");
+      this.emitEvent({
+        eventType: "task.run.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          run: failedRun
+        }
+      });
 
-    this.emitEvent({
-      eventType: "task.step.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: summaryStep
-      }
-    });
+      const failedTask = this.updateTask(
+        input.taskId,
+        `
+          UPDATE tasks
+          SET status = 'failed', error_summary = ?, updated_at = ?
+          WHERE id = ?
+        `,
+        [errorText, nowIso(), input.taskId]
+      );
 
-    await sleep(220);
+      this.emitEvent({
+        eventType: "task.updated",
+        workspaceId: input.workspaceId,
+        payload: {
+          task: failedTask
+        }
+      });
 
-    const summaryText = `第一条纵向切片已经跑通：工作区已打开，用户消息已落库，主任务已创建并完成，当前链路的输入是“${input.prompt}”。下一步可以把这里的模拟执行替换成真实 Tool 调用和模型循环。`;
+      const assistantMessage = this.insertConversationMessage({
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        role: "assistant",
+        messageType: "summary",
+        contentText: `Task failed.\n${errorText}`
+      });
 
-    const completedSummaryStep = this.updateStep(summaryStep.id, {
-      status: "succeeded",
-      outputPreview: summaryText
-    });
-
-    this.emitEvent({
-      eventType: "task.step.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: completedSummaryStep
-      }
-    });
-
-    const completedRun = this.updateRun(run.id, "succeeded");
-    this.emitEvent({
-      eventType: "task.run.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        run: completedRun
-      }
-    });
-
-    const succeededTask = this.updateTask(
-      input.taskId,
-      `
-        UPDATE tasks
-        SET status = 'succeeded', output_summary = ?, completed_at = ?, updated_at = ?
-        WHERE id = ?
-      `,
-      [summaryText, nowIso(), nowIso(), input.taskId]
-    );
-
-    this.emitEvent({
-      eventType: "task.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        task: succeededTask
-      }
-    });
-
-    const assistantMessage = this.insertConversationMessage({
-      conversationId: input.conversationId,
-      taskId: input.taskId,
-      role: "assistant",
-      messageType: "summary",
-      contentText: summaryText
-    });
-
-    this.emitEvent({
-      eventType: "conversation.message.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        message: assistantMessage
-      }
-    });
+      this.emitEvent({
+        eventType: "conversation.message.created",
+        workspaceId: input.workspaceId,
+        payload: {
+          message: assistantMessage
+        }
+      });
+    }
   }
 }
 
