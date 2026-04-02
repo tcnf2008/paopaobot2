@@ -8,6 +8,10 @@
 - 关键用户流
 - 基础组件清单
 
+这里补充一个固定前提：
+
+- UI 不是直接面向模型回复，而是面向 harness 驱动的 `task / taskRun / attention / artifact` 控制面
+
 本文档的用途不是替代信息架构，而是把“该做哪些页面、先画哪些流、需要哪些组件”落成可直接进入线框和 Figma 的设计基线。
 
 本文档补充以下设计文档：
@@ -50,12 +54,17 @@
 - `diff` / `file` / `report` 作为结果产物默认上浮
 - `log` / `tool_result` / `transcript` 作为执行产物默认下沉
 
-7. 首版 Figma 视觉稿固定采用 `dark` 方向：
+7. Harness 控制面固定要求：
+- `resume` 与 `retry` 必须是两个独立动作
+- `waiting_user` / `blocked` 必须在界面中显示明确原因
+- `harness phase` 必须在 Task Card、Task List、Task Detail 至少一处稳定可见
+
+8. 首版 Figma 视觉稿固定采用 `dark` 方向：
 - 当前阶段先设计 dark 主题页面
 - 不要求首版同时产出 light 主题
 - 该约束用于首版视觉设计，不等于后续产品只支持 dark mode
 
-8. 首版 dark 视觉稿应满足：
+9. 首版 dark 视觉稿应满足：
 - 背景、容器、分隔层级必须清晰
 - 重点状态和主操作在深色背景下仍保持足够对比
 - 不依赖纯黑和纯白硬碰硬解决层级问题
@@ -143,6 +152,13 @@
 - 底部输入框
 - 发送中状态
 
+任务卡片至少还应包含：
+
+- `UI status`
+- `harness phase`
+- `attention` 标记
+- 主操作按钮：按状态显示 `查看` / `resume` / `retry`
+
 必须支持：
 
 - 发起一个新目标
@@ -185,6 +201,8 @@
 
 - 任务列表项
 - UI 状态标签
+- harness phase
+- attention reason
 - 来源
 - 执行模式
 - 当前主执行 Agent
@@ -197,6 +215,7 @@
 - 打开任务详情
 - 从任务跳回会话
 - 对失败任务执行重试
+- 对 `waiting_user` / `blocked` 任务执行继续处理
 - 对后台任务查看最近进度
 - 对定时任务查看 `next_run_at`
 
@@ -221,6 +240,10 @@
 - `task_completed`
 - `task_failed`
 - `info`
+
+其中：
+
+- 需要用户继续处理的任务，可先以高优先级 `info` 呈现
 
 必须包含：
 
@@ -288,6 +311,9 @@
 - goal
 - raw status
 - UI status
+- harness phase
+- attention reason
+- latest validation result
 - summary
 - latest run
 - trigger source
@@ -308,9 +334,16 @@
 6. `Artifacts`
 - 当前任务产物列表
 
+7. `Controls`
+- `resume`
+- `retry`
+- `open conversation`
+
 必须支持：
 
+- 查看当前 harness phase
 - 重试任务
+- 继续一个等待用户输入或阻塞解除后的任务
 - 查看失败原因
 - 打开任务产物
 - 跳回原会话
@@ -383,7 +416,7 @@
 用户在 Chat 输入目标
 -> assistant 进入处理态
 -> 消息流出现主任务卡片
--> 卡片状态更新为运行中
+-> 卡片状态与 harness phase 更新为运行中
 -> 用户可点开 Task Detail
 -> 任务完成
 -> assistant 返回总结
@@ -418,7 +451,7 @@
 用户进入 Tasks
 -> 筛选“失败”
 -> 打开某个任务详情
--> 查看失败原因 / 最近 run / steps
+-> 查看失败原因 / validation 结论 / 最近 run / steps
 -> 点击重试
 -> 生成新的 run
 -> 状态切回运行中
@@ -429,7 +462,25 @@
 - 失败原因要在 Overview 首屏可见
 - “重试”是首版高频动作，不能藏太深
 
-### 4.5 从 Task Detail 打开结果产物
+### 4.5 在 Tasks 中继续一个等待用户处理的任务
+
+```text
+用户进入 Tasks
+-> 筛选“待关注”
+-> 打开某个任务详情
+-> 看到 attention reason 与当前 harness phase
+-> 用户补充输入或确认已处理阻塞
+-> 点击 resume
+-> 原 taskRun 从 suspended 恢复
+-> 状态回到运行中
+```
+
+设计重点：
+
+- `resume` 必须和 `retry` 明确区分
+- 用户要先理解“为什么停住”，再执行继续
+
+### 4.6 从 Task Detail 打开结果产物
 
 ```text
 用户在 Chat 或 Tasks 打开 Task Detail
@@ -445,7 +496,7 @@
 - 任务详情和产物预览应共用同一右侧面板容器
 - 结果产物优先于执行产物展示
 
-### 4.6 查看定时任务状态
+### 4.7 查看定时任务状态
 
 ```text
 用户进入 Tasks
@@ -502,13 +553,17 @@
 - `TaskList`
 - `TaskListItem`
 - `TaskStatusBadge`
+- `HarnessPhaseBadge`
+- `AttentionReasonBadge`
 - `ExecutionModeBadge`
 - `AgentTag`
+- `ResumeButton`
 - `RetryButton`
 
 ### 5.5 Task Detail 组件
 
 - `TaskOverviewSection`
+- `TaskControlBar`
 - `TaskRunList`
 - `RunListItem`
 - `StepTimeline`
