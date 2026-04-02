@@ -818,11 +818,61 @@ MVP 只做两类保护：
 
 文档备注：
 
-MVP 的安全策略只适合个人本地实验和产品验证，不适合生产级开放发布。
+## 11. Prompt 设计与 LLM 交互机制 (参考 Claude Code)
 
-## 11. 技术栈建议
+为了实现类似 Claude Code 的高效率和低延迟交互，`paopaobot` 的 `Agent Harness` 在构建 Prompt 和进行 LLM 交互时应遵循以下最佳实践：
 
-### 11.1 客户端
+### 11.1 模块化系统提示词 (Modular System Prompt)
+
+系统提示词不应是一个巨大的硬编码字符串，而应由多个职责明确的模块动态组装：
+
+1. **角色定义**：明确 Agent 的身份（如 `Claude Code` 或 `paopaobot`）及其作为官方助理的定位。
+2. **任务准则 (Doing Tasks)**：包含具体的编码和行为规范，如：
+    - "简单优先"：不增加多余功能，不进行过度重构。
+    - "最小注释"：除非逻辑极其晦涩，否则不添加冗余注释。
+    - "验证优先"：在报告完成前必须运行测试或脚本验证结果。
+3. **工具使用指令**：针对每个工具提供专门的调用建议（如优先使用 `Read` 记录而不是 `cat` 命令）。
+4. **安全与风险控制**：定义高危操作的识别和用户确认逻辑。
+5. **语气与风格**：规定简洁、专业、无表情符号的输出建议。
+
+### 11.2 环境上下文自动注入 (Environment Injection)
+
+每一轮对话的 Prompt 都应自动包含最新的环境信息，使 Agent 能感知运行状态：
+
+- **工作目录 (CWD)**：Agent 当前操作的绝对路径。
+- **项目上下文**：是否为 Git 仓库、当前分支、Git 状态摘要。
+- **运行环境**：操作系统（macOS/Linux/Windows）、Shell 类型（zsh/bash）及当前使用的模型 ID。
+
+### 11.3 动态缓存边界 (Dynamic Caching Boundary)
+
+利用 Anthropic 等 LLM 供应商的 Prompt Caching 能力，优化长会话的性能：
+
+- **静态前缀**：将通用的角色定义、任务准则、工具说明等放在系统提示词的前部。
+- **边界标记**：插入 `SYSTEM_PROMPT_DYNAMIC_BOUNDARY` 标记，边界之前的内容在全局或组织范围内缓存。
+- **动态后缀**：将环境信息、特殊指令、内存快照等放在边界之后，避免由于细微环境变化导致整个系统提示词缓存失效。
+
+### 11.4 用户提示词预置增强 (User Prompt Prepending)
+
+在第一条用户消息前，由 Harness 自动注入一个特定的系统提醒 (`system-reminder`)：
+
+- **项目规则**：读取并注入工作区内的 `CLAUDE.md` 或类似约束文件。
+- **环境详情**：包括更详细的 Git diff 摘要或关键文件列表。
+- **引导性约束**：告知 Agent 如何正确利用注入的上下文，同时保持对用户原始意图的关注。
+
+### 11.5 自适应上下文管理 (Compaction)
+
+为了支持“无限对话”并控制成本，系统必须具备自动压缩能力：
+
+1. **微压缩 (Micro-compaction)**：
+    - 自动移除或折叠过长的工具执行结果（如编译输出、大文件读取内容）。
+    - 仅保留对决策有关键影响的片段。
+2. **自动压缩 (Auto-compact)**：
+    - 当对话接近上下文窗口限制时，启动背景 Agent 对早期历史进行摘要总结。
+    - 创建 `compact_boundary` 标记，后续回合仅携带摘要和该标记后的新消息，有效维持长期的任务连贯性。
+
+## 12. 技术栈建议
+
+### 12.1 客户端
 
 - `Electron`
 - `React`
@@ -830,27 +880,27 @@ MVP 的安全策略只适合个人本地实验和产品验证，不适合生产�
 - `Zustand`
 - `Vite`
 
-### 11.2 Runtime
+### 12.2 Runtime
 
 - `Node.js`
 - `TypeScript`
 - `Fastify` 或轻量 IPC 层
 - `Zod`
 
-### 11.3 数据层
+### 12.3 数据层
 
 - `SQLite` + `Drizzle ORM`
 
-### 11.4 浏览器层
+### 12.4 浏览器层
 
 - `Playwright`
 
-### 11.5 模型层
+### 12.5 模型层
 
 - Provider 抽象层
 - 支持 OpenAI / Anthropic / 兼容 OpenAI 协议模型
 
-## 12. 代码目录建议
+## 13. 代码目录建议
 
 建议从一开始就按“桌面壳 + runtime 内核 + harness 核心”拆分。
 
@@ -883,9 +933,9 @@ paopaobot/
 - `packages/browser-worker`: Playwright 执行器
 - `packages/model-gateway`: 模型供应商适配
 
-## 13. 核心事件流
+## 14. 核心事件流
 
-### 13.1 同步任务
+### 14.1 同步任务
 
 ```text
 User Input
@@ -899,7 +949,7 @@ User Input
   -> Memory Written
 ```
 
-### 13.2 后台任务
+### 14.2 后台任务
 
 ```text
 User Input
@@ -913,7 +963,7 @@ User Input
   -> User Opens Result
 ```
 
-### 13.3 定时任务
+### 14.3 定时任务
 
 ```text
 Schedule Trigger
@@ -928,9 +978,9 @@ Runtime 命令与事件的最小契约详见：
 
 - [Runtime API 与 Event Contract v0.1](/Users/wanghaipeng/github_projects/paopaobot2/docs/runtime-api-and-event-contract-v0.1.md)
 
-## 14. MVP 范围定义
+## 15. MVP 范围定义
 
-### 14.1 必做
+### 15.1 必做
 
 - 桌面 App 基础壳
 - Chat / Tasks / Inbox / Artifacts 四个一级视图
@@ -948,7 +998,7 @@ Runtime 命令与事件的最小契约详见：
 - 最小危险命令拦截
 - 同一条用户消息只关联一个主 Task
 
-### 14.2 可延后
+### 15.2 可延后
 
 - Playwright 基础浏览器工具
 - Browser Worker
@@ -962,7 +1012,7 @@ Runtime 命令与事件的最小契约详见：
 - 组织级连接器
 - 云同步
 
-## 15. 演进路线
+## 16. 演进路线
 
 ### Phase 1: Coding-first Desktop Assistant
 
@@ -1002,7 +1052,7 @@ Runtime 命令与事件的最小契约详见：
 - 工作流模板
 - 更强异步和通知体系
 
-## 16. 当前架构决策
+## 17. 当前架构决策
 
 本阶段固定以下架构决策：
 
@@ -1024,7 +1074,7 @@ Runtime 命令与事件的最小契约详见：
 16. Runtime 原始任务状态必须映射为更少的 UI 状态集合后再展示。
 17. `TaskRun` 是一次 harness attempt，可以挂起和恢复；只有真正 retry 才创建新的 run。
 
-## 17. 待确认问题
+## 18. 待确认问题
 
 以下问题不影响 v0.1 架构成立，但会影响后续实现细节：
 
@@ -1034,7 +1084,7 @@ Runtime 命令与事件的最小契约详见：
 4. 桌面 App 是否要求首版支持离线缓存和断点恢复。
 5. 后台任务是否需要系统级自启动和常驻托盘。
 
-## 18. 下一步建议
+## 19. 下一步建议
 
 建议按以下顺序推进：
 
