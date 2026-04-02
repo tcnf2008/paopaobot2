@@ -35,11 +35,8 @@ import {
   summarizePlannerPromptPackage,
   type PlannerPromptPackage
 } from "./planning/prompt.ts";
-import {
-  OpenAICompatiblePlanner,
-  readOpenAICompatiblePlannerConfig,
-  type OpenAICompatiblePlannerConfig
-} from "./model/openaiCompatiblePlanner.ts";
+import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
+import type { PlannerTrace } from "./model/types.ts";
 
 type ConversationRow = {
   id: string;
@@ -124,7 +121,7 @@ type ToolInvocationRow = {
 type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
-  llm?: Partial<OpenAICompatiblePlannerConfig>;
+  llm?: ModelGatewayOptions["llm"];
 };
 
 const APP_DIR_NAME = ".paopao";
@@ -310,7 +307,7 @@ export class PaopaoRuntime {
 
   private readonly dataRoot: string;
 
-  private readonly llmPlanner: OpenAICompatiblePlanner | null;
+  private readonly modelGateway: ModelGateway;
 
   constructor(options: RuntimeOptions = {}) {
     this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
@@ -327,8 +324,9 @@ export class PaopaoRuntime {
     const schemaSql = fs.readFileSync(schemaPath, "utf8");
     this.db.exec(schemaSql);
 
-    const llmConfig = readOpenAICompatiblePlannerConfig(options.llm);
-    this.llmPlanner = llmConfig ? new OpenAICompatiblePlanner(llmConfig) : null;
+    this.modelGateway = new ModelGateway({
+      llm: options.llm
+    });
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
@@ -936,10 +934,14 @@ export class PaopaoRuntime {
     update: {
       status: TaskStepSnapshot["status"];
       outputPreview: string;
+      outputData?: Record<string, unknown>;
     }
   ): TaskStepSnapshot {
     const now = nowIso();
-    const outputJson = JSON.stringify({ preview: update.outputPreview });
+    const outputJson = JSON.stringify({
+      preview: update.outputPreview,
+      ...(update.outputData ? { data: update.outputData } : {})
+    });
 
     this.db
       .prepare(
@@ -1439,20 +1441,25 @@ export class PaopaoRuntime {
       userPrompt: input.prompt
     });
     let plannerStatusLine = "Planner: local parser";
+    let plannerTrace: PlannerTrace | null = null;
 
     try {
-      if (this.llmPlanner) {
+      if (this.modelGateway.hasPlanner) {
         try {
-          const plannerDecision = await this.llmPlanner.plan({
+          const plannerDecision = await this.modelGateway.planWithTools({
             promptPackage: plannerPromptPackage,
             workspaceRoot: workspaceRoot.root_path
           });
 
-          if (plannerDecision.plan) {
-            toolPlan = plannerDecision.plan;
-            plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
-          } else {
-            plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call, fell back to local parser`;
+          if (plannerDecision) {
+            plannerTrace = plannerDecision.trace;
+
+            if (plannerDecision.plan) {
+              toolPlan = plannerDecision.plan;
+              plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
+            } else {
+              plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call, fell back to local parser`;
+            }
           }
         } catch (error) {
           plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
@@ -1477,7 +1484,14 @@ export class PaopaoRuntime {
           summarizePlannerPromptPackage(plannerPromptPackage),
           plannerStatusLine,
           `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
-        ].join("\n")
+        ].join("\n"),
+        outputData: {
+          planner_status: plannerStatusLine,
+          available_tools: plannerPromptPackage.availableToolNames,
+          selected_tool_name: toolPlan.toolName,
+          selected_input_json: toolPlan.inputJson,
+          planner_trace: plannerTrace
+        }
       });
 
       this.emitEvent({
@@ -1672,7 +1686,12 @@ export class PaopaoRuntime {
       } else {
         const failedPlanStep = this.updateStep(planStep.id, {
           status: "failed",
-          outputPreview: errorText
+          outputPreview: errorText,
+          outputData: {
+            planner_status: plannerStatusLine,
+            available_tools: plannerPromptPackage.availableToolNames,
+            planner_trace: plannerTrace
+          }
         });
 
         this.emitEvent({

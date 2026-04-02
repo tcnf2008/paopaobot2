@@ -1,6 +1,6 @@
 import type { ToolName } from "@paopao/shared";
-import type { PlannerPromptPackage } from "../planning/prompt.ts";
-import { createToolPlanFromInput, getToolByName, type ToolCallPlan } from "../tooling/registry.ts";
+import type { PlannerProvider, PlannerDecision, PlannerProviderRequest, PlannerTrace } from "../types.ts";
+import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
 
 export type OpenAICompatiblePlannerConfig = {
   baseUrl: string;
@@ -30,13 +30,6 @@ type OpenAICompatibleChatCompletionResponse = {
   };
 };
 
-export type PlannerDecision = {
-  plan: ToolCallPlan | null;
-  plannerLabel: string;
-  finishReason: string | null;
-  assistantText: string | null;
-};
-
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
@@ -61,7 +54,7 @@ export function readOpenAICompatiblePlannerConfig(
   };
 }
 
-export class OpenAICompatiblePlanner {
+export class OpenAICompatiblePlannerProvider implements PlannerProvider {
   private readonly config: OpenAICompatiblePlannerConfig;
 
   constructor(config: OpenAICompatiblePlannerConfig) {
@@ -72,10 +65,18 @@ export class OpenAICompatiblePlanner {
     return `LLM planner (${this.config.model})`;
   }
 
-  async plan(input: {
-    promptPackage: PlannerPromptPackage;
-    workspaceRoot: string;
-  }): Promise<PlannerDecision> {
+  async plan(input: PlannerProviderRequest): Promise<PlannerDecision> {
+    const requestTraceBase = {
+      provider: "openai-compatible",
+      model: this.config.model,
+      baseUrl: this.config.baseUrl,
+      workspaceRoot: input.workspaceRoot,
+      systemPrompt: input.promptPackage.systemPrompt,
+      userPrompt: input.promptPackage.userPrompt,
+      availableToolNames: input.promptPackage.availableToolNames,
+      toolDefinitionsJson: input.promptPackage.toolDefinitionsJson
+    } as const;
+
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -124,13 +125,23 @@ export class OpenAICompatiblePlanner {
 
     const firstChoice = payload.choices?.[0];
     const firstToolCall = firstChoice?.message?.tool_calls?.[0];
+    const trace: PlannerTrace = {
+      request: { ...requestTraceBase },
+      response: {
+        finishReason: firstChoice?.finish_reason ?? null,
+        assistantText: firstChoice?.message?.content ?? null,
+        selectedToolName: firstToolCall?.function?.name ?? null,
+        selectedArgumentsJson: firstToolCall?.function?.arguments ?? null
+      }
+    };
 
     if (!firstToolCall?.function?.name) {
       return {
         plan: null,
         plannerLabel: this.label,
         finishReason: firstChoice?.finish_reason ?? null,
-        assistantText: firstChoice?.message?.content ?? null
+        assistantText: firstChoice?.message?.content ?? null,
+        trace
       };
     }
 
@@ -156,7 +167,8 @@ export class OpenAICompatiblePlanner {
       }),
       plannerLabel: this.label,
       finishReason: firstChoice?.finish_reason ?? null,
-      assistantText: firstChoice?.message?.content ?? null
+      assistantText: firstChoice?.message?.content ?? null,
+      trace
     };
   }
 }
