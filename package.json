@@ -1,0 +1,11 @@
+{
+  "name": "paopaobot",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.8.1",
+  "scripts": {
+    "dev": "corepack pnpm --filter @paopao/desktop dev",
+    "build": "corepack pnpm --filter @paopao/desktop build",
+    "typecheck": "corepack pnpm --filter @paopao/desktop typecheck"
+  }
+}
