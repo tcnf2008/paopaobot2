@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
-import { ensureExistingFile, ensurePathInsideWorkspace, parseOptionalInt, tokenizeArgs, truncatePreview } from "../common.ts";
+import {
+  coerceOptionalInteger,
+  coerceRequiredString,
+  ensureExistingFile,
+  ensurePathInsideWorkspace,
+  parseOptionalInt,
+  tokenizeArgs,
+  truncatePreview
+} from "../common.ts";
 
 type ReadToolInput = {
   file_path: string;
@@ -82,6 +90,16 @@ export const ReadTool = buildTool({
       file_path: ensurePathInsideWorkspace(context.workspaceRoot, filePathToken),
       offset,
       limit
+    };
+  },
+  normalizeInput(input, context): ReadToolInput {
+    return {
+      file_path: ensurePathInsideWorkspace(
+        context.workspaceRoot,
+        coerceRequiredString(input.file_path, "file_path")
+      ),
+      offset: coerceOptionalInteger(input.offset, "offset"),
+      limit: coerceOptionalInteger(input.limit, "limit")
     };
   },
   getInputSummary(input): string {

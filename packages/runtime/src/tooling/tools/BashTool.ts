@@ -1,7 +1,14 @@
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
-import { tokenizeArgs, truncatePreview } from "../common.ts";
+import {
+  coerceOptionalBoolean,
+  coerceOptionalInteger,
+  coerceOptionalString,
+  coerceRequiredString,
+  tokenizeArgs,
+  truncatePreview
+} from "../common.ts";
 
 const execAsync = promisify(exec);
 
@@ -138,6 +145,18 @@ export const BashTool = buildTool({
   isConcurrencySafe: false,
   parseCommand(argsText): BashToolInput | null {
     return parseBashCommand(argsText);
+  },
+  normalizeInput(input): BashToolInput {
+    return {
+      command: coerceRequiredString(input.command, "command"),
+      timeout: coerceOptionalInteger(input.timeout, "timeout"),
+      description: coerceOptionalString(input.description, "description"),
+      run_in_background: coerceOptionalBoolean(input.run_in_background, "run_in_background"),
+      dangerouslyDisableSandbox: coerceOptionalBoolean(
+        input.dangerouslyDisableSandbox,
+        "dangerouslyDisableSandbox"
+      )
+    };
   },
   getInputSummary(input): string {
     return input.description ? `${input.description}: ${input.command}` : input.command;

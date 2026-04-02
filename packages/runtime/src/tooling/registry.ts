@@ -42,6 +42,27 @@ export function getToolByName(toolName: ToolName): RuntimeToolAny {
   return tool;
 }
 
+export function createToolPlanFromInput(
+  toolName: ToolName,
+  input: Record<string, unknown>,
+  context: {
+    workspaceRoot: string;
+  }
+): ToolCallPlan {
+  const tool = getToolByName(toolName);
+  const normalizedInput = tool.normalizeInput(input, {
+    workspaceRoot: context.workspaceRoot
+  });
+
+  return {
+    toolName: tool.name,
+    input: normalizedInput,
+    inputJson: JSON.stringify(normalizedInput),
+    inputSummary: tool.getInputSummary(normalizedInput),
+    stepTitle: tool.getStepTitle(normalizedInput)
+  };
+}
+
 export function getToolInputSummary(toolName: ToolName, input: unknown): string {
   const tool = toolByName.get(toolName);
   if (!tool) {
@@ -79,13 +100,7 @@ export function planToolPrompt(
     return null;
   }
 
-  return {
-    toolName: tool.name,
-    input,
-    inputJson: JSON.stringify(input),
-    inputSummary: tool.getInputSummary(input),
-    stepTitle: tool.getStepTitle(input)
-  };
+  return createToolPlanFromInput(tool.name, input, context);
 }
 
 export async function executeToolPlan(

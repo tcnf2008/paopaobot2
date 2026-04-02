@@ -15,6 +15,7 @@ function buildPlannerSystemPrompt(toolNames: string[]): string {
     "Your job is to choose the single best tool call for the user's immediate request.",
     "Prefer direct tool execution over narration.",
     "Only use a tool when its parameters can be filled precisely from the request and current workspace context.",
+    "Return at most one tool call.",
     "Use absolute paths for file-oriented tools.",
     "Use Read for reading exact file contents.",
     "Use Grep for searching across files before reading them.",

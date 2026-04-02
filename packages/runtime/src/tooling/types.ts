@@ -57,6 +57,7 @@ export type RuntimeTool<Name extends ToolName, Input extends Record<string, unkn
   isDestructive: boolean;
   isConcurrencySafe: boolean;
   parseCommand: (argsText: string, context: ToolCommandParseContext) => Input | null;
+  normalizeInput: (input: Record<string, unknown>, context: ToolCommandParseContext) => Input;
   getInputSummary: (input: Input) => string;
   getStepTitle: (input: Input) => string;
   execute: (input: Input, context: ToolExecutionContext) => Promise<ToolExecutionOutput>;

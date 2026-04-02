@@ -62,6 +62,62 @@ export function parseOptionalInt(value: string | undefined, flagName: string): n
   return parsed;
 }
 
+export function coerceRequiredString(value: unknown, fieldName: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`${fieldName} must be a non-empty string.`);
+  }
+
+  return value.trim();
+}
+
+export function coerceOptionalString(value: unknown, fieldName: string): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  return coerceRequiredString(value, fieldName);
+}
+
+export function coerceOptionalInteger(value: unknown, fieldName: string): number | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.trunc(value);
+  }
+
+  if (typeof value === "string") {
+    const parsed = Number.parseInt(value, 10);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+
+  throw new Error(`${fieldName} must be an integer.`);
+}
+
+export function coerceOptionalBoolean(value: unknown, fieldName: string): boolean | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (typeof value === "boolean") {
+    return value;
+  }
+
+  if (typeof value === "string") {
+    if (value === "true") {
+      return true;
+    }
+    if (value === "false") {
+      return false;
+    }
+  }
+
+  throw new Error(`${fieldName} must be a boolean.`);
+}
+
 export function splitLeadingCommand(prompt: string): { commandName: string; argsText: string } | null {
   const trimmed = prompt.trim();
   if (!trimmed) {
@@ -80,7 +136,9 @@ export function splitLeadingCommand(prompt: string): { commandName: string; args
 }
 
 export function ensurePathInsideWorkspace(workspaceRoot: string, targetPath: string): string {
-  const resolved = path.resolve(workspaceRoot, targetPath);
+  const resolved = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(workspaceRoot, targetPath);
   const relative = path.relative(workspaceRoot, resolved);
 
   if (relative.startsWith("..") || path.isAbsolute(relative)) {

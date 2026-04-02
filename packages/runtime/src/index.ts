@@ -35,6 +35,11 @@ import {
   summarizePlannerPromptPackage,
   type PlannerPromptPackage
 } from "./planning/prompt.ts";
+import {
+  OpenAICompatiblePlanner,
+  readOpenAICompatiblePlannerConfig,
+  type OpenAICompatiblePlannerConfig
+} from "./model/openaiCompatiblePlanner.ts";
 
 type ConversationRow = {
   id: string;
@@ -119,6 +124,7 @@ type ToolInvocationRow = {
 type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
+  llm?: Partial<OpenAICompatiblePlannerConfig>;
 };
 
 const APP_DIR_NAME = ".paopao";
@@ -304,6 +310,8 @@ export class PaopaoRuntime {
 
   private readonly dataRoot: string;
 
+  private readonly llmPlanner: OpenAICompatiblePlanner | null;
+
   constructor(options: RuntimeOptions = {}) {
     this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
     fs.mkdirSync(this.dataRoot, { recursive: true });
@@ -318,6 +326,9 @@ export class PaopaoRuntime {
     const schemaPath = resolveSchemaPath(options.repoRoot);
     const schemaSql = fs.readFileSync(schemaPath, "utf8");
     this.db.exec(schemaSql);
+
+    const llmConfig = readOpenAICompatiblePlannerConfig(options.llm);
+    this.llmPlanner = llmConfig ? new OpenAICompatiblePlanner(llmConfig) : null;
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
@@ -1427,11 +1438,32 @@ export class PaopaoRuntime {
     const plannerPromptPackage = this.getPlannerPromptPackage({
       userPrompt: input.prompt
     });
+    let plannerStatusLine = "Planner: local parser";
 
     try {
-      toolPlan = planToolPrompt(input.prompt, {
-        workspaceRoot: workspaceRoot.root_path
-      });
+      if (this.llmPlanner) {
+        try {
+          const plannerDecision = await this.llmPlanner.plan({
+            promptPackage: plannerPromptPackage,
+            workspaceRoot: workspaceRoot.root_path
+          });
+
+          if (plannerDecision.plan) {
+            toolPlan = plannerDecision.plan;
+            plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
+          } else {
+            plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call, fell back to local parser`;
+          }
+        } catch (error) {
+          plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
+        }
+      }
+
+      if (!toolPlan) {
+        toolPlan = planToolPrompt(input.prompt, {
+          workspaceRoot: workspaceRoot.root_path
+        });
+      }
 
       if (!toolPlan) {
         throw new Error(
@@ -1443,6 +1475,7 @@ export class PaopaoRuntime {
         status: "succeeded",
         outputPreview: [
           summarizePlannerPromptPackage(plannerPromptPackage),
+          plannerStatusLine,
           `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
         ].join("\n")
       });

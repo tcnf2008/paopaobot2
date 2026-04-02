@@ -3,6 +3,10 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
 import {
+  coerceOptionalBoolean,
+  coerceOptionalInteger,
+  coerceOptionalString,
+  coerceRequiredString,
   ensureExistingDirectory,
   ensurePathInsideWorkspace,
   parseOptionalInt,
@@ -231,6 +235,34 @@ export const GrepTool = buildTool({
     }
 
     return input;
+  },
+  normalizeInput(input, context): GrepToolInput {
+    const outputMode = coerceOptionalString(input.output_mode, "output_mode") as
+      | GrepOutputMode
+      | undefined;
+
+    if (outputMode && !["content", "files_with_matches", "count"].includes(outputMode)) {
+      throw new Error("output_mode must be one of: content, files_with_matches, count.");
+    }
+
+    return {
+      pattern: coerceRequiredString(input.pattern, "pattern"),
+      path: input.path
+        ? ensurePathInsideWorkspace(context.workspaceRoot, coerceRequiredString(input.path, "path"))
+        : undefined,
+      glob: coerceOptionalString(input.glob, "glob"),
+      output_mode: outputMode,
+      "-B": coerceOptionalInteger(input["-B"], "-B"),
+      "-A": coerceOptionalInteger(input["-A"], "-A"),
+      "-C": coerceOptionalInteger(input["-C"], "-C"),
+      context: coerceOptionalInteger(input.context, "context"),
+      "-n": coerceOptionalBoolean(input["-n"], "-n"),
+      "-i": coerceOptionalBoolean(input["-i"], "-i"),
+      type: coerceOptionalString(input.type, "type"),
+      head_limit: coerceOptionalInteger(input.head_limit, "head_limit"),
+      offset: coerceOptionalInteger(input.offset, "offset"),
+      multiline: coerceOptionalBoolean(input.multiline, "multiline")
+    };
   },
   getInputSummary(input): string {
     const scope = input.path ? path.relative(process.cwd(), input.path) || input.path : ".";

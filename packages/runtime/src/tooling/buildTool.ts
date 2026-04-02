@@ -11,6 +11,7 @@ type ToolDefinition<Name extends ToolName, Input extends Record<string, unknown>
   isDestructive?: boolean;
   isConcurrencySafe?: boolean;
   parseCommand: RuntimeTool<Name, Input>["parseCommand"];
+  normalizeInput?: RuntimeTool<Name, Input>["normalizeInput"];
   getInputSummary: RuntimeTool<Name, Input>["getInputSummary"];
   getStepTitle: RuntimeTool<Name, Input>["getStepTitle"];
   execute: RuntimeTool<Name, Input>["execute"];
@@ -25,6 +26,7 @@ export function buildTool<Name extends ToolName, Input extends Record<string, un
     isReadOnly: definition.isReadOnly ?? true,
     isDestructive: definition.isDestructive ?? false,
     isConcurrencySafe: definition.isConcurrencySafe ?? true,
+    normalizeInput: definition.normalizeInput ?? ((input) => input as Input),
     ...definition
   };
 }
