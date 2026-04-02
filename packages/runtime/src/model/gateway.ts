@@ -1,4 +1,11 @@
-import type { PlannerDecision, PlannerProvider, PlannerProviderRequest } from "./types.ts";
+import type {
+  PlannerDecision,
+  PlannerProvider,
+  PlannerProviderRequest,
+  SummaryDecision,
+  SummaryProvider,
+  SummaryProviderRequest
+} from "./types.ts";
 import {
   OpenAICompatiblePlannerProvider,
   readOpenAICompatiblePlannerConfig,
@@ -11,10 +18,13 @@ export type ModelGatewayOptions = {
 
 export class ModelGateway {
   private readonly plannerProvider: PlannerProvider | null;
+  private readonly summaryProvider: SummaryProvider | null;
 
   constructor(options: ModelGatewayOptions = {}) {
     const llmConfig = readOpenAICompatiblePlannerConfig(options.llm);
-    this.plannerProvider = llmConfig ? new OpenAICompatiblePlannerProvider(llmConfig) : null;
+    const provider = llmConfig ? new OpenAICompatiblePlannerProvider(llmConfig) : null;
+    this.plannerProvider = provider;
+    this.summaryProvider = provider;
   }
 
   get hasPlanner(): boolean {
@@ -27,5 +37,13 @@ export class ModelGateway {
     }
 
     return this.plannerProvider.plan(input);
+  }
+
+  async summarizeToolResult(input: SummaryProviderRequest): Promise<SummaryDecision | null> {
+    if (!this.summaryProvider) {
+      return null;
+    }
+
+    return this.summaryProvider.summarize(input);
   }
 }

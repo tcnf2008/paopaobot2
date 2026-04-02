@@ -25,6 +25,7 @@
 2. Runtime 可按结构化方式检索和加载
 3. 单个文件不失控，避免形成超长垃圾记忆
 4. Memory 能自然扩展成树状知识结构
+5. Memory 的读取与写入要能被 harness 明确控制，而不是由 Agent 任意扩写
 
 ## 3. 核心决策
 
@@ -343,6 +344,7 @@ mem_architecture_auth_session_rules.md
 - 记录文件位置
 - 记录层级关系
 - 支持检索排序
+- 支持 harness 判断哪些记忆应进入当前上下文
 
 ### 10.2 建议字段
 
@@ -375,22 +377,30 @@ mem_architecture_auth_session_rules.md
 
 ### 11.1 创建 Memory
 
-1. Runtime 生成 Memory 内容
-2. 计算正文字符数
-3. 如果正文 `<= 4000`
+1. Harness 在 validation 通过后决定是否生成长期 Memory
+2. Runtime 生成 Memory 内容
+3. 标记来源任务、来源 step 和来源摘要
+4. 计算正文字符数
+5. 如果正文 `<= 4000`
    - 写单文件
    - 写 `memories` 索引记录
-4. 如果正文 `> 4000`
+6. 如果正文 `> 4000`
    - 先按主题拆分
    - 写多个子文件
    - 再写主索引文件
    - 写多条 `memories` 索引记录
 
+补充约束：
+
+- 未经验证的中间猜测、失败推理和临时日志，不得直接写入长期 Memory
+- Task 失败时允许写任务级临时 Memory，但默认不升级为 workspace / user 级长期 Memory
+
 ### 11.2 读取 Memory
 
-1. 先从数据库按 `scope/tags/summary` 找候选
+1. Harness 的 `Context Builder` 先从数据库按 `scope/tags/summary` 找候选
 2. 优先读取 `index` 或 `single` 文件
 3. 如需细节，再按索引进入 `child` 文件
+4. 严禁默认一次性把整棵 Memory 树灌进模型上下文
 
 ### 11.3 更新 Memory
 
@@ -400,6 +410,14 @@ mem_architecture_auth_session_rules.md
 2. 判断是局部更新还是需要重构拆分
 3. 保持文件名和 id 尽量稳定
 4. 同步更新数据库索引
+
+### 11.4 Harness 使用边界
+
+固定边界：
+
+1. Agent 可以建议“写什么记忆”，但不能绕过 harness 直接落长期 Memory
+2. 是否读取哪些 Memory，由 harness 基于任务目标和上下文预算统一裁决
+3. 写入后的 Memory 必须能回溯到 `task_id` 或其他稳定来源
 
 ## 12. 检索策略
 

@@ -26,6 +26,7 @@
 3. 数据库存轻量元数据，不充当大对象仓库
 4. 桌面端可直接打开对应产物
 5. Runtime 崩溃或恢复后，结果仍可引用
+6. Artifact 与 tool result 的写入必须由 harness 统一裁决，成为可恢复的执行证据
 
 ## 3. 核心原则
 
@@ -50,6 +51,11 @@
 - 小结果：直接保存在 `tool_invocations.output_json`
 - 大结果：完整内容落盘，并创建 `artifacts` 记录
 - `tool_invocations.output_json` 只保留缩略结果
+
+补充边界：
+
+- Tool 本身只返回结果，不直接决定是否升级为 Artifact
+- 是否落盘、如何分类、何时暴露给 UI，由 harness 的 `Commit Pipeline` 统一决定
 
 ### 3.3 Read 工具特殊处理
 
@@ -321,6 +327,11 @@ art_01HXYZ-diff.patch
 
 不能反过来。
 
+并且：
+
+- 工具执行证据、校验证据、最终结果产物可以共用同一套持久化机制
+- 但其分类和曝光级别必须由 harness 统一控制
+
 ### 9.2 小结果写入顺序
 
 对于不需要持久化的小结果：
@@ -360,6 +371,10 @@ art_01HXYZ-diff.patch
 
 7. 如有需要，再把该 Artifact 提升为任务级产物
 - 让任务详情页可直接展示
+
+8. 如该结果被 validation 或 summary 明确引用
+- 在对应 `TaskStep.output_json` 中写入 Artifact 引用
+- 让 harness 恢复时能重建关键执行证据
 
 ### 9.4 失败处理
 

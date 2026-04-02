@@ -2,7 +2,7 @@
 
 ## 1. 文档目标
 
-本文档定义 `paopaobot` 的领域模型与 SQLite 数据库 schema v0.1，用于支撑桌面优先、Runtime 独立、任务为中心的数字助理系统。
+本文档定义 `paopaobot` 的领域模型与 SQLite 数据库 schema v0.1，用于支撑桌面优先、Runtime 独立、任务为中心、harness 驱动的数字助理系统。
 
 本文档是对 [系统架构文档 v0.1](/Users/wanghaipeng/github_projects/paopaobot2/docs/system-architecture-v0.1.md) 的数据层细化。
 
@@ -33,6 +33,16 @@
 ### 2.2 对话是任务入口，不是任务本体
 
 Conversation 用来承载聊天上下文，但任务状态、执行过程、产物、记忆和调度都独立建模。
+
+### 2.2.1 Harness 执行状态必须可持久化
+
+既然系统已经明确采用 `agent harness` 模式，那么“能恢复、能重试、能校验”的控制状态就不能只留在进程内。
+
+因此 v0.1 固定要求：
+
+- `TaskRun` 必须持久化最小 harness state
+- `waiting_user` / `blocked` 之前必须可落 checkpoint
+- Runtime 重启后必须能根据 `TaskRun + checkpoint` 恢复执行，而不是完全从零开始
 
 ### 2.3 Scheduled Task 采用模板 + 实例模型
 
@@ -115,6 +125,7 @@ Memory 还应满足以下规则：
 - 是执行主对象
 - 包含多次 `TaskRun`
 - 关联 `AgentRun`、`ToolInvocation`、`Artifact`
+- `TaskRun` 是 harness attempt，不是一次性不可恢复的进程内调用
 
 4. `Memory`
 - 独立聚合
@@ -209,7 +220,7 @@ v0.1 固定约束：
 
 ### 4.6 TaskRun
 
-表示某个 Task 的单次执行。
+表示某个 Task 的单次 harness 执行尝试。
 
 核心字段：
 
@@ -217,14 +228,25 @@ v0.1 固定约束：
 - `task_id`
 - `attempt_no`
 - `status`
+- `harness_phase`
+- `attention_reason`
+- `retry_count`
+- `checkpoint_uri`
 - `trigger_payload_json`
+- `validation_result_json`
 - `usage_json`
+- `last_heartbeat_at`
 - `started_at`
 - `ended_at`
 
 ### 4.7 TaskStep
 
 表示任务运行中的阶段性步骤。
+
+说明：
+
+- `TaskStep` 主要记录用户可见时间线
+- checkpoint 属于 harness 内部状态，不要求每个 checkpoint 都映射成独立 `TaskStep`
 
 核心字段：
 
@@ -240,6 +262,11 @@ v0.1 固定约束：
 ### 4.8 AgentRun
 
 表示某个 Agent 在任务中的一次运行。
+
+说明：
+
+- `AgentRun` 是 harness 在某个阶段调用的执行单元
+- Agent 本身不拥有任务状态机控制权
 
 核心字段：
 
@@ -469,6 +496,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 - `execution_mode`: `interactive` 或 `background`
 - `trigger_source`: `conversation` / `manual` / `schedule` / `event` / `retry` / `system`
 - `assignee_agent`: 当前主执行 Agent
+- `status`: 业务级状态，不等于 harness 内部 phase
 
 ### 7.7 `task_runs`
 
@@ -477,7 +505,14 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 字段重点：
 
 - `attempt_no`: 从 1 开始递增
+- `status`: `running` / `suspended` / `succeeded` / `failed` / `cancelled`
+- `harness_phase`: `context_loading` / `planning` / `executing` / `validating` / `persisting` / `waiting_user` / `blocked` / `completed`
+- `attention_reason`: `user_input_required` / `blocked_dependency` / `approval_required`
+- `retry_count`: 当前 attempt 内的已使用重试次数
+- `checkpoint_uri`: 指向最近一次 harness checkpoint 文件或逻辑 URI
+- `validation_result_json`: 最近一次 validation 的结构化结论
 - `usage_json`: 模型 token、耗时、成本等
+- `last_heartbeat_at`: 用于超时检测和恢复判定
 
 ### 7.8 `task_steps`
 
@@ -485,7 +520,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 
 字段重点：
 
-- `kind`: `plan` / `tool` / `agent` / `verification` / `user_wait` / `summary`
+- `kind`: `context` / `safety` / `plan` / `tool` / `agent` / `verification` / `memory` / `retry` / `user_wait` / `summary`
 
 ### 7.9 `agent_runs`
 
@@ -564,7 +599,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 - 原因：由代码注册，数据库只记调用记录
 
 2. Runtime sessions
-- 原因：先由进程内状态管理，等需要断点恢复再持久化
+- 原因：进程级 session 仍不单独建表，但恢复所需的 harness 状态必须落在 `task_runs` 与 checkpoint 文件中
 
 3. Embeddings / vector index
 - 原因：MVP 记忆量小，没必要先引入复杂检索基础设施
@@ -589,7 +624,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 - 按 `conversation_id + sequence_no` 查询消息
 
 3. Task 详情页
-- 查询 `task -> task_runs -> task_steps -> agent_runs -> tool_invocations -> artifacts`
+- 查询 `task -> task_runs(harness snapshot) -> task_steps -> agent_runs -> tool_invocations -> artifacts`
 
 4. Inbox 页
 - 按 `status + created_at` 查询未读通知
@@ -603,9 +638,10 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 
 1. 建表并接入 SQLite
 2. 先打通 `workspaces / conversations / tasks / task_runs`
-3. 再接 `conversation_messages / tool_invocations / artifacts`
-4. 最后补 `memories / task_schedules / inbox_items`
-5. `approval_requests` 作为后续扩展对象按需补充
+3. 在 `task_runs` 上补齐 harness phase / checkpoint / validation 基础字段
+4. 再接 `conversation_messages / tool_invocations / artifacts`
+5. 最后补 `memories / task_schedules / inbox_items`
+6. `approval_requests` 作为后续扩展对象按需补充
 
 ## 11. 与 Claude Code Tool 兼容的数据库约束
 

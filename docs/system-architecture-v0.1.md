@@ -57,11 +57,24 @@
 
 ### 2.2 核心定位
 
-`paopaobot` 不是一个“会聊天的大模型壳”，而是一个以任务为中心、以工具为驱动、以记忆为增强的人机协作数字助理系统。
+`paopaobot` 不是一个“会聊天的大模型壳”，而是一个以任务为中心、以 `agent harness` 为执行内核、以工具为行动边界、以记忆为增强层的人机协作数字助理系统。
+
+这里的 `agent harness` 指包在模型与工具外面的运行壳，负责把：
+
+- prompt
+- tools
+- memory
+- state machine / workflow
+- validation
+- retries
+- safety
+- observability
+
+串成一个可控闭环。
 
 它要完成的核心闭环是：
 
-`用户目标 -> 任务建模 -> 计划/执行 -> 结果验证 -> 记忆沉淀 -> 异步继续`
+`用户目标 -> 任务建模 -> harness 组装上下文 -> plan/act -> validation -> 持久化与记忆沉淀 -> 异步继续或回到用户`
 
 ### 2.3 MVP 定义
 
@@ -102,12 +115,13 @@ MVP 不做：
 ### 3.2 设计原则
 
 1. 大处着眼，小处着手：底层按通用 Agent OS 设计，首版只实现最关键闭环。
-2. 任务优先：聊天只是入口，任务才是主对象。
-3. Runtime 独立：UI 与 Agent Runtime 解耦，避免以后重构。
-4. 工具驱动：Agent 的能力边界由工具系统决定，而不是靠 prompt 幻觉。
-5. 记忆克制：只保存未来会影响决策的信息。
-6. 异步优先：默认支持后台运行、恢复和通知。
-7. 安全最小化但不失控：MVP 忽略复杂安全机制，但硬编码阻断极高危破坏动作。
+2. Harness 优先：所有执行都必须由 harness 驱动，不允许把 prompt、tool calling、校验、重试分散在多个平级模块里各自为政。
+3. 任务优先：聊天只是入口，任务才是主对象。
+4. Runtime 独立：UI 与 Agent Runtime 解耦，避免以后重构。
+5. 工具驱动：Agent 的能力边界由工具系统决定，而不是靠 prompt 幻觉。
+6. 记忆克制：只保存未来会影响决策的信息，并由 harness 决定何时读取、何时写入。
+7. 异步优先：默认支持后台运行、恢复和通知。
+8. 安全最小化但不失控：MVP 忽略复杂安全机制，但硬编码阻断极高危破坏动作。
 
 ## 4. 为什么是桌面 App 优先
 
@@ -151,7 +165,7 @@ MVP 不做：
 
 ## 5. 总体架构
 
-整体采用分层架构：
+整体采用以 `Assistant Runtime + Agent Harness` 为中心的分层架构：
 
 ```text
 ┌──────────────────────────────────────────────┐
@@ -162,7 +176,13 @@ MVP 不做：
                        │ IPC / Local API
 ┌──────────────────────▼───────────────────────┐
 │             Assistant Runtime                 │
-│ Session / Query Engine / Task Engine / Agent │
+│ Session / Scheduler / Event API               │
+└──────────────────────┬───────────────────────┘
+                       │
+┌──────────────────────▼───────────────────────┐
+│               Agent Harness                   │
+│ Context / State Machine / Tool Loop           │
+│ Validation / Retry / Safety / Observability   │
 └───────┬──────────────────┬───────────────────┘
         │                  │
 ┌───────▼────────┐  ┌──────▼──────────────────┐
@@ -179,8 +199,8 @@ MVP 不做：
 
 1. Desktop App Layer
 2. Assistant Runtime Layer
-3. Capability Layer
-4. Memory & State Layer
+3. Agent Harness Layer
+4. Capability + Memory & State Layer
 5. Integration Layer
 
 ## 6. 核心模块设计
@@ -231,39 +251,76 @@ MVP 不做：
 
 ### 6.2 Assistant Runtime Layer
 
-这是系统核心，必须独立于 UI。
+`Assistant Runtime` 仍然是系统核心，但它不应再被表述成 `Query Engine / Task Engine / Agent Orchestrator` 的松散拼装。
 
-子模块：
+正确边界是：
+
+- `Assistant Runtime` 负责进程级托管、命令入口、事件出口、调度和工作区会话
+- `Agent Harness` 负责真正驱动一次任务从上下文装配到执行、校验、重试、持久化和恢复
+
+Runtime 子模块：
 
 1. `Session Manager`
 - 管理对话会话
 - 管理当前工作区
 - 跟踪当前活跃任务
 
-2. `Query Engine`
-- 管理多轮对话
-- 管理上下文拼装
-- 管理工具调用循环
+2. `Runtime API`
+- 接收桌面端命令
 - 输出流式事件
+- 提供快照读取接口
 
-3. `Task Engine`
-- 将用户目标转成任务
-- 保存任务状态
-- 支持同步任务与后台任务
-
-4. `Agent Orchestrator`
-- 选择调用哪个 Agent
-- 管理子 Agent 生命周期
-- 汇总多 Agent 结果
-
-5. `Scheduler`
+3. `Scheduler`
 - 支持定时任务
 - 支持事件触发任务
+- 负责把触发结果投递给 harness
 
-6. `Run Supervisor`
-- 监控超时
-- 监控失败重试
-- 负责恢复中断任务
+4. `Workspace Runtime Services`
+- 模型网关
+- 事件总线
+- 日志与配置
+
+### 6.2.1 Agent Harness Layer
+
+`Agent Harness` 是本系统真正的执行内核。
+
+它不是 prompt 本身，也不只是 tool calling，而是负责把模型、工具、状态、记忆和外部世界串成一个可恢复、可观测、可约束的闭环。
+
+Harness 子模块：
+
+1. `Task Intake`
+- 将用户目标、定时触发或系统触发标准化为可执行任务
+- 判断直接执行、先计划还是转后台
+
+2. `Context Builder`
+- 读取 conversation、task、workspace、memory、artifact 等最小必要上下文
+- 控制上下文预算，避免把历史和大结果无脑塞给模型
+
+3. `Loop Controller`
+- 驱动单轮或多轮 `plan -> act -> observe`
+- 管理模型回合、工具调用、子 Agent 调度
+- 明确何时结束、何时继续、何时挂起
+
+4. `Validation Gate`
+- 在关键阶段验证目标是否达成
+- 决定返回成功、进入重试、转人工关注还是继续执行
+
+5. `Retry & Recovery Manager`
+- 管理超时、失败重试和 backoff
+- 持久化 checkpoint
+- 支持进程中断后的恢复执行
+
+6. `Safety Guard`
+- 在执行前和关键工具调用前做最小安全检查
+- 对高危动作直接拦截，不把最终裁决下放给 Agent prompt
+
+7. `Commit Pipeline`
+- 统一负责写 `TaskRun` / `TaskStep` / `ToolInvocation` / `Artifact` / `Memory`
+- 确保“验证通过后的结果”和“执行证据”都能被持久化
+
+8. `Observability Sink`
+- 产出事件流、结构化日志、运行指标和失败诊断信息
+- 为 UI、恢复逻辑和后续调试提供统一事实来源
 
 Runtime 与桌面端之间的最小命令集、事件集和 payload 结构，详见：
 
@@ -272,6 +329,12 @@ Runtime 与桌面端之间的最小命令集、事件集和 payload 结构，详
 ### 6.3 Capability Layer
 
 该层统一管理系统的“行动能力”。
+
+关键边界：
+
+- Tool、Skill、Connector 都只暴露能力，不负责自行驱动任务闭环
+- 对工具的选择、调用、重试、结果缩略、Artifact 落盘和后续验证，全部由 harness 控制
+- UI 不直接调用工具；工具只通过 Runtime 中的 harness 进入执行链路
 
 相关子设计文档：
 
@@ -441,6 +504,12 @@ MVP 不建议一开始做“全量向量记忆中心”。
 - 可复用工作流
 - 成功执行过的流程模板
 
+对 harness 的约束：
+
+- Memory 的读取由 `Context Builder` 决定，避免 Agent 任意扩 context
+- Memory 的写入由 `Commit Pipeline` 在验证后统一执行
+- 未经验证的临时猜测、长链思维和噪音日志不进入长期 Memory
+
 状态存储建议：
 
 - MVP：`SQLite`
@@ -529,6 +598,12 @@ MVP 不建议一开始做“全量向量记忆中心”。
 
 MVP 不做大规模 Agent swarm，只保留少量高价值角色。
 
+这里要明确：
+
+- `Agent` 不是系统的驱动者，`harness` 才是驱动者
+- `Agent` 更像是被 harness 选中的执行 profile / 策略单元
+- 多 Agent 只是 harness 的一种执行手段，不是额外再套一层独立运行时
+
 ### 7.1 Agent 角色
 
 1. `Coordinator`
@@ -571,6 +646,12 @@ type AgentDefinition = {
 }
 ```
 
+补充约束：
+
+- AgentDefinition 只描述“该角色怎么思考、能用什么工具、能看到哪些记忆”
+- 不负责决定状态迁移、重试策略、Artifact 持久化和最终成功判定
+- 上述控制权统一属于 harness
+
 ### 7.3 编排原则
 
 - 默认由 `Coordinator` 接收用户请求
@@ -578,6 +659,7 @@ type AgentDefinition = {
 - 执行类问题由 `Operator Agent` 完成
 - 结果重要或动作复杂时自动触发 `Verifier Agent`
 - 不允许 Agent 之间无限递归调用
+- 任何子 Agent 的创建、终止、重试和结果采纳，都必须由 harness 记录并裁决
 
 ## 8. 任务系统设计
 
@@ -611,10 +693,16 @@ type AgentDefinition = {
 为了避免实现阶段各模块对状态流转的理解分叉，v0.1 进一步固定：
 
 - `Task` 负责表达业务级生命周期
-- `TaskRun` 负责表达某次实际执行尝试
+- `TaskRun` 负责表达某次 harness 执行尝试
 - `TaskStep` 负责表达阶段性进度与可视化时间线
 - `InboxItem` 仅在后台任务或定时任务完成/失败后创建
 - `ConversationMessage` 只保留用户消息、总结性 assistant 消息和必要系统事件，不承担完整执行追踪
+
+补充约束：
+
+- 同一次 `TaskRun` 可以经历 `running -> waiting_user/blocked -> resumed -> running` 的挂起恢复过程
+- 只有“真正重试一次新尝试”时，才创建新的 `TaskRun`
+- 是否结束任务，不由某个 Agent 单独决定，而由 harness 的 `Validation Gate` 和状态机统一决定
 
 完整状态迁移和副作用规则，详见：
 
@@ -764,7 +852,7 @@ MVP 的安全策略只适合个人本地实验和产品验证，不适合生产�
 
 ## 12. 代码目录建议
 
-建议从一开始就按“桌面壳 + runtime 内核”拆分。
+建议从一开始就按“桌面壳 + runtime 内核 + harness 核心”拆分。
 
 ```text
 paopaobot/
@@ -773,10 +861,10 @@ paopaobot/
   packages/
     shared/
     runtime/
-    agent-core/
+    agent-harness/
     tool-core/
     memory/
-    task-engine/
+    scheduler/
     browser-worker/
     model-gateway/
   docs/
@@ -787,11 +875,11 @@ paopaobot/
 
 - `apps/desktop`: Electron + React 界面
 - `packages/shared`: 类型、常量、协议
-- `packages/runtime`: Runtime 入口、Session、事件总线
-- `packages/agent-core`: Query Engine、Agent 编排
+- `packages/runtime`: Runtime 入口、Session、事件总线、命令入口
+- `packages/agent-harness`: 上下文装配、状态机、tool loop、validation、retry、safety、checkpoint
 - `packages/tool-core`: Tool 定义与注册
 - `packages/memory`: 记忆系统
-- `packages/task-engine`: 任务状态机与调度
+- `packages/scheduler`: 定时触发与后台投递
 - `packages/browser-worker`: Playwright 执行器
 - `packages/model-gateway`: 模型供应商适配
 
@@ -801,12 +889,12 @@ paopaobot/
 
 ```text
 User Input
-  -> Coordinator
   -> Task Created
-  -> Planner/Research
-  -> Operator
-  -> Verifier
-  -> Artifact Saved
+  -> Harness Context Build
+  -> Coordinator / Planner
+  -> Research / Operator
+  -> Validation Gate
+  -> Artifact + State Commit
   -> Summary Returned
   -> Memory Written
 ```
@@ -815,11 +903,12 @@ User Input
 
 ```text
 User Input
-  -> Coordinator
   -> Task Created as Background
   -> Worker Queue
+  -> Harness Resume
   -> Operator Execution
-  -> Verifier
+  -> Validation Gate
+  -> Checkpoint / Commit
   -> Inbox Notification
   -> User Opens Result
 ```
@@ -829,7 +918,8 @@ User Input
 ```text
 Schedule Trigger
   -> Task Instantiated
-  -> Background Run
+  -> Background Run via Harness
+  -> Validation Gate
   -> Result Saved
   -> Inbox Notification
 ```
@@ -848,7 +938,7 @@ Runtime 命令与事件的最小契约详见：
 - 工作区切换入口与首次启动工作区空状态
 - Settings 轻量入口
 - Runtime 独立进程
-- Query Engine
+- Agent Harness
 - Tool 抽象与注册
 - 文件、终端、搜索、Git 工具
 - Coordinator / Research / Operator / Verifier 四类 Agent
@@ -918,19 +1008,21 @@ Runtime 命令与事件的最小契约详见：
 
 1. 产品入口采用桌面 App，而不是 CLI。
 2. Runtime 独立设计，不与桌面 UI 耦合。
-3. 任务是主对象，聊天只是入口。
-4. Agent 先做 4 个角色，不做大规模 swarming。
-5. MVP 数据存储采用 SQLite。
-6. 浏览器自动化能力降为低优先级，放到第二版 MVP 实现。
-7. 第二版 MVP 的浏览器自动化采用 Playwright。
-8. Claude Code 可复用工具优先保持名称、接口协议和主体功能兼容。
-9. 安全策略采用“极简保护”，只硬编码拦截极高危操作。
-10. 一级导航固定为 `Chat / Tasks / Inbox / Artifacts`。
-11. `Settings` 通过应用级入口提供，不单独占用一级导航。
-12. 定时任务不单独做页面，首版并入 `Tasks` 视图。
-13. 第一版 MVP 不做审批流 UI，危险动作先采用硬拦截。
-14. 同一条用户消息最多关联一个主 Task；子 Task 不在聊天流独立挂卡。
-15. Runtime 原始任务状态必须映射为更少的 UI 状态集合后再展示。
+3. `Agent Harness` 是执行内核；Query、Task、Validation、Retry、Safety、Observability 都归入 harness 闭环。
+4. 任务是主对象，聊天只是入口。
+5. Agent 先做 4 个角色，但角色只是 harness 的执行 profile，不做大规模 swarming。
+6. MVP 数据存储采用 SQLite。
+7. 浏览器自动化能力降为低优先级，放到第二版 MVP 实现。
+8. 第二版 MVP 的浏览器自动化采用 Playwright。
+9. Claude Code 可复用工具优先保持名称、接口协议和主体功能兼容。
+10. 安全策略采用“极简保护”，但安全裁决必须在 harness 中集中执行。
+11. 一级导航固定为 `Chat / Tasks / Inbox / Artifacts`。
+12. `Settings` 通过应用级入口提供，不单独占用一级导航。
+13. 定时任务不单独做页面，首版并入 `Tasks` 视图。
+14. 第一版 MVP 不做审批流 UI，危险动作先采用硬拦截。
+15. 同一条用户消息最多关联一个主 Task；子 Task 不在聊天流独立挂卡。
+16. Runtime 原始任务状态必须映射为更少的 UI 状态集合后再展示。
+17. `TaskRun` 是一次 harness attempt，可以挂起和恢复；只有真正 retry 才创建新的 run。
 
 ## 17. 待确认问题
 
@@ -949,7 +1041,7 @@ Runtime 命令与事件的最小契约详见：
 1. 产出产品 PRD v0.1
 2. 产出领域模型与数据库 schema v0.1
 3. 初始化 monorepo 工程骨架
-4. 实现 Runtime、Task Engine、Tool Core
+4. 实现 Runtime、Agent Harness、Tool Core
 5. 实现桌面端基础界面
 6. 接入浏览器 Worker
 

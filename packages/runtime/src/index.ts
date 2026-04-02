@@ -36,7 +36,8 @@ import {
   type PlannerPromptPackage
 } from "./planning/prompt.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
-import type { PlannerTrace } from "./model/types.ts";
+import type { PlannerTrace, SummaryTrace } from "./model/types.ts";
+import { buildAssistantSummaryPromptPackage } from "./summary/prompt.ts";
 
 type ConversationRow = {
   id: string;
@@ -198,6 +199,37 @@ function parseOutputPreview(outputJson: string | null): string | null {
   }
 }
 
+function buildFallbackSummary(input: {
+  toolRuns: Array<{
+    toolName: string;
+    toolInputSummary: string;
+    toolPreview: string;
+  }>;
+}): string {
+  if (input.toolRuns.length === 0) {
+    return "No tool result is available.";
+  }
+
+  if (input.toolRuns.length === 1) {
+    const firstRun = input.toolRuns[0];
+    return [
+      `Executed ${firstRun.toolName} successfully.`,
+      `Input: ${firstRun.toolInputSummary}`,
+      `Preview:`,
+      firstRun.toolPreview || "(no output)"
+    ].join("\n");
+  }
+
+  const lastRun = input.toolRuns[input.toolRuns.length - 1];
+  return [
+    `Completed ${input.toolRuns.length} tool calls.`,
+    `Last tool: ${lastRun.toolName}`,
+    `Last input: ${lastRun.toolInputSummary}`,
+    `Latest preview:`,
+    lastRun.toolPreview || "(no output)"
+  ].join("\n");
+}
+
 function mapWorkspace(row: WorkspaceRow): WorkspaceSnapshot {
   return {
     id: row.id,
@@ -338,7 +370,10 @@ export class PaopaoRuntime {
 
   getPlannerPromptPackage(input: { userPrompt: string }): PlannerPromptPackage {
     return buildPlannerPromptPackage({
-      userPrompt: input.userPrompt
+      userPrompt: input.userPrompt,
+      workspaceRoot: process.cwd(),
+      iterationNo: 1,
+      priorToolResults: []
     });
   }
 
@@ -1380,6 +1415,7 @@ export class PaopaoRuntime {
     taskId: string;
     prompt: string;
   }): Promise<void> {
+    const MAX_TOOL_ITERATIONS = 4;
     const workspaceRoot = this.db
       .prepare(
         `
@@ -1417,158 +1453,254 @@ export class PaopaoRuntime {
       }
     });
 
-    const planStep = this.createStep({
-      taskId: input.taskId,
-      taskRunId: run.id,
-      stepIndex: 1,
-      kind: "plan",
-      title: "Parse the user request into a tool plan"
-    });
-
-    this.emitEvent({
-      eventType: "task.step.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        step: planStep
-      }
-    });
-
+    let planStep: TaskStepSnapshot | null = null;
     let toolPlan: ToolCallPlan | null = null;
     let toolStep: TaskStepSnapshot | null = null;
     let invocation: ToolInvocationSnapshot | null = null;
     let toolStartedAt = 0;
-    const plannerPromptPackage = this.getPlannerPromptPackage({
-      userPrompt: input.prompt
-    });
+    let plannerPromptPackage: PlannerPromptPackage | null = null;
     let plannerStatusLine = "Planner: local parser";
     let plannerTrace: PlannerTrace | null = null;
+    let summaryTrace: SummaryTrace | null = null;
+    let summaryStatusLine = "Summary: fallback template";
+    let harnessFinalText: string | null = null;
+    let nextStepIndex = 1;
+    const completedToolRuns: Array<{
+      toolCallId: string;
+      toolName: string;
+      toolInputJson: string;
+      toolInputSummary: string;
+      toolPreview: string;
+      toolLlmContent: Record<string, unknown>;
+      outputArtifactId: string | null;
+    }> = [];
 
     try {
-      if (this.modelGateway.hasPlanner) {
-        try {
-          const plannerDecision = await this.modelGateway.planWithTools({
-            promptPackage: plannerPromptPackage,
-            workspaceRoot: workspaceRoot.root_path
-          });
-
-          if (plannerDecision) {
-            plannerTrace = plannerDecision.trace;
-
-            if (plannerDecision.plan) {
-              toolPlan = plannerDecision.plan;
-              plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
-            } else {
-              plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call, fell back to local parser`;
-            }
-          }
-        } catch (error) {
-          plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
-        }
-      }
-
-      if (!toolPlan) {
-        toolPlan = planToolPrompt(input.prompt, {
-          workspaceRoot: workspaceRoot.root_path
+      for (let iteration = 1; iteration <= MAX_TOOL_ITERATIONS; iteration += 1) {
+        planStep = this.createStep({
+          taskId: input.taskId,
+          taskRunId: run.id,
+          stepIndex: nextStepIndex,
+          kind: "plan",
+          title:
+            iteration === 1 ? "Parse the user request into a tool plan" : `Plan next tool action (${iteration})`
         });
-      }
+        nextStepIndex += 1;
 
-      if (!toolPlan) {
-        throw new Error(
-          `Unsupported command. Available tools: ${plannerPromptPackage.availableToolNames.join(", ")}. Use one of: \`Read <path> [--offset N] [--limit N]\`, \`Grep <pattern> [--path subdir]\`, \`Bash <command>\`.`
-        );
-      }
-
-      const completedPlanStep = this.updateStep(planStep.id, {
-        status: "succeeded",
-        outputPreview: [
-          summarizePlannerPromptPackage(plannerPromptPackage),
-          plannerStatusLine,
-          `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
-        ].join("\n"),
-        outputData: {
-          planner_status: plannerStatusLine,
-          available_tools: plannerPromptPackage.availableToolNames,
-          selected_tool_name: toolPlan.toolName,
-          selected_input_json: toolPlan.inputJson,
-          planner_trace: plannerTrace
-        }
-      });
-
-      this.emitEvent({
-        eventType: "task.step.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          step: completedPlanStep
-        }
-      });
-
-      toolStep = this.createStep({
-        taskId: input.taskId,
-        taskRunId: run.id,
-        stepIndex: 2,
-        kind: "tool",
-        title: toolPlan.stepTitle
-      });
-
-      this.emitEvent({
-        eventType: "task.step.created",
-        workspaceId: input.workspaceId,
-        payload: {
-          step: toolStep
-        }
-      });
-
-      invocation = this.createToolInvocation({
-        taskId: input.taskId,
-        taskRunId: run.id,
-        stepId: toolStep.id,
-        plan: toolPlan
-      });
-
-      toolStartedAt = Date.now();
-      const toolResult = await executeToolPlan(toolPlan, {
-        workspaceRoot: workspaceRoot.root_path
-      });
-      const durationMs = Date.now() - toolStartedAt;
-
-      const completedInvocation = this.completeToolInvocationSuccess({
-        invocationId: invocation.id,
-        toolUseId: invocation.toolUseId,
-        taskId: input.taskId,
-        taskRunId: run.id,
-        workspaceId: input.workspaceId,
-        plan: toolPlan,
-        result: toolResult,
-        durationMs
-      });
-
-      if (completedInvocation.artifact) {
         this.emitEvent({
-          eventType: "artifact.created",
+          eventType: "task.step.created",
           workspaceId: input.workspaceId,
           payload: {
-            artifact: completedInvocation.artifact
+            step: planStep
           }
         });
+
+        toolPlan = null;
+        toolStep = null;
+        invocation = null;
+        plannerTrace = null;
+        plannerPromptPackage = buildPlannerPromptPackage({
+          userPrompt: input.prompt,
+          workspaceRoot: workspaceRoot.root_path,
+          iterationNo: iteration,
+          priorToolResults: completedToolRuns.map((toolRun) => ({
+            toolCallId: toolRun.toolCallId,
+            toolName: toolRun.toolName,
+            toolInputJson: toolRun.toolInputJson,
+            toolInputSummary: toolRun.toolInputSummary,
+            toolPreview: toolRun.toolPreview,
+            toolLlmContent: toolRun.toolLlmContent,
+            outputArtifactId: toolRun.outputArtifactId
+          }))
+        });
+        plannerStatusLine = "Planner: local parser";
+        let plannedToolCallId: string | null = null;
+
+        if (this.modelGateway.hasPlanner) {
+          try {
+            const plannerDecision = await this.modelGateway.planWithTools({
+              promptPackage: plannerPromptPackage,
+              workspaceRoot: workspaceRoot.root_path
+            });
+
+            if (plannerDecision) {
+              plannerTrace = plannerDecision.trace;
+
+              if (plannerDecision.plan) {
+                toolPlan = plannerDecision.plan;
+                plannedToolCallId = plannerDecision.toolCallId;
+                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
+              } else if (plannerDecision.assistantText?.trim()) {
+                harnessFinalText = plannerDecision.assistantText.trim();
+                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned final text`;
+              } else {
+                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call`;
+              }
+            }
+          } catch (error) {
+            plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
+          }
+        }
+
+        if (!toolPlan && iteration === 1) {
+          toolPlan = planToolPrompt(input.prompt, {
+            workspaceRoot: workspaceRoot.root_path
+          });
+        }
+
+        if (!toolPlan) {
+          const completedPlanStep = this.updateStep(planStep.id, {
+            status: "succeeded",
+            outputPreview: [
+              summarizePlannerPromptPackage(plannerPromptPackage),
+              plannerStatusLine,
+              harnessFinalText
+                ? "Model returned final text. Stop the loop."
+                : completedToolRuns.length > 0
+                  ? "No further tool call selected. Move to final answer."
+                  : "No tool call selected."
+            ].join("\n"),
+            outputData: {
+              planner_status: plannerStatusLine,
+              available_tools: plannerPromptPackage.availableToolNames,
+              selected_tool_name: null,
+              selected_input_json: null,
+              planner_trace: plannerTrace,
+              final_text: harnessFinalText
+            }
+          });
+
+          this.emitEvent({
+            eventType: "task.step.updated",
+            workspaceId: input.workspaceId,
+            payload: {
+              step: completedPlanStep
+            }
+          });
+
+          if (completedToolRuns.length === 0) {
+            if (harnessFinalText) {
+              break;
+            }
+            throw new Error(
+              `Unsupported command. Available tools: ${plannerPromptPackage.availableToolNames.join(", ")}. Use one of: \`Read <path> [--offset N] [--limit N]\`, \`Grep <pattern> [--path subdir]\`, \`Bash <command>\`.`
+            );
+          }
+
+          break;
+        }
+
+        const completedPlanStep = this.updateStep(planStep.id, {
+          status: "succeeded",
+          outputPreview: [
+            summarizePlannerPromptPackage(plannerPromptPackage),
+            plannerStatusLine,
+            `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
+          ].join("\n"),
+          outputData: {
+            planner_status: plannerStatusLine,
+            available_tools: plannerPromptPackage.availableToolNames,
+            selected_tool_name: toolPlan.toolName,
+            selected_input_json: toolPlan.inputJson,
+            planner_trace: plannerTrace
+          }
+        });
+
+        this.emitEvent({
+          eventType: "task.step.updated",
+          workspaceId: input.workspaceId,
+          payload: {
+            step: completedPlanStep
+          }
+        });
+
+        toolStep = this.createStep({
+          taskId: input.taskId,
+          taskRunId: run.id,
+          stepIndex: nextStepIndex,
+          kind: "tool",
+          title: toolPlan.stepTitle
+        });
+        nextStepIndex += 1;
+
+        this.emitEvent({
+          eventType: "task.step.created",
+          workspaceId: input.workspaceId,
+          payload: {
+            step: toolStep
+          }
+        });
+
+        invocation = this.createToolInvocation({
+          taskId: input.taskId,
+          taskRunId: run.id,
+          stepId: toolStep.id,
+          plan: toolPlan
+        });
+
+        toolStartedAt = Date.now();
+        const toolResult = await executeToolPlan(toolPlan, {
+          workspaceRoot: workspaceRoot.root_path
+        });
+        const durationMs = Date.now() - toolStartedAt;
+
+        const completedInvocation = this.completeToolInvocationSuccess({
+          invocationId: invocation.id,
+          toolUseId: invocation.toolUseId,
+          taskId: input.taskId,
+          taskRunId: run.id,
+          workspaceId: input.workspaceId,
+          plan: toolPlan,
+          result: toolResult,
+          durationMs
+        });
+
+        if (completedInvocation.artifact) {
+          this.emitEvent({
+            eventType: "artifact.created",
+            workspaceId: input.workspaceId,
+            payload: {
+              artifact: completedInvocation.artifact
+            }
+          });
+        }
+
+        const completedToolStep = this.updateStep(toolStep.id, {
+          status: "succeeded",
+          outputPreview: toolResult.preview
+        });
+
+        this.emitEvent({
+          eventType: "task.step.updated",
+          workspaceId: input.workspaceId,
+          payload: {
+            step: completedToolStep
+          }
+        });
+
+        completedToolRuns.push({
+          toolCallId: plannedToolCallId ?? invocation.toolUseId,
+          toolName: toolPlan.toolName,
+          toolInputJson: toolPlan.inputJson,
+          toolInputSummary: toolPlan.inputSummary,
+          toolPreview: toolResult.preview,
+          toolLlmContent: toolResult.llmContent,
+          outputArtifactId: completedInvocation.invocation.outputArtifactId
+        });
+
+        if (!this.modelGateway.hasPlanner) {
+          break;
+        }
       }
 
-      const completedToolStep = this.updateStep(toolStep.id, {
-        status: "succeeded",
-        outputPreview: toolResult.preview
-      });
-
-      this.emitEvent({
-        eventType: "task.step.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          step: completedToolStep
-        }
-      });
+      if (completedToolRuns.length === 0 && !harnessFinalText) {
+        throw new Error("No tool call was executed.");
+      }
 
       const summaryStep = this.createStep({
         taskId: input.taskId,
         taskRunId: run.id,
-        stepIndex: 3,
+        stepIndex: nextStepIndex,
         kind: "summary",
         title: "Return execution summary"
       });
@@ -1581,16 +1713,46 @@ export class PaopaoRuntime {
         }
       });
 
-      const summaryText = [
-        `Executed ${toolPlan.toolName} successfully.`,
-        `Input: ${toolPlan.inputSummary}`,
-        `Preview:`,
-        toolResult.preview || "(no output)"
-      ].join("\n");
+      let summaryText = harnessFinalText;
+
+      if (summaryText) {
+        summaryStatusLine = "Summary: harness final text";
+      } else {
+        summaryText = buildFallbackSummary({
+          toolRuns: completedToolRuns.map((toolRun) => ({
+            toolName: toolRun.toolName,
+            toolInputSummary: toolRun.toolInputSummary,
+            toolPreview: toolRun.toolPreview
+          }))
+        });
+
+        try {
+          const summaryPromptPackage = buildAssistantSummaryPromptPackage({
+            userPrompt: input.prompt,
+            toolRuns: completedToolRuns
+          });
+
+          const summaryDecision = await this.modelGateway.summarizeToolResult({
+            promptPackage: summaryPromptPackage
+          });
+
+          if (summaryDecision) {
+            summaryText = summaryDecision.summaryText;
+            summaryTrace = summaryDecision.trace;
+            summaryStatusLine = `Summary: ${summaryDecision.summarizerLabel}`;
+          }
+        } catch (error) {
+          summaryStatusLine = `Summary: LLM unavailable, fell back to template (${error instanceof Error ? error.message : "unknown error"})`;
+        }
+      }
 
       const completedSummaryStep = this.updateStep(summaryStep.id, {
         status: "succeeded",
-        outputPreview: summaryText
+        outputPreview: summaryText,
+        outputData: {
+          summary_status: summaryStatusLine,
+          summary_trace: summaryTrace
+        }
       });
 
       this.emitEvent({
@@ -1683,7 +1845,7 @@ export class PaopaoRuntime {
             }
           });
         }
-      } else {
+      } else if (planStep && plannerPromptPackage) {
         const failedPlanStep = this.updateStep(planStep.id, {
           status: "failed",
           outputPreview: errorText,

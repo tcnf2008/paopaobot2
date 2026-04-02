@@ -1,6 +1,16 @@
 import type { ToolName } from "@paopao/shared";
-import type { PlannerProvider, PlannerDecision, PlannerProviderRequest, PlannerTrace } from "../types.ts";
+import type {
+  PlannerProvider,
+  PlannerDecision,
+  PlannerProviderRequest,
+  PlannerTrace,
+  SummaryDecision,
+  SummaryProvider,
+  SummaryProviderRequest,
+  SummaryTrace
+} from "../types.ts";
 import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
+import type { HarnessTranscriptMessage } from "../../planning/prompt.ts";
 
 export type OpenAICompatiblePlannerConfig = {
   baseUrl: string;
@@ -30,6 +40,22 @@ type OpenAICompatibleChatCompletionResponse = {
   };
 };
 
+type ChatCompletionRequestPayload = {
+  model: string;
+  temperature: number;
+  messages: HarnessTranscriptMessage[];
+  parallel_tool_calls?: boolean;
+  tool_choice?: string;
+  tools?: Array<{
+    type: "function";
+    function: {
+      name: string;
+      description: string;
+      parameters: unknown;
+    };
+  }>;
+};
+
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
@@ -54,7 +80,7 @@ export function readOpenAICompatiblePlannerConfig(
   };
 }
 
-export class OpenAICompatiblePlannerProvider implements PlannerProvider {
+export class OpenAICompatiblePlannerProvider implements PlannerProvider, SummaryProvider {
   private readonly config: OpenAICompatiblePlannerConfig;
 
   constructor(config: OpenAICompatiblePlannerConfig) {
@@ -65,63 +91,75 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider {
     return `LLM planner (${this.config.model})`;
   }
 
-  async plan(input: PlannerProviderRequest): Promise<PlannerDecision> {
-    const requestTraceBase = {
-      provider: "openai-compatible",
-      model: this.config.model,
-      baseUrl: this.config.baseUrl,
-      workspaceRoot: input.workspaceRoot,
-      systemPrompt: input.promptPackage.systemPrompt,
-      userPrompt: input.promptPackage.userPrompt,
-      availableToolNames: input.promptPackage.availableToolNames,
-      toolDefinitionsJson: input.promptPackage.toolDefinitionsJson
-    } as const;
-
+  private async createChatCompletion(
+    payload: ChatCompletionRequestPayload
+  ): Promise<OpenAICompatibleChatCompletionResponse> {
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${this.config.apiKey}`
       },
-      body: JSON.stringify({
-        model: this.config.model,
-        temperature: 0,
-        parallel_tool_calls: false,
-        tool_choice: "auto",
-        messages: [
-          {
-            role: "system",
-            content: input.promptPackage.systemPrompt
-          },
-          {
-            role: "user",
-            content: [`Workspace root: ${input.workspaceRoot}`, "", input.promptPackage.userPrompt].join("\n")
-          }
-        ],
-        tools: input.promptPackage.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.input_schema
-          }
-        }))
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(this.config.timeoutMs)
     });
 
     const bodyText = await response.text();
-    let payload: OpenAICompatibleChatCompletionResponse;
+    let parsed: OpenAICompatibleChatCompletionResponse;
 
     try {
-      payload = JSON.parse(bodyText) as OpenAICompatibleChatCompletionResponse;
+      parsed = JSON.parse(bodyText) as OpenAICompatibleChatCompletionResponse;
     } catch {
-      throw new Error(`Planner returned non-JSON response: ${bodyText.slice(0, 500)}`);
+      throw new Error(`Model returned non-JSON response: ${bodyText.slice(0, 500)}`);
     }
 
     if (!response.ok) {
-      throw new Error(payload.error?.message || `Planner request failed with status ${response.status}.`);
+      throw new Error(parsed.error?.message || `Model request failed with status ${response.status}.`);
     }
+
+    return parsed;
+  }
+
+  async plan(input: PlannerProviderRequest): Promise<PlannerDecision> {
+    const requestTraceBase = {
+      provider: "openai-compatible",
+      model: this.config.model,
+      baseUrl: this.config.baseUrl,
+      workspaceRoot: input.workspaceRoot,
+      iterationNo: input.promptPackage.iterationNo,
+      systemPrompt: input.promptPackage.systemPrompt,
+      userPrompt: input.promptPackage.userPrompt,
+      availableToolNames: input.promptPackage.availableToolNames,
+      toolDefinitionsJson: input.promptPackage.toolDefinitionsJson,
+      transcriptDebugText: input.promptPackage.transcriptDebugText,
+      transcriptMessageCount: input.promptPackage.transcriptMessages.length,
+      transcriptMessages: input.promptPackage.transcriptMessages
+    } as const;
+
+    const payload = await this.createChatCompletion({
+      model: this.config.model,
+      temperature: 0,
+      parallel_tool_calls: false,
+      tool_choice: "auto",
+      messages: [
+        ...input.promptPackage.transcriptMessages,
+        {
+          role: "user",
+          content: [
+            `Planning iteration: ${input.promptPackage.iterationNo}`,
+            "Decide the next best tool call. If the current information is already sufficient to answer the user, return no tool call and answer directly."
+          ].join("\n")
+        }
+      ],
+      tools: input.promptPackage.tools.map((tool) => ({
+        type: "function",
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.input_schema
+        }
+      }))
+    });
 
     const firstChoice = payload.choices?.[0];
     const firstToolCall = firstChoice?.message?.tool_calls?.[0];
@@ -141,6 +179,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider {
         plannerLabel: this.label,
         finishReason: firstChoice?.finish_reason ?? null,
         assistantText: firstChoice?.message?.content ?? null,
+        toolCallId: null,
         trace
       };
     }
@@ -168,6 +207,63 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider {
       plannerLabel: this.label,
       finishReason: firstChoice?.finish_reason ?? null,
       assistantText: firstChoice?.message?.content ?? null,
+      toolCallId: firstToolCall.id ?? null,
+      trace
+    };
+  }
+
+  async summarize(input: SummaryProviderRequest): Promise<SummaryDecision> {
+    const traceRequest = {
+      provider: "openai-compatible",
+      model: this.config.model,
+      baseUrl: this.config.baseUrl,
+      systemPrompt: input.promptPackage.systemPrompt,
+      userPrompt: input.promptPackage.userPrompt,
+      toolRunsText: input.promptPackage.toolRunsText
+    } as const;
+
+    const payload = await this.createChatCompletion({
+      model: this.config.model,
+      temperature: 0.2,
+      messages: [
+        {
+          role: "system",
+          content: input.promptPackage.systemPrompt
+        },
+        {
+          role: "user",
+          content: [
+            `User request: ${input.promptPackage.userPrompt}`,
+            "Completed tool runs:",
+            input.promptPackage.toolRunsText,
+            "Structured tool result JSON:",
+            input.promptPackage.toolRunsJson
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        }
+      ]
+    });
+
+    const firstChoice = payload.choices?.[0];
+    const summaryText = firstChoice?.message?.content?.trim();
+
+    if (!summaryText) {
+      throw new Error("Summary model returned empty content.");
+    }
+
+    const trace: SummaryTrace = {
+      request: { ...traceRequest },
+      response: {
+        finishReason: firstChoice?.finish_reason ?? null,
+        assistantText: summaryText
+      }
+    };
+
+    return {
+      summaryText,
+      summarizerLabel: `LLM summary (${this.config.model})`,
+      finishReason: firstChoice?.finish_reason ?? null,
       trace
     };
   }
