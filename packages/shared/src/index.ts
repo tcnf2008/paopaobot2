@@ -26,19 +26,38 @@ export type TriggerSource =
   | "retry"
   | "system";
 
+export type AttentionReason =
+  | "user_input_required"
+  | "blocked_dependency"
+  | "approval_required";
+
+export type HarnessPhase =
+  | "context_loading"
+  | "planning"
+  | "executing"
+  | "validating"
+  | "persisting"
+  | "waiting_user"
+  | "blocked"
+  | "completed";
+
 export type MessageRole = "user" | "assistant" | "system" | "tool";
 export type MessageType = "text" | "event" | "tool_use" | "tool_result" | "summary";
 
 export type TaskStepKind =
+  | "context"
+  | "safety"
   | "plan"
   | "tool"
   | "agent"
   | "verification"
+  | "memory"
+  | "retry"
   | "user_wait"
   | "summary";
 
 export type TaskStepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
-export type TaskRunStatus = "running" | "succeeded" | "failed" | "cancelled";
+export type TaskRunStatus = "running" | "suspended" | "succeeded" | "failed" | "cancelled";
 export type ToolInvocationStatus = "running" | "succeeded" | "failed" | "cancelled";
 export type ToolName =
   | "Read"
@@ -95,6 +114,9 @@ export interface TaskSummary {
   executionMode: ExecutionMode;
   triggerSource: TriggerSource;
   assigneeAgent: string;
+  harnessPhase: HarnessPhase | null;
+  attentionReason: AttentionReason | null;
+  latestRunId: string | null;
   outputSummary: string | null;
   errorSummary: string | null;
   updatedAt: string;
@@ -105,6 +127,12 @@ export interface TaskRunSnapshot {
   taskId: string;
   attemptNo: number;
   status: TaskRunStatus;
+  harnessPhase: HarnessPhase | null;
+  attentionReason: AttentionReason | null;
+  retryCount: number;
+  maxRetries: number | null;
+  checkpointedAt: string | null;
+  resumedFromCheckpoint: boolean;
   startedAt: string;
   endedAt: string | null;
 }
@@ -184,6 +212,20 @@ export interface TaskDetailInput {
   taskId: string;
 }
 
+export interface TaskResumeInput {
+  taskId: string;
+  userInput?: string;
+}
+
+export interface TaskRetryInput {
+  taskId: string;
+}
+
+export interface TaskCommandResult {
+  taskId: string;
+  taskRunId: string;
+}
+
 export type RuntimeEvent =
   | {
       eventId: string;
@@ -219,7 +261,7 @@ export type RuntimeEvent =
       workspaceId: string;
       occurredAt: string;
       payload: {
-        run: TaskRunSnapshot;
+        taskRun: TaskRunSnapshot;
       };
     }
   | {
@@ -229,6 +271,17 @@ export type RuntimeEvent =
       occurredAt: string;
       payload: {
         step: TaskStepSnapshot;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "task.attention.required";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        task: TaskSummary;
+        taskRun: TaskRunSnapshot;
+        message: string;
       };
     }
   | {
@@ -246,6 +299,8 @@ export interface DesktopApi {
   sendMessage(input: ChatSendMessageInput): Promise<ChatSendMessageResult>;
   listTasks(input: TaskListInput): Promise<TaskSummary[]>;
   getTaskDetail(input: TaskDetailInput): Promise<TaskDetailSnapshot>;
+  resumeTask(input: TaskResumeInput): Promise<TaskCommandResult>;
+  retryTask(input: TaskRetryInput): Promise<TaskCommandResult>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

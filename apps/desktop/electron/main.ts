@@ -1,16 +1,67 @@
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { createPaopaoRuntime } from "../../../packages/runtime/src/index";
+import {
+  createAppLogger,
+  resolveLogFilePath,
+  setupProcessLogging
+} from "../../../packages/runtime/src/logging/logger";
 import type {
   ChatSendMessageInput,
   TaskDetailInput,
-  TaskListInput
+  TaskListInput,
+  TaskResumeInput,
+  TaskRetryInput
 } from "../../../packages/shared/src/index";
 
 const repoRoot = path.resolve(__dirname, "../../..");
+const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
+  scope: "desktop-main"
+});
+setupProcessLogging(logger);
+
 const runtime = createPaopaoRuntime({ repoRoot });
 
 let mainWindow: BrowserWindow | null = null;
+
+function registerWindowLogging(window: BrowserWindow): void {
+  window.webContents.on("render-process-gone", (_event, details) => {
+    logger.error({ details }, "Renderer process gone");
+  });
+
+  window.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      logger.error(
+        { errorCode, errorDescription, validatedURL, isMainFrame },
+        "Window failed to load"
+      );
+    }
+  );
+
+  window.on("unresponsive", () => {
+    logger.warn("Main window became unresponsive");
+  });
+
+  window.on("closed", () => {
+    logger.info("Main window closed");
+  });
+}
+
+function handleIpc<Args extends unknown[], Result>(
+  channel: string,
+  handler: (...args: Args) => Promise<Result> | Result
+): void {
+  ipcMain.handle(channel, async (_event, ...args: Args) => {
+    try {
+      logger.debug({ channel, args }, "IPC request received");
+      return await handler(...args);
+    } catch (error) {
+      logger.error({ channel, err: error }, "IPC request failed");
+      throw error;
+    }
+  });
+}
 
 function broadcastRuntimeEvent(): void {
   runtime.subscribe((event) => {
@@ -18,6 +69,7 @@ function broadcastRuntimeEvent(): void {
       return;
     }
 
+    logger.debug({ eventType: event.eventType }, "Forwarding runtime event to renderer");
     mainWindow.webContents.send("paopao:runtime-event", event);
   });
 }
@@ -35,6 +87,14 @@ async function createMainWindow(): Promise<void> {
       nodeIntegration: false
     }
   });
+  registerWindowLogging(mainWindow);
+  logger.info(
+    {
+      logFile: resolveLogFilePath(),
+      devServerUrl: process.env.VITE_DEV_SERVER_URL ?? null
+    },
+    "Main window created"
+  );
 
   if (process.env.VITE_DEV_SERVER_URL) {
     await mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -44,9 +104,10 @@ async function createMainWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  logger.info({ logFile: resolveLogFilePath(), repoRoot }, "Electron app ready");
   broadcastRuntimeEvent();
 
-  ipcMain.handle("paopao:workspace-open", async (_event, rootPath?: string) => {
+  handleIpc("paopao:workspace-open", async (rootPath?: string) => {
     let nextRootPath = rootPath?.trim() ?? "";
 
     if (!nextRootPath) {
@@ -65,16 +126,47 @@ app.whenReady().then(async () => {
     return runtime.openWorkspace(nextRootPath);
   });
 
-  ipcMain.handle("paopao:chat-send-message", (_event, input: ChatSendMessageInput) => {
+  handleIpc("paopao:chat-send-message", (input: ChatSendMessageInput) => {
     return runtime.sendMessage(input);
   });
 
-  ipcMain.handle("paopao:task-list", (_event, input: TaskListInput) => {
+  handleIpc("paopao:task-list", (input: TaskListInput) => {
     return runtime.listTasks(input);
   });
 
-  ipcMain.handle("paopao:task-detail", (_event, input: TaskDetailInput) => {
+  handleIpc("paopao:task-detail", (input: TaskDetailInput) => {
     return runtime.getTaskDetail(input);
+  });
+
+  handleIpc("paopao:task-resume", (input: TaskResumeInput) => {
+    return runtime.resumeTask(input);
+  });
+
+  handleIpc("paopao:task-retry", (input: TaskRetryInput) => {
+    return runtime.retryTask(input);
+  });
+
+  ipcMain.on(
+    "paopao:renderer-log",
+    (
+      _event,
+      payload: {
+        level: "error" | "warn";
+        message: string;
+        detail?: Record<string, unknown>;
+      }
+    ) => {
+      const rendererLogger = logger.child({ scope: "renderer" });
+      if (payload.level === "warn") {
+        rendererLogger.warn(payload.detail ?? {}, payload.message);
+      } else {
+        rendererLogger.error(payload.detail ?? {}, payload.message);
+      }
+    }
+  );
+
+  app.on("child-process-gone", (_event, details) => {
+    logger.error({ details }, "Electron child process gone");
   });
 
   await createMainWindow();
@@ -87,6 +179,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
+  logger.info("All windows closed");
   if (process.platform !== "darwin") {
     app.quit();
   }

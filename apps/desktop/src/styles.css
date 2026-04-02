@@ -21,6 +21,8 @@ body {
   margin: 0;
   min-width: 1180px;
   min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 button,
@@ -30,12 +32,15 @@ textarea {
 
 #root {
   min-height: 100vh;
+  height: 100vh;
 }
 
 .app-shell {
   display: grid;
   grid-template-columns: 300px 1fr;
   min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .sidebar {
@@ -46,6 +51,8 @@ textarea {
   background: rgba(6, 10, 20, 0.78);
   border-right: 1px solid rgba(148, 163, 184, 0.16);
   backdrop-filter: blur(16px);
+  min-height: 0;
+  overflow: auto;
 }
 
 .eyebrow,
@@ -93,6 +100,12 @@ textarea {
   padding: 16px;
 }
 
+.workspace-path {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .workspace-name {
   margin-top: 8px;
   font-size: 18px;
@@ -123,19 +136,23 @@ textarea {
   grid-template-columns: minmax(0, 1.1fr) minmax(420px, 0.9fr);
   gap: 20px;
   padding: 24px;
+  min-height: 0;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .panel {
   display: grid;
-  min-height: calc(100vh - 48px);
+  min-height: 0;
+  height: 100%;
 }
 
 .panel-chat {
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
 .panel-tasks {
-  grid-template-rows: auto minmax(220px, 0.55fr) minmax(280px, 0.45fr);
+  grid-template-rows: auto minmax(0, 0.55fr) minmax(0, 0.45fr);
 }
 
 .panel-header {
@@ -146,6 +163,7 @@ textarea {
 .task-list,
 .task-detail {
   overflow: auto;
+  min-height: 0;
 }
 
 .message-list {
@@ -160,6 +178,7 @@ textarea {
   border-radius: 16px;
   border: 1px solid rgba(148, 163, 184, 0.12);
   background: rgba(10, 16, 32, 0.72);
+  overflow: hidden;
 }
 
 .message-user {
@@ -185,6 +204,81 @@ textarea {
   margin-top: 8px;
   font-size: 12px;
   color: #76c3ff;
+}
+
+.message-content {
+  color: #eef2ff;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body p,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body pre,
+.markdown-body blockquote,
+.markdown-body table {
+  margin: 0 0 0.9em;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 1.4em;
+}
+
+.markdown-body li + li {
+  margin-top: 0.25em;
+}
+
+.markdown-body code {
+  padding: 0.14em 0.38em;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.95);
+  font-family: "SF Mono", "JetBrains Mono", monospace;
+  font-size: 0.92em;
+}
+
+.markdown-body pre {
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(2, 6, 23, 0.96);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.markdown-body pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.markdown-body blockquote {
+  padding-left: 14px;
+  border-left: 3px solid rgba(68, 199, 245, 0.45);
+  color: #bfd0f5;
+}
+
+.markdown-body a {
+  color: #7dd3fc;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  text-align: left;
 }
 
 .composer {
@@ -236,6 +330,7 @@ textarea {
 
 .task-title {
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .badge {
@@ -277,6 +372,17 @@ textarea {
 .task-detail {
   margin: 0 20px 20px;
   padding: 20px;
+}
+
+.task-goal,
+.task-summary,
+.detail-summary,
+.step-preview,
+.tool-summary,
+.empty-state,
+.empty-inline,
+.error-text {
+  overflow-wrap: anywhere;
 }
 
 .detail-block + .detail-block {
@@ -324,13 +430,27 @@ textarea {
 @media (max-width: 1280px) {
   body {
     min-width: 0;
+    height: auto;
+    overflow: auto;
   }
 
   .app-shell {
     grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
   }
 
   .main-grid {
     grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
+  }
+
+  .sidebar,
+  .panel,
+  .message-list,
+  .task-list,
+  .task-detail {
+    overflow: visible;
   }
 }

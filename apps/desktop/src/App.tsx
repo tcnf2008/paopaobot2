@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type {
+  AttentionReason,
   ConversationMessageSnapshot,
   ConversationSnapshot,
+  HarnessPhase,
   OpenWorkspaceResult,
   RuntimeEvent,
   TaskDetailSnapshot,
@@ -33,6 +37,24 @@ function upsertMessage(
   return items.map((item, index) => (index === existingIndex ? nextItem : item));
 }
 
+function formatHarnessPhase(phase: HarnessPhase | null): string {
+  return phase ? phase.replaceAll("_", " ") : "n/a";
+}
+
+function formatAttentionReason(reason: AttentionReason | null): string {
+  return reason ? reason.replaceAll("_", " ") : "n/a";
+}
+
+const AUTO_SCROLL_THRESHOLD_PX = 80;
+
+function MessageContent({ content }: { content: string }) {
+  return (
+    <div className="message-content markdown-body">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+    </div>
+  );
+}
+
 export function App() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [conversation, setConversation] = useState<ConversationSnapshot | null>(null);
@@ -45,10 +67,41 @@ export function App() {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const selectedTaskIdRef = useRef<string | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
 
   useEffect(() => {
     selectedTaskIdRef.current = selectedTaskId;
   }, [selectedTaskId]);
+
+  useEffect(() => {
+    const element = messageListRef.current;
+    if (!element) {
+      return;
+    }
+
+    shouldAutoScrollRef.current = true;
+    element.scrollTop = element.scrollHeight;
+  }, [conversation?.id]);
+
+  useEffect(() => {
+    const element = messageListRef.current;
+    if (!element || !shouldAutoScrollRef.current) {
+      return;
+    }
+
+    element.scrollTop = element.scrollHeight;
+  }, [messages]);
+
+  function handleMessageListScroll(): void {
+    const element = messageListRef.current;
+    if (!element) {
+      return;
+    }
+
+    const distanceToBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
+    shouldAutoScrollRef.current = distanceToBottom <= AUTO_SCROLL_THRESHOLD_PX;
+  }
 
   async function refreshTaskDetail(taskId: string): Promise<void> {
     const nextDetail = await window.paopao.getTaskDetail({ taskId });
@@ -127,10 +180,17 @@ export function App() {
         event.eventType === "task.step.updated"
       ) {
         const taskId =
-          "run" in event.payload ? event.payload.run.taskId : event.payload.step.taskId;
+          "taskRun" in event.payload ? event.payload.taskRun.taskId : event.payload.step.taskId;
 
         if (selectedTaskIdRef.current === taskId) {
           void refreshTaskDetail(taskId);
+        }
+        return;
+      }
+
+      if (event.eventType === "task.attention.required") {
+        if (selectedTaskIdRef.current === event.payload.task.id) {
+          void refreshTaskDetail(event.payload.task.id);
         }
       }
     });
@@ -155,6 +215,38 @@ export function App() {
       setDraft("");
     } catch (error) {
       setErrorText(error instanceof Error ? error.message : "Failed to send message.");
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleResumeTask(task: TaskSummary): Promise<void> {
+    setBusyLabel("Resuming task...");
+    setErrorText(null);
+
+    try {
+      await window.paopao.resumeTask({
+        taskId: task.id,
+        userInput: draft.trim() ? draft.trim() : undefined
+      });
+      setDraft("");
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Failed to resume task.");
+    } finally {
+      setBusyLabel(null);
+    }
+  }
+
+  async function handleRetryTask(task: TaskSummary): Promise<void> {
+    setBusyLabel("Retrying task...");
+    setErrorText(null);
+
+    try {
+      await window.paopao.retryTask({
+        taskId: task.id
+      });
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Failed to retry task.");
     } finally {
       setBusyLabel(null);
     }
@@ -213,7 +305,11 @@ export function App() {
             </div>
           </div>
 
-          <div className="message-list">
+          <div
+            ref={messageListRef}
+            className="message-list"
+            onScroll={handleMessageListScroll}
+          >
             {messages.length === 0 ? (
               <div className="empty-state">
                 打开一个工作区，然后试试：
@@ -235,7 +331,7 @@ export function App() {
                   <span>{message.role}</span>
                   <span>{new Date(message.createdAt).toLocaleTimeString()}</span>
                 </div>
-                <div className="message-content">{message.contentText}</div>
+                <MessageContent content={message.contentText} />
                 {message.taskId ? <div className="message-link">Task {message.taskId}</div> : null}
               </article>
             ))}
@@ -289,6 +385,12 @@ export function App() {
                   <span className={`badge badge-${task.status}`}>{toTaskUiStatus(task.status)}</span>
                 </div>
                 <div className="task-goal">{task.goal}</div>
+                <div className="task-summary">Phase: {formatHarnessPhase(task.harnessPhase)}</div>
+                {task.attentionReason ? (
+                  <div className="task-summary">
+                    Attention: {formatAttentionReason(task.attentionReason)}
+                  </div>
+                ) : null}
                 <div className="task-summary">{task.outputSummary ?? "Waiting for summary..."}</div>
               </button>
             ))}
@@ -313,10 +415,45 @@ export function App() {
                     <span>{selectedTask.executionMode}</span>
                   </div>
                   <div className="detail-row">
+                    <span>Harness Phase</span>
+                    <span>{formatHarnessPhase(selectedTask.harnessPhase)}</span>
+                  </div>
+                  <div className="detail-row">
+                    <span>Attention</span>
+                    <span>{formatAttentionReason(selectedTask.attentionReason)}</span>
+                  </div>
+                  <div className="detail-row">
                     <span>Trigger Source</span>
                     <span>{selectedTask.triggerSource}</span>
                   </div>
                   <div className="detail-summary">{selectedTask.outputSummary ?? selectedTask.goal}</div>
+                  {selectedTask.status === "waiting_user" ? (
+                    <div className="detail-summary">
+                      Composer text will be used as additional input when resuming.
+                    </div>
+                  ) : null}
+                  {selectedTask.status === "waiting_user" || selectedTask.status === "blocked" ? (
+                    <button
+                      className="primary-button"
+                      disabled={!!busyLabel}
+                      onClick={() => {
+                        void handleResumeTask(selectedTask);
+                      }}
+                    >
+                      Resume Task
+                    </button>
+                  ) : null}
+                  {selectedTask.status === "failed" ? (
+                    <button
+                      className="primary-button"
+                      disabled={!!busyLabel}
+                      onClick={() => {
+                        void handleRetryTask(selectedTask);
+                      }}
+                    >
+                      Retry Task
+                    </button>
+                  ) : null}
                 </div>
 
                 <div className="detail-block">
@@ -324,7 +461,7 @@ export function App() {
                   <ul className="detail-list">
                     {taskDetail.runs.map((run) => (
                       <li key={run.id}>
-                        Attempt {run.attemptNo} · {run.status}
+                        Attempt {run.attemptNo} · {run.status} · {formatHarnessPhase(run.harnessPhase)}
                       </li>
                     ))}
                   </ul>

@@ -4,7 +4,9 @@ import type {
   DesktopApi,
   RuntimeEvent,
   TaskDetailInput,
-  TaskListInput
+  TaskListInput,
+  TaskResumeInput,
+  TaskRetryInput
 } from "../../../packages/shared/src/index";
 
 const api: DesktopApi = {
@@ -20,6 +22,12 @@ const api: DesktopApi = {
   getTaskDetail(input: TaskDetailInput) {
     return ipcRenderer.invoke("paopao:task-detail", input);
   },
+  resumeTask(input: TaskResumeInput) {
+    return ipcRenderer.invoke("paopao:task-resume", input);
+  },
+  retryTask(input: TaskRetryInput) {
+    return ipcRenderer.invoke("paopao:task-retry", input);
+  },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {
       listener(payload);
@@ -32,5 +40,41 @@ const api: DesktopApi = {
     };
   }
 };
+
+window.addEventListener("error", (event) => {
+  ipcRenderer.send("paopao:renderer-log", {
+    level: "error",
+    message: event.message || "Renderer error event",
+    detail: {
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+      stack:
+        event.error instanceof Error
+          ? event.error.stack
+          : typeof event.error === "string"
+            ? event.error
+            : null
+    }
+  });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  const reason =
+    event.reason instanceof Error
+      ? {
+          message: event.reason.message,
+          stack: event.reason.stack
+        }
+      : {
+          reason: event.reason
+        };
+
+  ipcRenderer.send("paopao:renderer-log", {
+    level: "error",
+    message: "Renderer unhandled rejection",
+    detail: reason
+  });
+});
 
 contextBridge.exposeInMainWorld("paopao", api);

@@ -5,39 +5,45 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { config as loadDotenv } from "dotenv";
 import type {
+  AttentionReason,
   ArtifactSnapshot,
   ChatSendMessageInput,
   ChatSendMessageResult,
   ConversationMessageSnapshot,
   ConversationSnapshot,
+  HarnessPhase,
   OpenWorkspaceResult,
   RuntimeEvent,
+  TaskCommandResult,
   TaskDetailInput,
   TaskDetailSnapshot,
+  TaskRetryInput,
   TaskRunSnapshot,
+  TaskRunStatus,
+  TaskResumeInput,
   TaskStepSnapshot,
-  TaskSummary,
   TaskListInput,
+  TaskSummary,
   ToolInvocationSnapshot,
+  TriggerSource,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import {
-  executeToolPlan,
   getToolByName,
   getToolInputSummary,
-  planToolPrompt,
   shouldPersistToolResult,
   type ToolCallPlan
 } from "./tooling/registry.ts";
-import {
-  buildPlannerPromptPackage,
-  summarizePlannerPromptPackage,
-  type PlannerPromptPackage
-} from "./planning/prompt.ts";
+import type { ToolExecutionOutput } from "./tooling/types.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
-import type { PlannerTrace, SummaryTrace } from "./model/types.ts";
-import { buildAssistantSummaryPromptPackage } from "./summary/prompt.ts";
+import { CommitPipeline } from "./harness/CommitPipeline.ts";
+import { HarnessRunner } from "./harness/HarnessRunner.ts";
+import { RecoveryManager } from "./harness/RecoveryManager.ts";
+import type { HarnessCheckpoint, HarnessPersistenceAdapter, TaskExecutionRecord } from "./harness/types.ts";
+import { createAppLogger } from "./logging/logger.ts";
+import type { Logger } from "pino";
 
 type ConversationRow = {
   id: string;
@@ -68,6 +74,9 @@ type TaskRow = {
   execution_mode: TaskSummary["executionMode"];
   trigger_source: TaskSummary["triggerSource"];
   assignee_agent: string;
+  harness_phase: TaskSummary["harnessPhase"];
+  attention_reason: TaskSummary["attentionReason"];
+  latest_run_id: string | null;
   output_summary: string | null;
   error_summary: string | null;
   updated_at: string;
@@ -78,6 +87,12 @@ type TaskRunRow = {
   task_id: string;
   attempt_no: number;
   status: TaskRunSnapshot["status"];
+  harness_phase: TaskRunSnapshot["harnessPhase"];
+  attention_reason: TaskRunSnapshot["attentionReason"];
+  retry_count: number;
+  checkpoint_uri: string | null;
+  trigger_payload_json: string | null;
+  last_heartbeat_at: string | null;
   started_at: string;
   ended_at: string | null;
 };
@@ -132,12 +147,6 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 function createId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
@@ -186,6 +195,18 @@ function resolveSchemaPath(repoRoot?: string): string {
   return schemaPath;
 }
 
+function loadRuntimeEnv(repoRoot?: string): void {
+  const envPath = path.join(repoRoot ?? process.cwd(), ".env");
+  if (!fs.existsSync(envPath)) {
+    return;
+  }
+
+  loadDotenv({
+    path: envPath,
+    override: false
+  });
+}
+
 function parseOutputPreview(outputJson: string | null): string | null {
   if (!outputJson) {
     return null;
@@ -197,37 +218,6 @@ function parseOutputPreview(outputJson: string | null): string | null {
   } catch {
     return null;
   }
-}
-
-function buildFallbackSummary(input: {
-  toolRuns: Array<{
-    toolName: string;
-    toolInputSummary: string;
-    toolPreview: string;
-  }>;
-}): string {
-  if (input.toolRuns.length === 0) {
-    return "No tool result is available.";
-  }
-
-  if (input.toolRuns.length === 1) {
-    const firstRun = input.toolRuns[0];
-    return [
-      `Executed ${firstRun.toolName} successfully.`,
-      `Input: ${firstRun.toolInputSummary}`,
-      `Preview:`,
-      firstRun.toolPreview || "(no output)"
-    ].join("\n");
-  }
-
-  const lastRun = input.toolRuns[input.toolRuns.length - 1];
-  return [
-    `Completed ${input.toolRuns.length} tool calls.`,
-    `Last tool: ${lastRun.toolName}`,
-    `Last input: ${lastRun.toolInputSummary}`,
-    `Latest preview:`,
-    lastRun.toolPreview || "(no output)"
-  ].join("\n");
 }
 
 function mapWorkspace(row: WorkspaceRow): WorkspaceSnapshot {
@@ -273,6 +263,9 @@ function mapTask(row: TaskRow): TaskSummary {
     executionMode: row.execution_mode,
     triggerSource: row.trigger_source,
     assigneeAgent: row.assignee_agent,
+    harnessPhase: row.harness_phase,
+    attentionReason: row.attention_reason,
+    latestRunId: row.latest_run_id,
     outputSummary: row.output_summary,
     errorSummary: row.error_summary,
     updatedAt: row.updated_at
@@ -280,11 +273,29 @@ function mapTask(row: TaskRow): TaskSummary {
 }
 
 function mapRun(row: TaskRunRow): TaskRunSnapshot {
+  let resumedFromCheckpoint = false;
+  if (row.trigger_payload_json) {
+    try {
+      const parsed = JSON.parse(row.trigger_payload_json) as {
+        resumedFromCheckpoint?: boolean;
+      };
+      resumedFromCheckpoint = parsed.resumedFromCheckpoint === true;
+    } catch {
+      resumedFromCheckpoint = false;
+    }
+  }
+
   return {
     id: row.id,
     taskId: row.task_id,
     attemptNo: row.attempt_no,
     status: row.status,
+    harnessPhase: row.harness_phase,
+    attentionReason: row.attention_reason,
+    retryCount: row.retry_count,
+    maxRetries: null,
+    checkpointedAt: row.checkpoint_uri ? row.last_heartbeat_at : null,
+    resumedFromCheckpoint,
     startedAt: row.started_at,
     endedAt: row.ended_at
   };
@@ -341,12 +352,27 @@ export class PaopaoRuntime {
 
   private readonly modelGateway: ModelGateway;
 
+  private readonly logger: Logger;
+
+  private readonly commitPipeline: CommitPipeline;
+
+  private readonly recoveryManager: RecoveryManager;
+
+  private readonly harnessRunner: HarnessRunner;
+
   constructor(options: RuntimeOptions = {}) {
+    loadRuntimeEnv(options.repoRoot);
     this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
     fs.mkdirSync(this.dataRoot, { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "tool-results"), { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "artifacts", "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(this.dataRoot, "logs"), { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "tmp"), { recursive: true });
+
+    this.logger = createAppLogger({
+      dataRoot: this.dataRoot,
+      name: "paopaobot-runtime"
+    }).child({ scope: "runtime" });
 
     const dbPath = path.join(this.dataRoot, "app.db");
     this.db = new DatabaseSync(dbPath);
@@ -359,6 +385,47 @@ export class PaopaoRuntime {
     this.modelGateway = new ModelGateway({
       llm: options.llm
     });
+
+    const persistenceAdapter: HarnessPersistenceAdapter = {
+      getWorkspaceRoot: (workspaceId) => this.getWorkspaceRoot(workspaceId),
+      getTaskExecutionRecord: (taskId) => this.getTaskExecutionRecord(taskId),
+      getNextStepIndex: (taskRunId) => this.getNextStepIndex(taskRunId),
+      queueTask: (taskId, triggerSource) => this.queueTask(taskId, triggerSource),
+      markTaskRunning: (taskId) => this.markTaskRunning(taskId),
+      markTaskAttention: (input) => this.markTaskAttention(input),
+      markTaskSucceeded: (taskId, summaryText) => this.markTaskSucceeded(taskId, summaryText),
+      markTaskFailed: (taskId, errorText) => this.markTaskFailed(taskId, errorText),
+      createRun: (input) => this.createRun(input),
+      resumeRun: (input) => this.resumeRun(input),
+      updateRun: (input) => this.updateRun(input),
+      createStep: (input) => this.createStep(input),
+      updateStep: (stepId, update) => this.updateStep(stepId, update),
+      createToolInvocation: (input) => this.createToolInvocation(input),
+      completeToolInvocationSuccess: (input) => this.completeToolInvocationSuccess(input),
+      completeToolInvocationFailure: (input) => this.completeToolInvocationFailure(input),
+      insertConversationMessage: (input) => this.insertConversationMessage(input),
+      emitEvent: (event) => this.emitEvent(event),
+      writeCheckpoint: (runId, checkpoint) => this.writeCheckpoint(runId, checkpoint),
+      readCheckpoint: (checkpointUri) => this.readCheckpoint(checkpointUri)
+    };
+
+    this.commitPipeline = new CommitPipeline(
+      persistenceAdapter,
+      this.logger.child({ component: "commit-pipeline" })
+    );
+    this.recoveryManager = new RecoveryManager(
+      persistenceAdapter,
+      this.logger.child({ component: "recovery-manager" })
+    );
+    this.harnessRunner = new HarnessRunner(
+      persistenceAdapter,
+      this.modelGateway,
+      this.commitPipeline,
+      this.recoveryManager,
+      this.logger.child({ component: "harness-runner" })
+    );
+
+    this.logger.info({ dataRoot: this.dataRoot, dbPath }, "Runtime initialized");
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
@@ -368,21 +435,20 @@ export class PaopaoRuntime {
     };
   }
 
-  getPlannerPromptPackage(input: { userPrompt: string }): PlannerPromptPackage {
-    return buildPlannerPromptPackage({
-      userPrompt: input.userPrompt,
-      workspaceRoot: process.cwd(),
-      iterationNo: 1,
-      priorToolResults: []
-    });
-  }
-
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedPath = path.resolve(rootPath);
     const workspace = this.upsertWorkspace(normalizedPath);
     const conversation = this.getOrCreateConversation(workspace.id);
     const messages = this.getConversationMessages(conversation.id);
     const tasks = this.listTasks({ workspaceId: workspace.id });
+    this.logger.info(
+      {
+        workspaceId: workspace.id,
+        rootPath: normalizedPath,
+        conversationId: conversation.id
+      },
+      "Workspace opened"
+    );
 
     this.emitEvent({
       eventType: "workspace.updated",
@@ -406,21 +472,32 @@ export class PaopaoRuntime {
       .prepare(
         `
           SELECT
-            id,
-            workspace_id,
-            conversation_id,
-            title,
-            goal,
-            status,
-            execution_mode,
-            trigger_source,
-            assignee_agent,
-            output_summary,
-            error_summary,
-            updated_at
-          FROM tasks
-          WHERE workspace_id = ?
-          ORDER BY updated_at DESC, created_at DESC
+            t.id,
+            t.workspace_id,
+            t.conversation_id,
+            t.title,
+            t.goal,
+            t.status,
+            t.execution_mode,
+            t.trigger_source,
+            t.assignee_agent,
+            latest_run.harness_phase,
+            latest_run.attention_reason,
+            latest_run.id AS latest_run_id,
+            t.output_summary,
+            t.error_summary,
+            t.updated_at
+          FROM tasks t
+          LEFT JOIN task_runs latest_run
+            ON latest_run.id = (
+              SELECT tr.id
+              FROM task_runs tr
+              WHERE tr.task_id = t.id
+              ORDER BY tr.attempt_no DESC
+              LIMIT 1
+            )
+          WHERE t.workspace_id = ?
+          ORDER BY t.updated_at DESC, t.created_at DESC
         `
       )
       .all(input.workspaceId) as TaskRow[];
@@ -433,20 +510,31 @@ export class PaopaoRuntime {
       .prepare(
         `
           SELECT
-            id,
-            workspace_id,
-            conversation_id,
-            title,
-            goal,
-            status,
-            execution_mode,
-            trigger_source,
-            assignee_agent,
-            output_summary,
-            error_summary,
-            updated_at
-          FROM tasks
-          WHERE id = ?
+            t.id,
+            t.workspace_id,
+            t.conversation_id,
+            t.title,
+            t.goal,
+            t.status,
+            t.execution_mode,
+            t.trigger_source,
+            t.assignee_agent,
+            latest_run.harness_phase,
+            latest_run.attention_reason,
+            latest_run.id AS latest_run_id,
+            t.output_summary,
+            t.error_summary,
+            t.updated_at
+          FROM tasks t
+          LEFT JOIN task_runs latest_run
+            ON latest_run.id = (
+              SELECT tr.id
+              FROM task_runs tr
+              WHERE tr.task_id = t.id
+              ORDER BY tr.attempt_no DESC
+              LIMIT 1
+            )
+          WHERE t.id = ?
         `
       )
       .get(input.taskId) as TaskRow | undefined;
@@ -463,6 +551,12 @@ export class PaopaoRuntime {
             task_id,
             attempt_no,
             status,
+            harness_phase,
+            attention_reason,
+            retry_count,
+            checkpoint_uri,
+            trigger_payload_json,
+            last_heartbeat_at,
             started_at,
             ended_at
           FROM task_runs
@@ -578,6 +672,14 @@ export class PaopaoRuntime {
       messageType: "text",
       contentText: content
     });
+    this.logger.info(
+      {
+        workspaceId: input.workspaceId,
+        conversationId: input.conversationId,
+        content
+      },
+      "Received chat message"
+    );
 
     this.emitEvent({
       eventType: "conversation.message.created",
@@ -602,7 +704,7 @@ export class PaopaoRuntime {
       }
     });
 
-    void this.runVerticalSlice({
+    this.harnessRunner.startTask({
       workspaceId: input.workspaceId,
       conversationId: input.conversationId,
       taskId: queuedTask.id,
@@ -615,6 +717,16 @@ export class PaopaoRuntime {
     };
   }
 
+  resumeTask(input: TaskResumeInput): TaskCommandResult {
+    this.logger.info({ taskId: input.taskId }, "IPC requested task resume");
+    return this.harnessRunner.resumeTask(input);
+  }
+
+  retryTask(input: TaskRetryInput): TaskCommandResult {
+    this.logger.info({ taskId: input.taskId }, "IPC requested task retry");
+    return this.harnessRunner.retryTask(input.taskId);
+  }
+
   private emitEvent(event: Omit<RuntimeEvent, "eventId" | "occurredAt">): void {
     const runtimeEvent = {
       ...event,
@@ -622,6 +734,10 @@ export class PaopaoRuntime {
       occurredAt: nowIso()
     } as RuntimeEvent;
 
+    this.logger.debug(
+      { eventType: runtimeEvent.eventType, workspaceId: runtimeEvent.workspaceId },
+      "Runtime event emitted"
+    );
     this.events.emit("runtime-event", runtimeEvent);
   }
 
@@ -860,20 +976,31 @@ export class PaopaoRuntime {
       .prepare(
         `
           SELECT
-            id,
-            workspace_id,
-            conversation_id,
-            title,
-            goal,
-            status,
-            execution_mode,
-            trigger_source,
-            assignee_agent,
-            output_summary,
-            error_summary,
-            updated_at
-          FROM tasks
-          WHERE id = ?
+            t.id,
+            t.workspace_id,
+            t.conversation_id,
+            t.title,
+            t.goal,
+            t.status,
+            t.execution_mode,
+            t.trigger_source,
+            t.assignee_agent,
+            latest_run.harness_phase,
+            latest_run.attention_reason,
+            latest_run.id AS latest_run_id,
+            t.output_summary,
+            t.error_summary,
+            t.updated_at
+          FROM tasks t
+          LEFT JOIN task_runs latest_run
+            ON latest_run.id = (
+              SELECT tr.id
+              FROM task_runs tr
+              WHERE tr.task_id = t.id
+              ORDER BY tr.attempt_no DESC
+              LIMIT 1
+            )
+          WHERE t.id = ?
         `
       )
       .get(taskId) as TaskRow;
@@ -881,7 +1008,107 @@ export class PaopaoRuntime {
     return mapTask(row);
   }
 
-  private createRun(taskId: string): TaskRunSnapshot {
+  private getWorkspaceRoot(workspaceId: string): string {
+    const row = this.db
+      .prepare(
+        `
+          SELECT root_path
+          FROM workspaces
+          WHERE id = ?
+        `
+      )
+      .get(workspaceId) as { root_path: string } | undefined;
+
+    if (!row) {
+      throw new Error(`Workspace not found: ${workspaceId}`);
+    }
+
+    return row.root_path;
+  }
+
+  private getTaskExecutionRecord(taskId: string): TaskExecutionRecord {
+    const row = this.db
+      .prepare(
+        `
+          SELECT
+            t.id AS task_id,
+            t.workspace_id,
+            t.conversation_id,
+            t.goal,
+            t.status,
+            latest_run.id AS latest_run_id,
+            latest_run.status AS latest_run_status,
+            latest_run.harness_phase AS latest_run_phase,
+            latest_run.attention_reason AS latest_run_attention_reason,
+            latest_run.checkpoint_uri AS latest_run_checkpoint_uri,
+            COALESCE(latest_run.retry_count, 0) AS latest_run_retry_count
+          FROM tasks t
+          LEFT JOIN task_runs latest_run
+            ON latest_run.id = (
+              SELECT tr.id
+              FROM task_runs tr
+              WHERE tr.task_id = t.id
+              ORDER BY tr.attempt_no DESC
+              LIMIT 1
+            )
+          WHERE t.id = ?
+        `
+      )
+      .get(taskId) as
+      | {
+          task_id: string;
+          workspace_id: string;
+          conversation_id: string | null;
+          goal: string;
+          status: TaskSummary["status"];
+          latest_run_id: string | null;
+          latest_run_status: TaskRunStatus | null;
+          latest_run_phase: HarnessPhase | null;
+          latest_run_attention_reason: AttentionReason | null;
+          latest_run_checkpoint_uri: string | null;
+          latest_run_retry_count: number;
+        }
+      | undefined;
+
+    if (!row) {
+      throw new Error(`Task not found: ${taskId}`);
+    }
+
+    return {
+      taskId: row.task_id,
+      workspaceId: row.workspace_id,
+      conversationId: row.conversation_id,
+      goal: row.goal,
+      status: row.status,
+      latestRunId: row.latest_run_id,
+      latestRunStatus: row.latest_run_status,
+      latestRunPhase: row.latest_run_phase,
+      latestRunAttentionReason: row.latest_run_attention_reason,
+      latestRunCheckpointUri: row.latest_run_checkpoint_uri,
+      latestRunRetryCount: row.latest_run_retry_count
+    };
+  }
+
+  private getNextStepIndex(taskRunId: string): number {
+    const row = this.db
+      .prepare(
+        `
+          SELECT COALESCE(MAX(step_index), 0) + 1 AS next_step_index
+          FROM task_steps
+          WHERE task_run_id = ?
+        `
+      )
+      .get(taskRunId) as { next_step_index: number };
+
+    return row.next_step_index;
+  }
+
+  private createRun(input: {
+    taskId: string;
+    retryCount?: number;
+    phase?: HarnessPhase;
+    triggerPayload?: Record<string, unknown>;
+  }): TaskRunSnapshot {
     const now = nowIso();
     const attemptNo =
       (this.db
@@ -892,7 +1119,7 @@ export class PaopaoRuntime {
             WHERE task_id = ?
           `
         )
-        .get(taskId) as { next_attempt: number }).next_attempt;
+        .get(input.taskId) as { next_attempt: number }).next_attempt;
 
     const runId = createId("run");
     this.db
@@ -903,22 +1130,65 @@ export class PaopaoRuntime {
             task_id,
             attempt_no,
             status,
+            harness_phase,
+            retry_count,
+            trigger_payload_json,
+            last_heartbeat_at,
             started_at,
             created_at
           )
-          VALUES (?, ?, ?, 'running', ?, ?)
+          VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)
         `
       )
-      .run(runId, taskId, attemptNo, now, now);
+      .run(
+        runId,
+        input.taskId,
+        attemptNo,
+        input.phase ?? "context_loading",
+        input.retryCount ?? 0,
+        input.triggerPayload ? JSON.stringify(input.triggerPayload) : null,
+        now,
+        now,
+        now
+      );
 
-    return {
-      id: runId,
-      taskId,
-      attemptNo,
+    const row = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            task_id,
+            attempt_no,
+            status,
+            harness_phase,
+            attention_reason,
+            retry_count,
+            checkpoint_uri,
+            trigger_payload_json,
+            last_heartbeat_at,
+            started_at,
+            ended_at
+          FROM task_runs
+          WHERE id = ?
+        `
+      )
+      .get(runId) as TaskRunRow;
+
+    return mapRun(row);
+  }
+
+  private resumeRun(input: {
+    runId: string;
+    phase?: HarnessPhase;
+    triggerPayload?: Record<string, unknown>;
+  }): TaskRunSnapshot {
+    return this.updateRun({
+      runId: input.runId,
       status: "running",
-      startedAt: now,
-      endedAt: null
-    };
+      phase: input.phase ?? "context_loading",
+      attentionReason: null,
+      triggerPayload: input.triggerPayload ?? { resumedFromCheckpoint: true }
+    });
   }
 
   private createStep(input: {
@@ -1021,20 +1291,31 @@ export class PaopaoRuntime {
       .prepare(
         `
           SELECT
-            id,
-            workspace_id,
-            conversation_id,
-            title,
-            goal,
-            status,
-            execution_mode,
-            trigger_source,
-            assignee_agent,
-            output_summary,
-            error_summary,
-            updated_at
-          FROM tasks
-          WHERE id = ?
+            t.id,
+            t.workspace_id,
+            t.conversation_id,
+            t.title,
+            t.goal,
+            t.status,
+            t.execution_mode,
+            t.trigger_source,
+            t.assignee_agent,
+            latest_run.harness_phase,
+            latest_run.attention_reason,
+            latest_run.id AS latest_run_id,
+            t.output_summary,
+            t.error_summary,
+            t.updated_at
+          FROM tasks t
+          LEFT JOIN task_runs latest_run
+            ON latest_run.id = (
+              SELECT tr.id
+              FROM task_runs tr
+              WHERE tr.task_id = t.id
+              ORDER BY tr.attempt_no DESC
+              LIMIT 1
+            )
+          WHERE t.id = ?
         `
       )
       .get(taskId) as TaskRow;
@@ -1042,18 +1323,48 @@ export class PaopaoRuntime {
     return mapTask(row);
   }
 
-  private updateRun(runId: string, status: TaskRunSnapshot["status"]): TaskRunSnapshot {
-    const endedAt = nowIso();
+  private updateRun(input: {
+    runId: string;
+    status?: TaskRunStatus;
+    phase?: HarnessPhase | null;
+    attentionReason?: AttentionReason | null;
+    checkpointUri?: string | null;
+    retryCount?: number;
+    endedAt?: string | null;
+    triggerPayload?: Record<string, unknown> | null;
+  }): TaskRunSnapshot {
+    const now = nowIso();
 
     this.db
       .prepare(
         `
           UPDATE task_runs
-          SET status = ?, ended_at = ?
+          SET status = COALESCE(?, status),
+              harness_phase = COALESCE(?, harness_phase),
+              attention_reason = ?,
+              checkpoint_uri = ?,
+              retry_count = COALESCE(?, retry_count),
+              ended_at = ?,
+              trigger_payload_json = COALESCE(?, trigger_payload_json),
+              last_heartbeat_at = ?
           WHERE id = ?
         `
       )
-      .run(status, endedAt, runId);
+      .run(
+        input.status ?? null,
+        input.phase ?? null,
+        input.attentionReason ?? null,
+        input.checkpointUri ?? null,
+        input.retryCount ?? null,
+        input.endedAt ?? (input.status && input.status !== "running" ? now : null),
+        input.triggerPayload === undefined
+          ? null
+          : input.triggerPayload === null
+            ? null
+            : JSON.stringify(input.triggerPayload),
+        now,
+        input.runId
+      );
 
     const row = this.db
       .prepare(
@@ -1063,15 +1374,110 @@ export class PaopaoRuntime {
             task_id,
             attempt_no,
             status,
+            harness_phase,
+            attention_reason,
+            retry_count,
+            checkpoint_uri,
+            trigger_payload_json,
+            last_heartbeat_at,
             started_at,
             ended_at
           FROM task_runs
           WHERE id = ?
         `
       )
-      .get(runId) as TaskRunRow;
+      .get(input.runId) as TaskRunRow;
 
     return mapRun(row);
+  }
+
+  private queueTask(taskId: string, triggerSource?: TriggerSource): TaskSummary {
+    const now = nowIso();
+    const values: Array<string | null> = [now];
+    const triggerSourceClause = triggerSource ? ", trigger_source = ?" : "";
+    if (triggerSource) {
+      values.push(triggerSource);
+    }
+    values.push(taskId);
+
+    return this.updateTask(
+      taskId,
+      `
+        UPDATE tasks
+        SET status = 'queued',
+            error_summary = NULL,
+            updated_at = ?
+            ${triggerSourceClause}
+        WHERE id = ?
+      `,
+      values
+    );
+  }
+
+  private markTaskRunning(taskId: string): TaskSummary {
+    const now = nowIso();
+    return this.updateTask(
+      taskId,
+      `
+        UPDATE tasks
+        SET status = 'running',
+            started_at = COALESCE(started_at, ?),
+            error_summary = NULL,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      [now, now, taskId]
+    );
+  }
+
+  private markTaskAttention(input: {
+    taskId: string;
+    status: "waiting_user" | "blocked";
+    reason: AttentionReason;
+    message: string;
+  }): TaskSummary {
+    return this.updateTask(
+      input.taskId,
+      `
+        UPDATE tasks
+        SET status = ?,
+            error_summary = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      [input.status, input.message, nowIso(), input.taskId]
+    );
+  }
+
+  private markTaskSucceeded(taskId: string, summaryText: string): TaskSummary {
+    const now = nowIso();
+    return this.updateTask(
+      taskId,
+      `
+        UPDATE tasks
+        SET status = 'succeeded',
+            output_summary = ?,
+            error_summary = NULL,
+            completed_at = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      [summaryText, now, now, taskId]
+    );
+  }
+
+  private markTaskFailed(taskId: string, errorText: string): TaskSummary {
+    return this.updateTask(
+      taskId,
+      `
+        UPDATE tasks
+        SET status = 'failed',
+            error_summary = ?,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      [errorText, nowIso(), taskId]
+    );
   }
 
   private createToolInvocation(input: {
@@ -1225,6 +1631,27 @@ export class PaopaoRuntime {
     };
   }
 
+  private writeCheckpoint(runId: string, checkpoint: HarnessCheckpoint): string {
+    const checkpointDir = path.join(this.dataRoot, "checkpoints");
+    fs.mkdirSync(checkpointDir, { recursive: true });
+
+    const tmpPath = path.join(checkpointDir, `${runId}.json.tmp`);
+    const finalPath = path.join(checkpointDir, `${runId}.json`);
+    fs.writeFileSync(tmpPath, JSON.stringify(checkpoint, null, 2), "utf8");
+    fs.renameSync(tmpPath, finalPath);
+
+    return finalPath;
+  }
+
+  private readCheckpoint(checkpointUri: string): HarnessCheckpoint | null {
+    if (!fs.existsSync(checkpointUri)) {
+      return null;
+    }
+
+    const raw = fs.readFileSync(checkpointUri, "utf8");
+    return JSON.parse(raw) as HarnessCheckpoint;
+  }
+
   private completeToolInvocationSuccess(input: {
     invocationId: string;
     toolUseId: string;
@@ -1232,7 +1659,7 @@ export class PaopaoRuntime {
     taskRunId: string;
     workspaceId: string;
     plan: ToolCallPlan;
-    result: Awaited<ReturnType<typeof executeToolPlan>>;
+    result: ToolExecutionOutput;
     durationMs: number;
   }): { invocation: ToolInvocationSnapshot; artifact: ArtifactSnapshot | null } {
     const isLarge = shouldPersistToolResult(input.plan.toolName, input.result.rawOutputText);
@@ -1391,524 +1818,6 @@ export class PaopaoRuntime {
     return mapToolInvocation(row);
   }
 
-  private getWorkspaceIdForTask(taskId: string): string {
-    const row = this.db
-      .prepare(
-        `
-          SELECT workspace_id
-          FROM tasks
-          WHERE id = ?
-        `
-      )
-      .get(taskId) as { workspace_id: string } | undefined;
-
-    if (!row) {
-      throw new Error(`Task not found: ${taskId}`);
-    }
-
-    return row.workspace_id;
-  }
-
-  private async runVerticalSlice(input: {
-    workspaceId: string;
-    conversationId: string;
-    taskId: string;
-    prompt: string;
-  }): Promise<void> {
-    const MAX_TOOL_ITERATIONS = 4;
-    const workspaceRoot = this.db
-      .prepare(
-        `
-          SELECT root_path
-          FROM workspaces
-          WHERE id = ?
-        `
-      )
-      .get(input.workspaceId) as { root_path: string };
-
-    const runningTask = this.updateTask(
-      input.taskId,
-      `
-        UPDATE tasks
-        SET status = 'running', started_at = COALESCE(started_at, ?), updated_at = ?
-        WHERE id = ?
-      `,
-      [nowIso(), nowIso(), input.taskId]
-    );
-
-    this.emitEvent({
-      eventType: "task.updated",
-      workspaceId: input.workspaceId,
-      payload: {
-        task: runningTask
-      }
-    });
-
-    const run = this.createRun(input.taskId);
-    this.emitEvent({
-      eventType: "task.run.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        run
-      }
-    });
-
-    let planStep: TaskStepSnapshot | null = null;
-    let toolPlan: ToolCallPlan | null = null;
-    let toolStep: TaskStepSnapshot | null = null;
-    let invocation: ToolInvocationSnapshot | null = null;
-    let toolStartedAt = 0;
-    let plannerPromptPackage: PlannerPromptPackage | null = null;
-    let plannerStatusLine = "Planner: local parser";
-    let plannerTrace: PlannerTrace | null = null;
-    let summaryTrace: SummaryTrace | null = null;
-    let summaryStatusLine = "Summary: fallback template";
-    let harnessFinalText: string | null = null;
-    let nextStepIndex = 1;
-    const completedToolRuns: Array<{
-      toolCallId: string;
-      toolName: string;
-      toolInputJson: string;
-      toolInputSummary: string;
-      toolPreview: string;
-      toolLlmContent: Record<string, unknown>;
-      outputArtifactId: string | null;
-    }> = [];
-
-    try {
-      for (let iteration = 1; iteration <= MAX_TOOL_ITERATIONS; iteration += 1) {
-        planStep = this.createStep({
-          taskId: input.taskId,
-          taskRunId: run.id,
-          stepIndex: nextStepIndex,
-          kind: "plan",
-          title:
-            iteration === 1 ? "Parse the user request into a tool plan" : `Plan next tool action (${iteration})`
-        });
-        nextStepIndex += 1;
-
-        this.emitEvent({
-          eventType: "task.step.created",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: planStep
-          }
-        });
-
-        toolPlan = null;
-        toolStep = null;
-        invocation = null;
-        plannerTrace = null;
-        plannerPromptPackage = buildPlannerPromptPackage({
-          userPrompt: input.prompt,
-          workspaceRoot: workspaceRoot.root_path,
-          iterationNo: iteration,
-          priorToolResults: completedToolRuns.map((toolRun) => ({
-            toolCallId: toolRun.toolCallId,
-            toolName: toolRun.toolName,
-            toolInputJson: toolRun.toolInputJson,
-            toolInputSummary: toolRun.toolInputSummary,
-            toolPreview: toolRun.toolPreview,
-            toolLlmContent: toolRun.toolLlmContent,
-            outputArtifactId: toolRun.outputArtifactId
-          }))
-        });
-        plannerStatusLine = "Planner: local parser";
-        let plannedToolCallId: string | null = null;
-
-        if (this.modelGateway.hasPlanner) {
-          try {
-            const plannerDecision = await this.modelGateway.planWithTools({
-              promptPackage: plannerPromptPackage,
-              workspaceRoot: workspaceRoot.root_path
-            });
-
-            if (plannerDecision) {
-              plannerTrace = plannerDecision.trace;
-
-              if (plannerDecision.plan) {
-                toolPlan = plannerDecision.plan;
-                plannedToolCallId = plannerDecision.toolCallId;
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
-              } else if (plannerDecision.assistantText?.trim()) {
-                harnessFinalText = plannerDecision.assistantText.trim();
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned final text`;
-              } else {
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call`;
-              }
-            }
-          } catch (error) {
-            plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
-          }
-        }
-
-        if (!toolPlan && iteration === 1) {
-          toolPlan = planToolPrompt(input.prompt, {
-            workspaceRoot: workspaceRoot.root_path
-          });
-        }
-
-        if (!toolPlan) {
-          const completedPlanStep = this.updateStep(planStep.id, {
-            status: "succeeded",
-            outputPreview: [
-              summarizePlannerPromptPackage(plannerPromptPackage),
-              plannerStatusLine,
-              harnessFinalText
-                ? "Model returned final text. Stop the loop."
-                : completedToolRuns.length > 0
-                  ? "No further tool call selected. Move to final answer."
-                  : "No tool call selected."
-            ].join("\n"),
-            outputData: {
-              planner_status: plannerStatusLine,
-              available_tools: plannerPromptPackage.availableToolNames,
-              selected_tool_name: null,
-              selected_input_json: null,
-              planner_trace: plannerTrace,
-              final_text: harnessFinalText
-            }
-          });
-
-          this.emitEvent({
-            eventType: "task.step.updated",
-            workspaceId: input.workspaceId,
-            payload: {
-              step: completedPlanStep
-            }
-          });
-
-          if (completedToolRuns.length === 0) {
-            if (harnessFinalText) {
-              break;
-            }
-            throw new Error(
-              `Unsupported command. Available tools: ${plannerPromptPackage.availableToolNames.join(", ")}. Use one of: \`Read <path> [--offset N] [--limit N]\`, \`Grep <pattern> [--path subdir]\`, \`Bash <command>\`.`
-            );
-          }
-
-          break;
-        }
-
-        const completedPlanStep = this.updateStep(planStep.id, {
-          status: "succeeded",
-          outputPreview: [
-            summarizePlannerPromptPackage(plannerPromptPackage),
-            plannerStatusLine,
-            `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
-          ].join("\n"),
-          outputData: {
-            planner_status: plannerStatusLine,
-            available_tools: plannerPromptPackage.availableToolNames,
-            selected_tool_name: toolPlan.toolName,
-            selected_input_json: toolPlan.inputJson,
-            planner_trace: plannerTrace
-          }
-        });
-
-        this.emitEvent({
-          eventType: "task.step.updated",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: completedPlanStep
-          }
-        });
-
-        toolStep = this.createStep({
-          taskId: input.taskId,
-          taskRunId: run.id,
-          stepIndex: nextStepIndex,
-          kind: "tool",
-          title: toolPlan.stepTitle
-        });
-        nextStepIndex += 1;
-
-        this.emitEvent({
-          eventType: "task.step.created",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: toolStep
-          }
-        });
-
-        invocation = this.createToolInvocation({
-          taskId: input.taskId,
-          taskRunId: run.id,
-          stepId: toolStep.id,
-          plan: toolPlan
-        });
-
-        toolStartedAt = Date.now();
-        const toolResult = await executeToolPlan(toolPlan, {
-          workspaceRoot: workspaceRoot.root_path
-        });
-        const durationMs = Date.now() - toolStartedAt;
-
-        const completedInvocation = this.completeToolInvocationSuccess({
-          invocationId: invocation.id,
-          toolUseId: invocation.toolUseId,
-          taskId: input.taskId,
-          taskRunId: run.id,
-          workspaceId: input.workspaceId,
-          plan: toolPlan,
-          result: toolResult,
-          durationMs
-        });
-
-        if (completedInvocation.artifact) {
-          this.emitEvent({
-            eventType: "artifact.created",
-            workspaceId: input.workspaceId,
-            payload: {
-              artifact: completedInvocation.artifact
-            }
-          });
-        }
-
-        const completedToolStep = this.updateStep(toolStep.id, {
-          status: "succeeded",
-          outputPreview: toolResult.preview
-        });
-
-        this.emitEvent({
-          eventType: "task.step.updated",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: completedToolStep
-          }
-        });
-
-        completedToolRuns.push({
-          toolCallId: plannedToolCallId ?? invocation.toolUseId,
-          toolName: toolPlan.toolName,
-          toolInputJson: toolPlan.inputJson,
-          toolInputSummary: toolPlan.inputSummary,
-          toolPreview: toolResult.preview,
-          toolLlmContent: toolResult.llmContent,
-          outputArtifactId: completedInvocation.invocation.outputArtifactId
-        });
-
-        if (!this.modelGateway.hasPlanner) {
-          break;
-        }
-      }
-
-      if (completedToolRuns.length === 0 && !harnessFinalText) {
-        throw new Error("No tool call was executed.");
-      }
-
-      const summaryStep = this.createStep({
-        taskId: input.taskId,
-        taskRunId: run.id,
-        stepIndex: nextStepIndex,
-        kind: "summary",
-        title: "Return execution summary"
-      });
-
-      this.emitEvent({
-        eventType: "task.step.created",
-        workspaceId: input.workspaceId,
-        payload: {
-          step: summaryStep
-        }
-      });
-
-      let summaryText = harnessFinalText;
-
-      if (summaryText) {
-        summaryStatusLine = "Summary: harness final text";
-      } else {
-        summaryText = buildFallbackSummary({
-          toolRuns: completedToolRuns.map((toolRun) => ({
-            toolName: toolRun.toolName,
-            toolInputSummary: toolRun.toolInputSummary,
-            toolPreview: toolRun.toolPreview
-          }))
-        });
-
-        try {
-          const summaryPromptPackage = buildAssistantSummaryPromptPackage({
-            userPrompt: input.prompt,
-            toolRuns: completedToolRuns
-          });
-
-          const summaryDecision = await this.modelGateway.summarizeToolResult({
-            promptPackage: summaryPromptPackage
-          });
-
-          if (summaryDecision) {
-            summaryText = summaryDecision.summaryText;
-            summaryTrace = summaryDecision.trace;
-            summaryStatusLine = `Summary: ${summaryDecision.summarizerLabel}`;
-          }
-        } catch (error) {
-          summaryStatusLine = `Summary: LLM unavailable, fell back to template (${error instanceof Error ? error.message : "unknown error"})`;
-        }
-      }
-
-      const completedSummaryStep = this.updateStep(summaryStep.id, {
-        status: "succeeded",
-        outputPreview: summaryText,
-        outputData: {
-          summary_status: summaryStatusLine,
-          summary_trace: summaryTrace
-        }
-      });
-
-      this.emitEvent({
-        eventType: "task.step.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          step: completedSummaryStep
-        }
-      });
-
-      const completedRun = this.updateRun(run.id, "succeeded");
-      this.emitEvent({
-        eventType: "task.run.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          run: completedRun
-        }
-      });
-
-      const succeededTask = this.updateTask(
-        input.taskId,
-        `
-          UPDATE tasks
-          SET status = 'succeeded', output_summary = ?, completed_at = ?, updated_at = ?
-          WHERE id = ?
-        `,
-        [summaryText, nowIso(), nowIso(), input.taskId]
-      );
-
-      this.emitEvent({
-        eventType: "task.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          task: succeededTask
-        }
-      });
-
-      const assistantMessage = this.insertConversationMessage({
-        conversationId: input.conversationId,
-        taskId: input.taskId,
-        role: "assistant",
-        messageType: "summary",
-        contentText: summaryText
-      });
-
-      this.emitEvent({
-        eventType: "conversation.message.created",
-        workspaceId: input.workspaceId,
-        payload: {
-          message: assistantMessage
-        }
-      });
-    } catch (error) {
-      const errorText = error instanceof Error ? error.message : "Tool execution failed.";
-
-      if (toolPlan && toolStep && invocation) {
-        const failedInvocation = this.completeToolInvocationFailure({
-          invocationId: invocation.id,
-          errorText,
-          durationMs: toolStartedAt > 0 ? Date.now() - toolStartedAt : 0
-        });
-
-        const completedFailedToolStep = this.updateStep(toolStep.id, {
-          status: "failed",
-          outputPreview: errorText
-        });
-
-        this.emitEvent({
-          eventType: "task.step.updated",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: completedFailedToolStep
-          }
-        });
-
-        if (failedInvocation.errorText) {
-          this.emitEvent({
-            eventType: "task.updated",
-            workspaceId: input.workspaceId,
-            payload: {
-              task: this.updateTask(
-                input.taskId,
-                `
-                  UPDATE tasks
-                  SET error_summary = ?, updated_at = ?
-                  WHERE id = ?
-                `,
-                [failedInvocation.errorText, nowIso(), input.taskId]
-              )
-            }
-          });
-        }
-      } else if (planStep && plannerPromptPackage) {
-        const failedPlanStep = this.updateStep(planStep.id, {
-          status: "failed",
-          outputPreview: errorText,
-          outputData: {
-            planner_status: plannerStatusLine,
-            available_tools: plannerPromptPackage.availableToolNames,
-            planner_trace: plannerTrace
-          }
-        });
-
-        this.emitEvent({
-          eventType: "task.step.updated",
-          workspaceId: input.workspaceId,
-          payload: {
-            step: failedPlanStep
-          }
-        });
-      }
-
-      const failedRun = this.updateRun(run.id, "failed");
-      this.emitEvent({
-        eventType: "task.run.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          run: failedRun
-        }
-      });
-
-      const failedTask = this.updateTask(
-        input.taskId,
-        `
-          UPDATE tasks
-          SET status = 'failed', error_summary = ?, updated_at = ?
-          WHERE id = ?
-        `,
-        [errorText, nowIso(), input.taskId]
-      );
-
-      this.emitEvent({
-        eventType: "task.updated",
-        workspaceId: input.workspaceId,
-        payload: {
-          task: failedTask
-        }
-      });
-
-      const assistantMessage = this.insertConversationMessage({
-        conversationId: input.conversationId,
-        taskId: input.taskId,
-        role: "assistant",
-        messageType: "summary",
-        contentText: `Task failed.\n${errorText}`
-      });
-
-      this.emitEvent({
-        eventType: "conversation.message.created",
-        workspaceId: input.workspaceId,
-        payload: {
-          message: assistantMessage
-        }
-      });
-    }
-  }
 }
 
 export function createPaopaoRuntime(options?: RuntimeOptions): PaopaoRuntime {

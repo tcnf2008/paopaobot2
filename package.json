@@ -10,6 +10,7 @@
   "scripts": {
     "setup": "corepack pnpm install --frozen-lockfile",
     "dev": "corepack pnpm --filter @paopao/desktop dev",
+    "start:app": "zsh ./scripts/start-app.sh",
     "build": "corepack pnpm --filter @paopao/desktop build",
     "typecheck": "corepack pnpm --filter @paopao/desktop typecheck"
   }
