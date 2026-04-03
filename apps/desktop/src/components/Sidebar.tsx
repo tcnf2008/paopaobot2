@@ -1,21 +1,28 @@
 import React from "react";
-import type { WorkspaceSnapshot } from "@paopao/shared";
+import type { SessionSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 
-interface SidebarProps {
+type SidebarProps = {
   workspace: WorkspaceSnapshot | null;
+  session: SessionSnapshot | null;
   busyLabel: string | null;
   errorText: string | null;
   onOpenWorkspace: () => void;
-}
+};
 
-export function Sidebar({ workspace, busyLabel, errorText, onOpenWorkspace }: SidebarProps) {
+export function Sidebar({
+  workspace,
+  session,
+  busyLabel,
+  errorText,
+  onOpenWorkspace
+}: SidebarProps) {
   return (
     <aside className="sidebar">
       <div>
         <div className="eyebrow">泡泡Bot</div>
-        <h1>Desktop MVP Slice</h1>
+        <h1>Session Runtime</h1>
         <p className="sidebar-copy">
-          第二条切片已接入真实工具。当前支持 `Read`、`Grep`、`Bash`，并会把工具调用写入 SQLite。
+          当前运行时已经切到 session + transcript 主链路，不再维护 task 列表，也不再依赖 SQLite。
         </p>
       </div>
 
@@ -36,8 +43,8 @@ export function Sidebar({ workspace, busyLabel, errorText, onOpenWorkspace }: Si
       </div>
 
       <div className="status-box">
-        <div className="section-label">Runtime Status</div>
-        <div>{busyLabel ?? "Idle"}</div>
+        <div className="section-label">Session Status</div>
+        <div>{busyLabel ?? session?.status ?? "idle"}</div>
         {errorText ? <div className="error-text">{errorText}</div> : null}
       </div>
     </aside>

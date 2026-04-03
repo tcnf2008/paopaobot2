@@ -7,11 +7,8 @@ import {
   setupProcessLogging
 } from "../../../packages/runtime/src/logging/logger";
 import type {
-  ChatSendMessageInput,
-  TaskDetailInput,
-  TaskListInput,
-  TaskResumeInput,
-  TaskRetryInput
+  ContinueSessionInput,
+  SendMessageInput
 } from "../../../packages/shared/src/index";
 
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -126,24 +123,12 @@ app.whenReady().then(async () => {
     return runtime.openWorkspace(nextRootPath);
   });
 
-  handleIpc("paopao:chat-send-message", (input: ChatSendMessageInput) => {
+  handleIpc("paopao:chat-send-message", (input: SendMessageInput) => {
     return runtime.sendMessage(input);
   });
 
-  handleIpc("paopao:task-list", (input: TaskListInput) => {
-    return runtime.listTasks(input);
-  });
-
-  handleIpc("paopao:task-detail", (input: TaskDetailInput) => {
-    return runtime.getTaskDetail(input);
-  });
-
-  handleIpc("paopao:task-resume", (input: TaskResumeInput) => {
-    return runtime.resumeTask(input);
-  });
-
-  handleIpc("paopao:task-retry", (input: TaskRetryInput) => {
-    return runtime.retryTask(input);
+  handleIpc("paopao:session-continue", (input: ContinueSessionInput) => {
+    return runtime.continueSession(input);
   });
 
   ipcMain.on(

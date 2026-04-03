@@ -1,40 +1,31 @@
-import { useState, useEffect } from "react";
-import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from "react-resizable-panels";
+import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import { usePaopaoRuntime } from "./hooks/usePaopaoRuntime";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPanel } from "./components/chat/ChatPanel";
-import { TasksPanel } from "./components/tasks/TasksPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
 export function App() {
   const {
     workspace,
-    conversation,
+    session,
     messages,
-    tasks,
-    selectedTaskId,
-    selectedTask,
-    taskDetail,
     busyLabel,
     errorText,
+    disabled,
     handleWorkspaceOpen,
-    handleSendMessage,
-    handleResumeTask,
-    handleRetryTask,
-    setSelectedTaskId
+    handleSendMessage
   } = usePaopaoRuntime();
-
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const [isTasksPanelOpen, setIsTasksPanelOpen] = useState(true);
 
   useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "b" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setIsSidebarOpen((v) => !v);
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "b" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        setIsSidebarOpen((current) => !current);
       }
     };
+
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
@@ -45,45 +36,22 @@ export function App() {
       <div className={`app-shell ${!isSidebarOpen ? "sidebar-closed" : ""}`}>
         <Sidebar
           workspace={workspace}
+          session={session}
           busyLabel={busyLabel}
           errorText={errorText}
           onOpenWorkspace={() => void handleWorkspaceOpen()}
         />
 
         <main className="main-grid">
-          <PanelGroup orientation="horizontal">
-            <Panel defaultSize={55} minSize={30}>
-              <ErrorBoundary fallbackName="Chat Panel">
-                <ChatPanel
-                  conversation={conversation}
-                  messages={messages}
-                  disabled={!workspace || !!busyLabel}
-                  onSendMessage={handleSendMessage}
-                  onToggleSidebar={() => setIsSidebarOpen((v) => !v)}
-                  onToggleTasks={() => setIsTasksPanelOpen((v) => !v)}
-                />
-              </ErrorBoundary>
-            </Panel>
-
-            {isTasksPanelOpen && <PanelResizeHandle className="resize-handle-horizontal" />}
-
-            {isTasksPanelOpen && (
-              <Panel defaultSize={45} minSize={30}>
-                <ErrorBoundary fallbackName="Tasks Panel">
-                  <TasksPanel
-                    tasks={tasks}
-                    selectedTaskId={selectedTaskId}
-                    selectedTask={selectedTask}
-                    taskDetail={taskDetail}
-                    disabled={!!busyLabel}
-                    onSelectTask={setSelectedTaskId}
-                    onResumeTask={handleResumeTask}
-                    onRetryTask={handleRetryTask}
-                  />
-                </ErrorBoundary>
-              </Panel>
-            )}
-          </PanelGroup>
+          <ErrorBoundary fallbackName="Chat Panel">
+            <ChatPanel
+              session={session}
+              messages={messages}
+              disabled={disabled}
+              onSendMessage={handleSendMessage}
+              onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
+            />
+          </ErrorBoundary>
         </main>
       </div>
     </>

@@ -2,32 +2,24 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
+import { createHash, randomUUID } from "node:crypto";
 import { config as loadDotenv } from "dotenv";
 import type {
-  ChatSendMessageInput,
-  ChatSendMessageResult,
+  ContinueSessionInput,
+  ContinueSessionResult,
   OpenWorkspaceResult,
   RuntimeEvent,
-  TaskCommandResult,
-  TaskDetailInput,
-  TaskRetryInput,
-  TaskResumeInput,
-  TaskListInput,
-  TaskSummary
+  SendMessageInput,
+  SendMessageResult,
+  SessionSnapshot,
+  TranscriptMessageSnapshot,
+  WorkspaceSnapshot
 } from "@paopao/shared";
-import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
-import { CommitPipeline } from "./harness/CommitPipeline.ts";
-import { HarnessRunner } from "./harness/HarnessRunner.ts";
-import { RecoveryManager } from "./harness/RecoveryManager.ts";
-import type { HarnessPersistenceAdapter } from "./harness/types.ts";
 import { createAppLogger } from "./logging/logger.ts";
-import { ArtifactStore } from "./persistence/ArtifactStore.ts";
-import { CheckpointStore } from "./persistence/CheckpointStore.ts";
-import { TaskCommandStore } from "./persistence/TaskCommandStore.ts";
-import { TaskQueryStore } from "./persistence/TaskQueryStore.ts";
+import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
+import { QueryLoop } from "./session/QueryLoop.ts";
+import { SessionStore } from "./persistence/SessionStore.ts";
+import { TranscriptStore } from "./persistence/TranscriptStore.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -37,7 +29,6 @@ type RuntimeOptions = {
 };
 
 const APP_DIR_NAME = ".paopao";
-const SCHEMA_FILE = path.join("db", "sqlite-schema-v0.1.sql");
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -47,48 +38,8 @@ function createId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 
-function displayTitle(input: string): string {
-  const trimmed = input.replace(/\s+/g, " ").trim();
-  if (trimmed.length <= 48) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, 45)}...`;
-}
-
-function findUp(startDir: string, relativeTarget: string): string | null {
-  let currentDir = startDir;
-
-  for (let depth = 0; depth < 8; depth += 1) {
-    const candidate = path.join(currentDir, relativeTarget);
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-
-    const parentDir = path.dirname(currentDir);
-    if (parentDir === currentDir) {
-      break;
-    }
-    currentDir = parentDir;
-  }
-
-  return null;
-}
-
-function resolveSchemaPath(repoRoot?: string): string {
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    repoRoot ? path.join(repoRoot, SCHEMA_FILE) : null,
-    findUp(process.cwd(), SCHEMA_FILE),
-    findUp(moduleDir, SCHEMA_FILE)
-  ].filter(Boolean) as string[];
-
-  const schemaPath = candidates.find((candidate) => fs.existsSync(candidate));
-
-  if (!schemaPath) {
-    throw new Error("Unable to locate db/sqlite-schema-v0.1.sql");
-  }
-
-  return schemaPath;
+function workspaceIdFromRoot(rootPath: string): string {
+  return `ws_${createHash("sha1").update(rootPath).digest("hex").slice(0, 16)}`;
 }
 
 function loadRuntimeEnv(repoRoot?: string): void {
@@ -104,121 +55,70 @@ function loadRuntimeEnv(repoRoot?: string): void {
 }
 
 export class PaopaoRuntime {
-  private readonly db: DatabaseSync;
-
   private readonly events = new EventEmitter();
 
   private readonly dataRoot: string;
 
-  private readonly modelGateway: ModelGateway;
-
   private readonly logger: Logger;
 
-  private readonly commitPipeline: CommitPipeline;
+  private readonly modelGateway: ModelGateway;
 
-  private readonly recoveryManager: RecoveryManager;
+  private readonly sessionStore: SessionStore;
 
-  private readonly harnessRunner: HarnessRunner;
+  private readonly transcriptStore: TranscriptStore;
 
-  private readonly taskQueryStore: TaskQueryStore;
+  private readonly queryLoop: QueryLoop;
 
-  private readonly taskCommandStore: TaskCommandStore;
+  private readonly workspaceRoots = new Map<string, string>();
 
-  private readonly artifactStore: ArtifactStore;
-
-  private readonly checkpointStore: CheckpointStore;
+  private readonly runningSessions = new Set<string>();
 
   constructor(options: RuntimeOptions = {}) {
     loadRuntimeEnv(options.repoRoot);
     this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
     fs.mkdirSync(this.dataRoot, { recursive: true });
-    fs.mkdirSync(path.join(this.dataRoot, "tool-results"), { recursive: true });
-    fs.mkdirSync(path.join(this.dataRoot, "artifacts", "tasks"), { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "logs"), { recursive: true });
-    fs.mkdirSync(path.join(this.dataRoot, "tmp"), { recursive: true });
+    fs.mkdirSync(path.join(this.dataRoot, "workspaces"), { recursive: true });
 
     this.logger = createAppLogger({
       dataRoot: this.dataRoot,
       name: "paopaobot-runtime"
     }).child({ scope: "runtime" });
-
-    const dbPath = path.join(this.dataRoot, "app.db");
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec("PRAGMA foreign_keys = ON;");
-
-    const schemaPath = resolveSchemaPath(options.repoRoot);
-    const schemaSql = fs.readFileSync(schemaPath, "utf8");
-    this.db.exec(schemaSql);
-
-    this.modelGateway = new ModelGateway({
-      llm: options.llm
-    });
-
-    this.artifactStore = new ArtifactStore({
-      db: this.db,
+    this.modelGateway = new ModelGateway({ llm: options.llm });
+    this.sessionStore = new SessionStore({
       dataRoot: this.dataRoot,
       createId,
-      nowIso
+      nowIso,
+      workspaceIdFromRoot
     });
-    this.checkpointStore = new CheckpointStore({
-      dataRoot: this.dataRoot
-    });
-    this.taskQueryStore = new TaskQueryStore({
-      db: this.db,
-      createId,
-      nowIso
-    });
-    this.taskCommandStore = new TaskCommandStore({
-      db: this.db,
+    this.transcriptStore = new TranscriptStore({
+      dataRoot: this.dataRoot,
       createId,
       nowIso,
-      artifactStore: this.artifactStore
+      workspaceIdFromRoot
+    });
+    this.queryLoop = new QueryLoop({
+      modelGateway: this.modelGateway,
+      transcriptStore: this.transcriptStore,
+      sessionStore: this.sessionStore,
+      logger: this.logger.child({ component: "query-loop" }),
+      onSessionUpdated: (workspaceId, session) => {
+        this.emitEvent({
+          eventType: "session.updated",
+          workspaceId,
+          payload: { session }
+        });
+      },
+      onMessageCreated: (workspaceId, sessionId, message) => {
+        this.emitEvent({
+          eventType: "session.message.created",
+          workspaceId,
+          payload: { sessionId, message }
+        });
+      }
     });
 
-    const persistenceAdapter: HarnessPersistenceAdapter = {
-      getWorkspaceRoot: (workspaceId) => this.taskQueryStore.getWorkspaceRoot(workspaceId),
-      getTaskExecutionRecord: (taskId) => this.taskQueryStore.getTaskExecutionRecord(taskId),
-      getTaskTranscriptMessages: (input) => this.taskQueryStore.getTaskTranscriptMessages(input),
-      getNextStepIndex: (taskRunId) => this.taskQueryStore.getNextStepIndex(taskRunId),
-      queueTask: (taskId, triggerSource) => this.taskCommandStore.queueTask(taskId, triggerSource),
-      markTaskRunning: (taskId) => this.taskCommandStore.markTaskRunning(taskId),
-      markTaskAttention: (input) => this.taskCommandStore.markTaskAttention(input),
-      markTaskSucceeded: (taskId, summaryText) =>
-        this.taskCommandStore.markTaskSucceeded(taskId, summaryText),
-      markTaskFailed: (taskId, errorText) => this.taskCommandStore.markTaskFailed(taskId, errorText),
-      createRun: (input) => this.taskCommandStore.createRun(input),
-      resumeRun: (input) => this.taskCommandStore.resumeRun(input),
-      updateRun: (input) => this.taskCommandStore.updateRun(input),
-      createStep: (input) => this.taskCommandStore.createStep(input),
-      updateStep: (stepId, update) => this.taskCommandStore.updateStep(stepId, update),
-      createToolInvocation: (input) => this.taskCommandStore.createToolInvocation(input),
-      completeToolInvocationSuccess: (input) =>
-        this.taskCommandStore.completeToolInvocationSuccess(input),
-      completeToolInvocationFailure: (input) =>
-        this.taskCommandStore.completeToolInvocationFailure(input),
-      insertConversationMessage: (input) => this.taskCommandStore.insertConversationMessage(input),
-      emitEvent: (event) => this.emitEvent(event),
-      writeCheckpoint: (runId, checkpoint) => this.checkpointStore.writeCheckpoint(runId, checkpoint),
-      readCheckpoint: (checkpointUri) => this.checkpointStore.readCheckpoint(checkpointUri)
-    };
-
-    this.commitPipeline = new CommitPipeline(
-      persistenceAdapter,
-      this.logger.child({ component: "commit-pipeline" })
-    );
-    this.recoveryManager = new RecoveryManager(
-      persistenceAdapter,
-      this.logger.child({ component: "recovery-manager" })
-    );
-    this.harnessRunner = new HarnessRunner(
-      persistenceAdapter,
-      this.modelGateway,
-      this.commitPipeline,
-      this.recoveryManager,
-      this.logger.child({ component: "harness-runner" })
-    );
-
-    this.logger.info({ dataRoot: this.dataRoot, dbPath }, "Runtime initialized");
+    this.logger.info({ dataRoot: this.dataRoot }, "Runtime initialized");
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
@@ -229,106 +129,106 @@ export class PaopaoRuntime {
   }
 
   openWorkspace(rootPath: string): OpenWorkspaceResult {
-    const normalizedPath = path.resolve(rootPath);
-    const result = this.taskQueryStore.openWorkspace(normalizedPath);
-    const { workspace, conversation, messages, tasks } = result;
-    this.logger.info(
-      {
-        workspaceId: workspace.id,
-        rootPath: normalizedPath,
-        conversationId: conversation.id
-      },
-      "Workspace opened"
-    );
+    const normalizedRootPath = path.resolve(rootPath);
+    const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
+    const session = this.sessionStore.getOrCreateLatestSession(workspace);
+    const messages = this.transcriptStore.listMessages(workspace.rootPath, session.id);
 
+    this.workspaceRoots.set(workspace.id, workspace.rootPath);
     this.emitEvent({
       eventType: "workspace.updated",
       workspaceId: workspace.id,
       payload: {
         workspace,
-        conversation
+        session
       }
     });
 
-    return result;
+    return {
+      workspace,
+      session,
+      messages
+    };
   }
 
-  listTasks(input: TaskListInput): TaskSummary[] {
-    return this.taskQueryStore.listTasks(input);
+  async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
+    return this.appendUserMessageAndRun(input);
   }
 
-  getTaskDetail(input: TaskDetailInput) {
-    return this.taskQueryStore.getTaskDetail(input);
+  async continueSession(input: ContinueSessionInput): Promise<ContinueSessionResult> {
+    return this.appendUserMessageAndRun(input);
   }
 
-  async sendMessage(input: ChatSendMessageInput): Promise<ChatSendMessageResult> {
+  private async appendUserMessageAndRun(input: {
+    workspaceId: string;
+    sessionId: string;
+    content: string;
+  }): Promise<SendMessageResult> {
     const content = input.content.trim();
-
     if (!content) {
       throw new Error("Message content is required.");
     }
 
-    const queuedTask = this.taskCommandStore.createTask({
+    const workspaceRoot = this.workspaceRoots.get(input.workspaceId);
+    if (!workspaceRoot) {
+      throw new Error("Workspace is not open.");
+    }
+
+    if (this.runningSessions.has(input.sessionId)) {
+      throw new Error("The session is still running. Wait for the current turn to finish.");
+    }
+
+    const session = this.sessionStore.getSession(workspaceRoot, input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+
+    const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      status: "running"
+    });
+    this.emitEvent({
+      eventType: "session.updated",
       workspaceId: input.workspaceId,
-      conversationId: input.conversationId,
-      goal: content,
-      title: displayTitle(content)
+      payload: { session: queuedSession }
     });
 
-    const userMessage = this.taskCommandStore.insertConversationMessage({
-      conversationId: input.conversationId,
-      taskId: queuedTask.id,
+    const message = this.transcriptStore.appendMessage(workspaceRoot, input.sessionId, {
       role: "user",
-      messageType: "text",
+      kind: "text",
       contentText: content
     });
-    this.logger.info(
-      {
-        workspaceId: input.workspaceId,
-        conversationId: input.conversationId,
-        taskId: queuedTask.id,
-        content
-      },
-      "Received chat message"
-    );
-
+    this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      lastMessageAt: message.createdAt
+    });
     this.emitEvent({
-      eventType: "conversation.message.created",
+      eventType: "session.message.created",
       workspaceId: input.workspaceId,
       payload: {
-        message: userMessage
+        sessionId: input.sessionId,
+        message
       }
     });
 
-    this.emitEvent({
-      eventType: "task.created",
-      workspaceId: input.workspaceId,
-      payload: {
-        task: queuedTask
-      }
-    });
-
-    this.harnessRunner.startTask({
-      workspaceId: input.workspaceId,
-      conversationId: input.conversationId,
-      taskId: queuedTask.id,
-      prompt: content
-    });
+    this.runningSessions.add(input.sessionId);
+    void this.queryLoop
+      .run({
+        workspace: {
+          id: input.workspaceId,
+          name: path.basename(workspaceRoot),
+          rootPath: workspaceRoot,
+          lastOpenedAt: nowIso()
+        },
+        sessionId: input.sessionId,
+        initialUserPrompt: content
+      })
+      .finally(() => {
+        this.runningSessions.delete(input.sessionId);
+      });
 
     return {
-      message: userMessage,
-      task: queuedTask
+      session: queuedSession,
+      message
     };
-  }
-
-  resumeTask(input: TaskResumeInput): TaskCommandResult {
-    this.logger.info({ taskId: input.taskId }, "IPC requested task resume");
-    return this.harnessRunner.resumeTask(input);
-  }
-
-  retryTask(input: TaskRetryInput): TaskCommandResult {
-    this.logger.info({ taskId: input.taskId }, "IPC requested task retry");
-    return this.harnessRunner.retryTask(input.taskId);
   }
 
   private emitEvent(event: Omit<RuntimeEvent, "eventId" | "occurredAt">): void {
@@ -338,10 +238,6 @@ export class PaopaoRuntime {
       occurredAt: nowIso()
     } as RuntimeEvent;
 
-    this.logger.debug(
-      { eventType: runtimeEvent.eventType, workspaceId: runtimeEvent.workspaceId },
-      "Runtime event emitted"
-    );
     this.events.emit("runtime-event", runtimeEvent);
   }
 }

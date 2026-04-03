@@ -1,32 +1,20 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  ChatSendMessageInput,
+  ContinueSessionInput,
   DesktopApi,
   RuntimeEvent,
-  TaskDetailInput,
-  TaskListInput,
-  TaskResumeInput,
-  TaskRetryInput
+  SendMessageInput
 } from "../../../packages/shared/src/index";
 
 const api: DesktopApi = {
   openWorkspace(rootPath?: string) {
     return ipcRenderer.invoke("paopao:workspace-open", rootPath);
   },
-  sendMessage(input: ChatSendMessageInput) {
+  sendMessage(input: SendMessageInput) {
     return ipcRenderer.invoke("paopao:chat-send-message", input);
   },
-  listTasks(input: TaskListInput) {
-    return ipcRenderer.invoke("paopao:task-list", input);
-  },
-  getTaskDetail(input: TaskDetailInput) {
-    return ipcRenderer.invoke("paopao:task-detail", input);
-  },
-  resumeTask(input: TaskResumeInput) {
-    return ipcRenderer.invoke("paopao:task-resume", input);
-  },
-  retryTask(input: TaskRetryInput) {
-    return ipcRenderer.invoke("paopao:task-retry", input);
+  continueSession(input: ContinueSessionInput) {
+    return ipcRenderer.invoke("paopao:session-continue", input);
   },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {
