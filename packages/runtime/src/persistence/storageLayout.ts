@@ -23,6 +23,15 @@ export type SessionLocator = {
 export class StorageLayout {
   constructor(private readonly options: StorageLayoutOptions) {}
 
+  private listProjectDirEntries(rootPath: string): fs.Dirent[] {
+    const projectDir = this.getProjectDir(rootPath);
+    if (!fs.existsSync(projectDir)) {
+      return [];
+    }
+
+    return fs.readdirSync(projectDir, { withFileTypes: true });
+  }
+
   getProjectDir(rootPath: string): string {
     return path.join(this.options.dataRoot, "projects", sanitizeProjectPath(rootPath));
   }
@@ -188,5 +197,97 @@ export class StorageLayout {
     }
 
     return null;
+  }
+
+  findTranscriptLocator(rootPath: string, sessionId: string): SessionLocator | null {
+    const mainTranscriptPath = this.getMainTranscriptPath(rootPath, sessionId);
+    if (fs.existsSync(mainTranscriptPath)) {
+      return {
+        sessionId,
+        kind: "primary",
+        parentSessionId: null
+      };
+    }
+
+    for (const entry of this.listProjectDirEntries(rootPath)) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+
+      const sidechainPath = this.getSubagentTranscriptPath(rootPath, entry.name, sessionId);
+      if (fs.existsSync(sidechainPath)) {
+        return {
+          sessionId,
+          kind: "sidechain",
+          parentSessionId: entry.name
+        };
+      }
+    }
+
+    const legacyTranscriptPath = this.getLegacyTranscriptPath(rootPath, sessionId);
+    if (fs.existsSync(legacyTranscriptPath)) {
+      return {
+        sessionId,
+        kind: "primary",
+        parentSessionId: null
+      };
+    }
+
+    return null;
+  }
+
+  listTranscriptLocators(rootPath: string): SessionLocator[] {
+    const locators = new Map<string, SessionLocator>();
+    for (const entry of this.listProjectDirEntries(rootPath)) {
+      if (entry.isFile() && entry.name.endsWith("-session.jsonl")) {
+        const sessionId = entry.name.replace(/-session\.jsonl$/, "");
+        locators.set(sessionId, {
+          sessionId,
+          kind: "primary",
+          parentSessionId: null
+        });
+        continue;
+      }
+
+      if (!entry.isDirectory()) {
+        continue;
+      }
+
+      const subagentsDir = path.join(this.getProjectDir(rootPath), entry.name, "subagents");
+      if (!fs.existsSync(subagentsDir)) {
+        continue;
+      }
+
+      for (const subagentEntry of fs.readdirSync(subagentsDir, { withFileTypes: true })) {
+        if (!subagentEntry.isFile() || !subagentEntry.name.endsWith(".jsonl")) {
+          continue;
+        }
+        const sessionId = subagentEntry.name.replace(/^agent-/, "").replace(/\.jsonl$/, "");
+        locators.set(sessionId, {
+          sessionId,
+          kind: "sidechain",
+          parentSessionId: entry.name
+        });
+      }
+    }
+
+    const legacyTranscriptsDir = path.join(this.getLegacyWorkspaceDir(rootPath), "transcripts");
+    if (fs.existsSync(legacyTranscriptsDir)) {
+      for (const entry of fs.readdirSync(legacyTranscriptsDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) {
+          continue;
+        }
+        const sessionId = entry.name.replace(/\.jsonl$/, "");
+        if (!locators.has(sessionId)) {
+          locators.set(sessionId, {
+            sessionId,
+            kind: "primary",
+            parentSessionId: null
+          });
+        }
+      }
+    }
+
+    return [...locators.values()];
   }
 }

@@ -29,17 +29,34 @@ type AppendMessageInput = {
   promptId?: string | null;
 };
 
+export type TranscriptSessionRecoverySnapshot = {
+  sessionId: string;
+  title: string | null;
+  kind: SessionSnapshot["kind"];
+  taskId: string | null;
+  latestUserPrompt: string | null;
+  latestPromptId: string | null;
+  latestToolCallId: string | null;
+  latestToolName: SessionSnapshot["latestToolName"];
+  lastMessageAt: string;
+  messageCount: number;
+  updatedAt: string;
+  status: SessionSnapshot["status"];
+};
+
 export class TranscriptStore {
   constructor(private readonly options: TranscriptStoreOptions) {}
 
   private readSessionLocator(rootPath: string, sessionId: string): SessionLocator {
     const sessionPath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
     if (!sessionPath || !fs.existsSync(sessionPath)) {
-      return {
-        sessionId,
-        kind: "primary",
-        parentSessionId: null
-      };
+      return (
+        this.options.storageLayout.findTranscriptLocator(rootPath, sessionId) ?? {
+          sessionId,
+          kind: "primary",
+          parentSessionId: null
+        }
+      );
     }
 
     const session = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
@@ -172,6 +189,111 @@ export class TranscriptStore {
 
     fs.appendFileSync(transcriptPath, `${JSON.stringify(nextMessage)}\n`);
     return nextMessage;
+  }
+
+  getRecoverySnapshot(
+    rootPath: string,
+    sessionId: string
+  ): TranscriptSessionRecoverySnapshot | null {
+    const messages = this.listMessages(rootPath, sessionId);
+    if (messages.length === 0) {
+      return null;
+    }
+
+    const firstUserText = messages.find(
+      (message) => message.role === "user" && message.kind === "text" && message.contentText.trim()
+    )?.contentText;
+    const latestUserMessage = [...messages]
+      .reverse()
+      .find((message) => message.role === "user" && message.kind === "text" && message.contentText.trim());
+    const lastMessage = messages[messages.length - 1];
+    const unresolvedToolUses = new Map<
+      string,
+      {
+        toolName: SessionSnapshot["latestToolName"];
+      }
+    >();
+
+    for (const message of messages) {
+      const toolCallId =
+        typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+      if (!toolCallId) {
+        continue;
+      }
+
+      if (message.role === "assistant" && message.kind === "tool_use") {
+        unresolvedToolUses.set(toolCallId, {
+          toolName:
+            typeof message.contentJson?.toolName === "string"
+              ? (message.contentJson.toolName as SessionSnapshot["latestToolName"])
+              : null
+        });
+        continue;
+      }
+
+      if (message.role === "tool") {
+        unresolvedToolUses.delete(toolCallId);
+      }
+    }
+
+    const latestPendingToolEntry = [...unresolvedToolUses.entries()].at(-1) ?? null;
+
+    return {
+      sessionId,
+      title: this.toSessionTitle(firstUserText ?? latestUserMessage?.contentText ?? null),
+      kind: messages.some((message) => message.isSidechain) ? "sidechain" : "primary",
+      taskId:
+        [...messages].reverse().find((message) => message.taskId)?.taskId ?? null,
+      latestUserPrompt: latestUserMessage?.contentText ?? null,
+      latestPromptId:
+        latestUserMessage?.promptId ??
+        [...messages].reverse().find((message) => message.promptId)?.promptId ??
+        null,
+      latestToolCallId: latestPendingToolEntry?.[0] ?? null,
+      latestToolName: latestPendingToolEntry?.[1].toolName ?? null,
+      lastMessageAt: lastMessage.createdAt,
+      messageCount: lastMessage.sequenceNo,
+      updatedAt: lastMessage.createdAt,
+      status: this.inferStatusFromMessages(messages, latestPendingToolEntry !== null)
+    };
+  }
+
+  private inferStatusFromMessages(
+    messages: TranscriptMessageSnapshot[],
+    hasPendingToolCall: boolean
+  ): SessionSnapshot["status"] {
+    if (messages.length === 0) {
+      return "idle";
+    }
+
+    if (hasPendingToolCall) {
+      return "retrying";
+    }
+
+    const lastMessage = messages[messages.length - 1];
+    if (lastMessage.role === "user") {
+      return "resuming";
+    }
+    if (lastMessage.role === "tool") {
+      return "retrying";
+    }
+    if (lastMessage.role === "assistant" && lastMessage.kind === "status") {
+      return "waiting_user";
+    }
+    if (lastMessage.role === "assistant" && lastMessage.kind === "error") {
+      return "error";
+    }
+
+    return "idle";
+  }
+
+  private toSessionTitle(prompt: string | null): string | null {
+    const trimmed = prompt?.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    return trimmed.length > 80 ? `${trimmed.slice(0, 80).trim()}…` : trimmed;
   }
 
   readCompaction(rootPath: string, sessionId: string): SessionCompactionSnapshot | null {

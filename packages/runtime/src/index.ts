@@ -102,16 +102,17 @@ export class PaopaoRuntime {
       dataRoot: this.dataRoot,
       workspaceIdFromRoot
     });
-    this.sessionStore = new SessionStore({
-      createId,
-      nowIso,
-      storageLayout,
-      workspaceIdFromRoot
-    });
     this.transcriptStore = new TranscriptStore({
       createId,
       nowIso,
       storageLayout
+    });
+    this.sessionStore = new SessionStore({
+      createId,
+      nowIso,
+      storageLayout,
+      transcriptStore: this.transcriptStore,
+      workspaceIdFromRoot
     });
     this.taskStore = new TaskStore({
       createId,

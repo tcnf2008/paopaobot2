@@ -789,6 +789,158 @@ test("runtime repairs unpaired tool results before resuming a session", async ()
   assert.equal(selected.messages[1]?.parentMessageId, "msg1");
 });
 
+test("runtime restores a session directly from transcript when session sidecar is missing", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const sessionId = "session_transcript_only";
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, `${sessionId}-session.jsonl`),
+    [
+      JSON.stringify({
+        id: "msg1",
+        sessionId,
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        promptId: "prompt_resume",
+        contentText: "Resume directly from transcript.",
+        contentJson: null,
+        createdAt: "2025-01-01T00:00:00.000Z"
+      })
+    ].join("\n") + "\n"
+  );
+
+  const gateway = new ScriptedGateway(() => ({
+    plan: null,
+    turnLabel: "restored",
+    finishReason: "stop",
+    assistantText: "Transcript-first resume completed.",
+    toolCallId: null,
+    trace: {
+      request: {} as any,
+      response: {
+        finishReason: "stop",
+        assistantText: "Transcript-first resume completed.",
+        selectedToolName: null,
+        selectedArgumentsJson: null,
+        streamed: false
+      }
+    }
+  }));
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  assert.equal(opened.currentSession.id, sessionId);
+  assert.equal(opened.currentSession.latestUserPrompt, "Resume directly from transcript.");
+  assert.equal(opened.currentSession.latestPromptId, "prompt_resume");
+  assert.equal(opened.currentSession.status, "resuming");
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId
+  });
+  assert.match(selected.messages.at(-1)?.contentText ?? "", /Transcript-first resume completed/);
+});
+
+test("runtime prefers transcript-derived recovery metadata over stale session sidecar", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const sessionId = "session_stale_sidecar";
+  const workspaceId = workspaceIdFromRoot(workspaceRoot);
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const sessionDir = path.join(projectDir, sessionId, "other");
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sessionDir, "session.json"),
+    JSON.stringify(
+      {
+        id: sessionId,
+        workspaceId,
+        title: "Stale Sidecar",
+        kind: "primary",
+        status: "idle",
+        parentSessionId: null,
+        taskId: null,
+        latestUserPrompt: "stale prompt",
+        latestPromptId: null,
+        latestToolCallId: null,
+        latestToolName: null,
+        lastMessageAt: null,
+        messageCount: 0,
+        compactedMessageCount: 0,
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:00.000Z"
+      },
+      null,
+      2
+    )
+  );
+  fs.writeFileSync(
+    path.join(projectDir, `${sessionId}-session.jsonl`),
+    [
+      JSON.stringify({
+        id: "msg1",
+        sessionId,
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        promptId: "prompt_real",
+        contentText: "Use the real prompt from transcript.",
+        contentJson: null,
+        createdAt: "2025-01-01T00:00:00.000Z"
+      })
+    ].join("\n") + "\n"
+  );
+
+  const gateway = new ScriptedGateway(() => ({
+    plan: null,
+    turnLabel: "restored",
+    finishReason: "stop",
+    assistantText: "Resumed using transcript metadata.",
+    toolCallId: null,
+    trace: {
+      request: {} as any,
+      response: {
+        finishReason: "stop",
+        assistantText: "Resumed using transcript metadata.",
+        selectedToolName: null,
+        selectedArgumentsJson: null,
+        streamed: false
+      }
+    }
+  }));
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  assert.equal(opened.currentSession.id, sessionId);
+  assert.equal(opened.currentSession.latestUserPrompt, "Use the real prompt from transcript.");
+  assert.equal(opened.currentSession.status, "resuming");
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId
+  });
+  assert.match(selected.messages.at(-1)?.contentText ?? "", /Resumed using transcript metadata/);
+});
+
 test("runtime compacts old transcript context into a structured summary", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
@@ -825,11 +977,11 @@ test("runtime compacts old transcript context into a structured summary", async 
         latestUserPrompt: "Continue after the previous work.",
         latestToolCallId: null,
         latestToolName: null,
-        lastMessageAt: "2025-01-01T00:00:30.000Z",
-        messageCount: 30,
+        lastMessageAt: "2025-01-01T00:00:31.000Z",
+        messageCount: 31,
         compactedMessageCount: 0,
         createdAt: "2025-01-01T00:00:00.000Z",
-        updatedAt: "2025-01-01T00:00:30.000Z"
+        updatedAt: "2025-01-01T00:00:31.000Z"
       },
       null,
       2
@@ -837,7 +989,7 @@ test("runtime compacts old transcript context into a structured summary", async 
   );
 
   const transcriptLines: string[] = [];
-  for (let index = 1; index <= 30; index += 1) {
+  for (let index = 1; index <= 31; index += 1) {
     transcriptLines.push(
       JSON.stringify({
         id: `msg${index}`,
