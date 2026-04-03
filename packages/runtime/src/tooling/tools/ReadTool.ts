@@ -17,6 +17,8 @@ type ReadToolInput = {
   limit?: number;
 };
 
+type ReadMode = "full_file" | "partial_preview";
+
 const DEFAULT_LIMIT = 200;
 const MAX_SEGMENT_CHARS = 120_000;
 const READ_TOOL_DESCRIPTION = `Read a file from the local workspace filesystem.
@@ -25,6 +27,8 @@ Usage:
 - The file_path parameter must be an absolute path, not a relative path.
 - By default this reads up to ${DEFAULT_LIMIT} lines starting from the beginning of the file.
 - Use offset and limit for targeted reads when you already know which section you need.
+- Read results explicitly report whether they are a full_file read or a partial_preview.
+- Only a full_file read satisfies Edit's read-before-write precondition.
 - Prefer narrower reads for large files instead of repeatedly reading the whole file.
 - This tool only reads files, not directories.
 - Read results are not automatically persisted as large tool_result artifacts. If the requested segment is too large, narrow the read range instead.`;
@@ -148,9 +152,35 @@ export const ReadTool = buildTool({
           content: selectedContent,
           num_lines: selectedLines.length,
           start_line: startLine,
-          total_lines: allLines.length
+          total_lines: allLines.length,
+          read_mode: getReadMode({
+            startLine,
+            selectedLineCount: selectedLines.length,
+            totalLineCount: allLines.length
+          }),
+          is_full_file: isFullFileRead({
+            startLine,
+            selectedLineCount: selectedLines.length,
+            totalLineCount: allLines.length
+          })
         }
       }
     };
   }
 });
+
+function isFullFileRead(input: {
+  startLine: number;
+  selectedLineCount: number;
+  totalLineCount: number;
+}): boolean {
+  return input.startLine === 0 && input.selectedLineCount === input.totalLineCount;
+}
+
+function getReadMode(input: {
+  startLine: number;
+  selectedLineCount: number;
+  totalLineCount: number;
+}): ReadMode {
+  return isFullFileRead(input) ? "full_file" : "partial_preview";
+}

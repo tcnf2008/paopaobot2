@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
+import {
+  ToolExecutionError,
+  type ToolExecutionContext
+} from "../types.ts";
 import {
   coerceOptionalBoolean,
   coerceRequiredString,
@@ -9,103 +14,165 @@ import {
   truncatePreview
 } from "../common.ts";
 
-type EditBlock = {
+type EditToolInput = {
+  file_path: string;
   old_string: string;
   new_string: string;
   replace_all?: boolean;
 };
 
-type EditToolInput = {
-  file_path: string;
-  old_string?: string;
-  new_string?: string;
-  replace_all?: boolean;
-  patch?: string;
-  edits?: EditBlock[];
+type ReadSnapshot = {
+  content: string;
+  totalLines: number;
+  readAt: string;
 };
 
-function replaceOne(source: string, oldString: string, newString: string): string {
+type ReadFilePayload = {
+  file_path?: unknown;
+  content?: unknown;
+  start_line?: unknown;
+  num_lines?: unknown;
+  total_lines?: unknown;
+  read_mode?: unknown;
+  is_full_file?: unknown;
+};
+
+function throwEditError(
+  message: string,
+  code: string,
+  llmContent: Record<string, unknown> = {}
+): never {
+  throw new ToolExecutionError(message, {
+    code,
+    llmContent
+  });
+}
+
+function countMatches(source: string, needle: string): number {
+  if (!needle) {
+    return 0;
+  }
+
+  let count = 0;
+  let position = 0;
+  while (true) {
+    const nextIndex = source.indexOf(needle, position);
+    if (nextIndex === -1) {
+      return count;
+    }
+    count += 1;
+    position = nextIndex + needle.length;
+  }
+}
+
+function findLatestFullRead(
+  messages: TranscriptMessageSnapshot[] | undefined,
+  filePath: string
+): ReadSnapshot | null {
+  if (!messages) {
+    return null;
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message.role !== "tool" ||
+      message.kind !== "tool_result" ||
+      message.contentJson?.toolName !== "Read"
+    ) {
+      continue;
+    }
+
+    const file = message.contentJson?.llmContent;
+    const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
+    if (!readFile || typeof readFile !== "object") {
+      continue;
+    }
+
+    const fileRecord = readFile as ReadFilePayload;
+    if (fileRecord.file_path !== filePath) {
+      continue;
+    }
+
+    const startLine =
+      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
+    const numLines =
+      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
+    const totalLines =
+      typeof fileRecord.total_lines === "number"
+        ? fileRecord.total_lines
+        : Number(fileRecord.total_lines);
+    const hasExplicitReadMode =
+      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
+    const isFullFile = hasExplicitReadMode
+      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
+      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
+    if (!isFullFile) {
+      continue;
+    }
+
+    return {
+      content: typeof fileRecord.content === "string" ? fileRecord.content : "",
+      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
+      readAt: message.createdAt
+    };
+  }
+
+  return null;
+}
+
+function getActualMatchedString(source: string, oldString: string): string | null {
+  return source.includes(oldString) ? oldString : null;
+}
+
+function replaceContent(source: string, oldString: string, newString: string, replaceAll: boolean): string {
+  if (replaceAll) {
+    return source.split(oldString).join(newString);
+  }
+
   const index = source.indexOf(oldString);
-  if (index === -1) {
-    throw new Error("Edit target not found in file.");
-  }
-
-  if (source.indexOf(oldString, index + oldString.length) !== -1) {
-    throw new Error("Edit target is ambiguous. Use replace_all or provide a more specific old_string.");
-  }
-
   return `${source.slice(0, index)}${newString}${source.slice(index + oldString.length)}`;
 }
 
-function applyEditBlock(source: string, block: EditBlock): string {
-  if (block.replace_all) {
-    if (!source.includes(block.old_string)) {
-      throw new Error("Edit target not found in file.");
-    }
-    return source.split(block.old_string).join(block.new_string);
-  }
-
-  return replaceOne(source, block.old_string, block.new_string);
-}
-
-function parseSearchReplacePatch(patch: string): EditBlock[] {
-  const normalized = patch.replace(/\r\n/g, "\n");
-  const matches = [...normalized.matchAll(/<<<<<<< SEARCH\n([\s\S]*?)\n=======\n([\s\S]*?)\n>>>>>>> REPLACE/g)];
-
-  if (matches.length === 0) {
-    throw new Error(
-      "Patch format is invalid. Use SEARCH/REPLACE blocks with <<<<<<< SEARCH, =======, and >>>>>>> REPLACE."
+function validateReadPreconditions(
+  input: EditToolInput,
+  context: ToolExecutionContext,
+  currentContent: string
+): ReadSnapshot {
+  const readSnapshot = findLatestFullRead(context.transcriptMessages, input.file_path);
+  if (!readSnapshot) {
+    throwEditError(
+      "File has not been fully read in this session. Use Read on the file before editing it.",
+      "file_not_read",
+      {
+        file_path: input.file_path,
+        requires_full_read: true
+      }
     );
   }
 
-  return matches.map((match) => ({
-    old_string: match[1],
-    new_string: match[2]
-  }));
-}
-
-function normalizeEditBlocks(input: Record<string, unknown>): EditBlock[] {
-  if (typeof input.patch === "string" && input.patch.trim()) {
-    return parseSearchReplacePatch(input.patch);
-  }
-
-  if (Array.isArray(input.edits) && input.edits.length > 0) {
-    return input.edits.map((entry, index) => {
-      if (!entry || typeof entry !== "object") {
-        throw new Error(`edits[${index}] must be an object.`);
-      }
-
-      const record = entry as Record<string, unknown>;
-      return {
-        old_string: typeof record.old_string === "string" ? record.old_string : "",
-        new_string: typeof record.new_string === "string" ? record.new_string : "",
-        replace_all: coerceOptionalBoolean(record.replace_all, `edits[${index}].replace_all`)
-      };
-    });
-  }
-
-  if (typeof input.old_string === "string" && typeof input.new_string === "string") {
-    return [
+  if (currentContent !== readSnapshot.content) {
+    throwEditError(
+      "File has been modified since it was read. Read it again before attempting to edit it.",
+      "file_modified_since_read",
       {
-        old_string: input.old_string,
-        new_string: input.new_string,
-        replace_all: coerceOptionalBoolean(input.replace_all, "replace_all")
+        file_path: input.file_path,
+        read_at: readSnapshot.readAt
       }
-    ];
+    );
   }
 
-  throw new Error("Edit requires either patch, edits, or old_string/new_string.");
+  return readSnapshot;
 }
 
 export const EditTool = buildTool({
   name: "Edit",
-  description: `Apply one or more targeted edits to an existing file.
+  description: `Apply a targeted string replacement to an existing file.
 
 Usage:
-- Prefer Edit for targeted changes to existing files.
-- The most stable mode is patch with SEARCH/REPLACE blocks that include surrounding context.
-- You can also provide edits[] for multiple replacements, or the legacy old_string/new_string fields for one replacement.
-- By default each replacement must match exactly once.
+- Edit uses Claude Code style arguments: file_path, old_string, new_string, replace_all.
+- You must fully Read the file in the current session before using Edit.
+- By default old_string must match exactly once.
 - Set replace_all only when every occurrence should change the same way.`,
   inputSchema: {
     type: "object",
@@ -115,49 +182,20 @@ Usage:
         type: "string",
         description: "Absolute path to the file inside the workspace."
       },
-      patch: {
-        type: "string",
-        description:
-          "Preferred patch format using one or more SEARCH/REPLACE blocks: <<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE"
-      },
-      edits: {
-        type: "array",
-        description: "Optional explicit list of edit blocks to apply sequentially.",
-        items: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            old_string: {
-              type: "string",
-              description: "Exact existing content to replace."
-            },
-            new_string: {
-              type: "string",
-              description: "Replacement content."
-            },
-            replace_all: {
-              type: "boolean",
-              description: "Whether to replace all exact occurrences for this block."
-            }
-          },
-          required: ["old_string", "new_string"]
-        },
-        minItems: 1
-      },
       old_string: {
         type: "string",
-        description: "Legacy single-edit field: exact existing content to replace."
+        description: "Exact existing content to replace."
       },
       new_string: {
         type: "string",
-        description: "Legacy single-edit field: replacement content."
+        description: "Replacement content. Must differ from old_string."
       },
       replace_all: {
         type: "boolean",
-        description: "Legacy single-edit field: whether to replace all exact occurrences."
+        description: "Whether to replace all exact occurrences."
       }
     },
-    required: ["file_path"]
+    required: ["file_path", "old_string", "new_string"]
   },
   maxResultSizeChars: 20_000,
   isReadOnly: false,
@@ -172,11 +210,9 @@ Usage:
         context.workspaceRoot,
         coerceRequiredString(input.file_path, "file_path")
       ),
-      old_string: typeof input.old_string === "string" ? input.old_string : undefined,
-      new_string: typeof input.new_string === "string" ? input.new_string : undefined,
-      replace_all: coerceOptionalBoolean(input.replace_all, "replace_all"),
-      patch: typeof input.patch === "string" ? input.patch : undefined,
-      edits: normalizeEditBlocks(input)
+      old_string: typeof input.old_string === "string" ? input.old_string : "",
+      new_string: typeof input.new_string === "string" ? input.new_string : "",
+      replace_all: coerceOptionalBoolean(input.replace_all, "replace_all")
     };
   },
   getInputSummary(input): string {
@@ -185,30 +221,68 @@ Usage:
   getStepTitle(input): string {
     return `Edit file ${path.basename(input.file_path)}`;
   },
-  async execute(input) {
+  async execute(input, context) {
     ensureExistingFile(input.file_path);
 
-    const current = fs.readFileSync(input.file_path, "utf8");
-    const edits = input.edits ?? [];
-    const next = edits.reduce((source, edit) => applyEditBlock(source, edit), current);
+    if (input.old_string === input.new_string) {
+      throwEditError(
+        "No changes to make: old_string and new_string are exactly the same.",
+        "no_op_edit",
+        {
+          file_path: input.file_path
+        }
+      );
+    }
 
-    fs.writeFileSync(input.file_path, next, "utf8");
+    const currentContent = fs.readFileSync(input.file_path, "utf8");
+    validateReadPreconditions(input, context, currentContent);
+
+    const actualMatchedString = getActualMatchedString(currentContent, input.old_string);
+    if (!actualMatchedString) {
+      throwEditError(
+        "String to replace was not found in the file.",
+        "string_not_found",
+        {
+          file_path: input.file_path,
+          requested_old_string: truncatePreview(input.old_string, 500),
+          match_count: 0
+        }
+      );
+    }
+
+    const matchCount = countMatches(currentContent, actualMatchedString);
+    if (matchCount > 1 && !input.replace_all) {
+      throwEditError(
+        `Found ${matchCount} matches for old_string, but replace_all is false. Provide more context or set replace_all to true.`,
+        "multiple_matches",
+        {
+          file_path: input.file_path,
+          actual_matched_string: truncatePreview(actualMatchedString, 500),
+          match_count: matchCount
+        }
+      );
+    }
+
+    const nextContent = replaceContent(
+      currentContent,
+      actualMatchedString,
+      input.new_string,
+      Boolean(input.replace_all)
+    );
+    fs.writeFileSync(input.file_path, nextContent, "utf8");
 
     return {
-      rawOutputText: next,
+      rawOutputText: nextContent,
       preview: truncatePreview(`Edited ${input.file_path}`),
       mimeType: "text/plain",
       artifactKind: "diff" as const,
       llmContent: {
         file_path: input.file_path,
-        edit_mode: input.patch ? "patch" : edits.length > 1 ? "multi_edit" : "single_edit",
-        edit_count: edits.length,
-        patch_preview: input.patch ? truncatePreview(input.patch, 1000) : null,
-        edits: edits.map((edit) => ({
-          replace_all: Boolean(edit.replace_all),
-          old_string_preview: truncatePreview(edit.old_string, 400),
-          new_string_preview: truncatePreview(edit.new_string, 400)
-        }))
+        actual_matched_string: truncatePreview(actualMatchedString, 500),
+        match_count: matchCount,
+        replace_all: Boolean(input.replace_all),
+        old_string_preview: truncatePreview(input.old_string, 400),
+        new_string_preview: truncatePreview(input.new_string, 400)
       }
     };
   }

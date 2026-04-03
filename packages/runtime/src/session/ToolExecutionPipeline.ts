@@ -9,6 +9,7 @@ import { TaskStore } from "../persistence/TaskStore.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
 import { executeToolPlan } from "../tooling/registry.ts";
+import { ToolExecutionError } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptToolPairing } from "./transcriptProtocol.ts";
 
@@ -88,7 +89,12 @@ export class ToolExecutionPipeline {
         execution.plan.toolName === "Subagent"
           ? await this.executeSubagentPlan(workspace, session, execution)
           : await executeToolPlan(execution.plan, {
-              workspaceRoot: workspace.rootPath
+              workspaceRoot: workspace.rootPath,
+              sessionId: session.id,
+              transcriptMessages: this.options.transcriptStore.listMessages(
+                workspace.rootPath,
+                session.id
+              )
             });
 
       const toolResultMessage = this.appendMessage(workspace, session.id, {
@@ -119,7 +125,9 @@ export class ToolExecutionPipeline {
           error instanceof Error ? error.message : `Tool ${execution.plan.toolName} failed.`,
         contentJson: {
           toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName
+          toolName: execution.plan.toolName,
+          code: error instanceof ToolExecutionError ? error.code : "tool_failed",
+          llmContent: error instanceof ToolExecutionError ? error.llmContent ?? null : null
         }
       });
 

@@ -1,3 +1,4 @@
+import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type { ArtifactKind, ToolName } from "@paopao/shared";
 
 export type JsonSchema =
@@ -34,6 +35,8 @@ export type ToolCommandParseContext = {
 
 export type ToolExecutionContext = {
   workspaceRoot: string;
+  sessionId?: string;
+  transcriptMessages?: TranscriptMessageSnapshot[];
 };
 
 export type PersistedToolResultRef = {
@@ -52,6 +55,19 @@ export type ToolExecutionOutput = {
   llmContent: Record<string, unknown>;
   buildPersistedLlmContent?: (persisted: PersistedToolResultRef) => Record<string, unknown>;
 };
+
+export class ToolExecutionError extends Error {
+  readonly code: string;
+
+  readonly llmContent?: Record<string, unknown>;
+
+  constructor(message: string, options: { code: string; llmContent?: Record<string, unknown> }) {
+    super(message);
+    this.name = "ToolExecutionError";
+    this.code = options.code;
+    this.llmContent = options.llmContent;
+  }
+}
 
 export type RuntimeTool<Name extends ToolName, Input extends Record<string, unknown>> = {
   name: Name;

@@ -104,13 +104,40 @@ test("runtime executes Write/Edit/Glob in transcript order", async () => {
       };
     }
 
-    if (hasToolCall(input.prompt.queryMessages, "Write") && !hasToolCall(input.prompt.queryMessages, "Edit")) {
+    if (hasToolCall(input.prompt.queryMessages, "Write") && !hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Read",
+          {
+            file_path: targetFile
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "read",
+        finishReason: "tool_calls",
+        assistantText: "Reading the file before editing.",
+        toolCallId: "tool_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Reading the file before editing.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (hasToolCall(input.prompt.queryMessages, "Read") && !hasToolCall(input.prompt.queryMessages, "Edit")) {
       return {
         plan: createToolPlanFromInput(
           "Edit",
           {
             file_path: targetFile,
-            patch: "<<<<<<< SEARCH\nhello\n=======\nhello world\n>>>>>>> REPLACE"
+            old_string: "hello",
+            new_string: "hello world"
           },
           { workspaceRoot }
         ),
@@ -207,9 +234,435 @@ test("runtime executes Write/Edit/Glob in transcript order", async () => {
       "tool:tool_result",
       "assistant:tool_use",
       "tool:tool_result",
+      "assistant:tool_use",
+      "tool:tool_result",
       "assistant:text"
     ]
   );
+});
+
+test("Edit fails when the file has not been fully read in the session", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "hello", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Edit")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Edit",
+          {
+            file_path: targetFile,
+            old_string: "hello",
+            new_string: "hello world"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "edit-without-read",
+        finishReason: "tool_calls",
+        assistantText: "Trying to edit without reading first.",
+        toolCallId: "tool_edit_without_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Trying to edit without reading first.",
+            selectedToolName: "Edit",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "after-error",
+      finishReason: "stop",
+      assistantText: "I need to read the file fully before editing.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "I need to read the file fully before editing.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Edit the file without reading it."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
+  assert.ok(toolError);
+  assert.equal(toolError?.contentJson?.code, "file_not_read");
+  assert.match(toolError?.contentText ?? "", /fully read/);
+});
+
+test("Edit rejects partial Read previews as edit preconditions", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "line 1\nline 2\nline 3", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Read",
+          {
+            file_path: targetFile,
+            offset: 1,
+            limit: 1
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "partial-read-first",
+        finishReason: "tool_calls",
+        assistantText: "Previewing one line first.",
+        toolCallId: "tool_partial_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Previewing one line first.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "Edit")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Edit",
+          {
+            file_path: targetFile,
+            old_string: "line 2",
+            new_string: "line two"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "edit-after-partial-read",
+        finishReason: "tool_calls",
+        assistantText: "Editing after a preview read.",
+        toolCallId: "tool_edit_after_partial_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Editing after a preview read.",
+            selectedToolName: "Edit",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "after-partial-read-error",
+      finishReason: "stop",
+      assistantText: "A partial preview is not enough. I need a full read before editing.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "A partial preview is not enough. I need a full read before editing.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Preview then edit the file."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const readResult = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      message.contentJson?.toolName === "Read"
+  );
+  assert.ok(readResult);
+  const readPayload = readResult.contentJson as
+    | {
+        llmContent?: {
+          file?: {
+            read_mode?: string;
+            is_full_file?: boolean;
+          };
+        };
+      }
+    | null
+    | undefined;
+  assert.equal(readPayload?.llmContent?.file?.read_mode, "partial_preview");
+  assert.equal(readPayload?.llmContent?.file?.is_full_file, false);
+
+  const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
+  assert.ok(toolError);
+  assert.equal(toolError?.contentJson?.code, "file_not_read");
+});
+
+test("Edit fails when the file changed after it was read", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "hello", "utf8");
+
+  let mutated = false;
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput("Read", { file_path: targetFile }, { workspaceRoot }),
+        turnLabel: "read-first",
+        finishReason: "tool_calls",
+        assistantText: "Reading the file first.",
+        toolCallId: "tool_read_before_stale",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Reading the file first.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "Edit")) {
+      if (!mutated) {
+        fs.writeFileSync(targetFile, "hello from outside", "utf8");
+        mutated = true;
+      }
+
+      return {
+        plan: createToolPlanFromInput(
+          "Edit",
+          {
+            file_path: targetFile,
+            old_string: "hello",
+            new_string: "hello world"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "stale-edit",
+        finishReason: "tool_calls",
+        assistantText: "Trying to edit after the file changed.",
+        toolCallId: "tool_stale_edit",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Trying to edit after the file changed.",
+            selectedToolName: "Edit",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "stale-final",
+      finishReason: "stop",
+      assistantText: "The file changed after it was read, so it needs to be read again.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "The file changed after it was read, so it needs to be read again.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Edit after an external modification."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
+  assert.ok(toolError);
+  assert.equal(toolError?.contentJson?.code, "file_modified_since_read");
+});
+
+test("Edit returns match metadata and classifies multiple matches", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "hello\nhello\n", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput("Read", { file_path: targetFile }, { workspaceRoot }),
+        turnLabel: "read-multi",
+        finishReason: "tool_calls",
+        assistantText: "Reading the file first.",
+        toolCallId: "tool_read_multi",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Reading the file first.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "Edit")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Edit",
+          {
+            file_path: targetFile,
+            old_string: "hello",
+            new_string: "hi"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "edit-multi",
+        finishReason: "tool_calls",
+        assistantText: "Trying an ambiguous edit.",
+        toolCallId: "tool_edit_multi",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Trying an ambiguous edit.",
+            selectedToolName: "Edit",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "multi-final",
+      finishReason: "stop",
+      assistantText: "There are multiple matches, so the edit needs more context.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "There are multiple matches, so the edit needs more context.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Try an ambiguous edit."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
+  assert.ok(toolError);
+  const errorPayload = toolError.contentJson as
+    | {
+        code?: string;
+        llmContent?: {
+          match_count?: number;
+          actual_matched_string?: string;
+        };
+      }
+    | null
+    | undefined;
+  assert.equal(errorPayload?.code, "multiple_matches");
+  assert.equal(errorPayload?.llmContent?.match_count, 2);
+  assert.equal(errorPayload?.llmContent?.actual_matched_string, "hello");
 });
 
 test("runtime repairs unpaired tool results before resuming a session", async () => {
