@@ -1,15 +1,15 @@
 import fs from "node:fs";
-import path from "node:path";
 import type {
   SessionSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
+import { StorageLayout } from "./storageLayout.ts";
 
 type SessionStoreOptions = {
-  dataRoot: string;
   createId: (prefix: string) => string;
   nowIso: () => string;
+  storageLayout: StorageLayout;
   workspaceIdFromRoot: (rootPath: string) => string;
 };
 
@@ -36,29 +36,9 @@ type WorkspaceState = {
 export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
 
-  private getWorkspaceDir(rootPath: string): string {
-    return path.join(
-      this.options.dataRoot,
-      "workspaces",
-      this.options.workspaceIdFromRoot(rootPath)
-    );
-  }
-
-  private getWorkspaceStatePath(rootPath: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "workspace.json");
-  }
-
-  private getSessionsDir(rootPath: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "sessions");
-  }
-
-  private getSessionPath(rootPath: string, sessionId: string): string {
-    return path.join(this.getSessionsDir(rootPath), `${sessionId}.json`);
-  }
-
   private readWorkspaceState(rootPath: string): WorkspaceState | null {
-    const statePath = this.getWorkspaceStatePath(rootPath);
-    if (!fs.existsSync(statePath)) {
+    const statePath = this.options.storageLayout.resolveWorkspaceStatePath(rootPath);
+    if (!statePath || !fs.existsSync(statePath)) {
       return null;
     }
 
@@ -66,16 +46,20 @@ export class SessionStore {
   }
 
   private writeWorkspaceState(rootPath: string, state: WorkspaceState): void {
-    writeJsonAtomic(this.getWorkspaceStatePath(rootPath), state);
+    const statePath = this.options.storageLayout.getWorkspaceStatePath(rootPath);
+    this.options.storageLayout.ensureDir(statePath);
+    writeJsonAtomic(statePath, state);
   }
 
   private writeSession(rootPath: string, session: SessionSnapshot): void {
-    writeJsonAtomic(this.getSessionPath(rootPath, session.id), session);
+    const sessionPath = this.options.storageLayout.getSessionStatePath(rootPath, session.id);
+    this.options.storageLayout.ensureDir(sessionPath);
+    writeJsonAtomic(sessionPath, session);
   }
 
   private readSession(rootPath: string, sessionId: string): SessionSnapshot | null {
-    const sessionPath = this.getSessionPath(rootPath, sessionId);
-    if (!fs.existsSync(sessionPath)) {
+    const sessionPath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
+    if (!sessionPath || !fs.existsSync(sessionPath)) {
       return null;
     }
 
@@ -92,13 +76,13 @@ export class SessionStore {
     const workspace: WorkspaceSnapshot = existingState
       ? {
           ...existingState.workspace,
-          name: path.basename(rootPath),
+          name: rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? rootPath,
           rootPath,
           lastOpenedAt: now
         }
       : {
           id: this.options.workspaceIdFromRoot(rootPath),
-          name: path.basename(rootPath),
+          name: rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? rootPath,
           rootPath,
           lastOpenedAt: now
         };

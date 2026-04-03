@@ -18,6 +18,15 @@ function workspaceIdFromRoot(rootPath: string): string {
   return `ws_${createHash("sha1").update(rootPath).digest("hex").slice(0, 16)}`;
 }
 
+function projectDirFromRoot(dataRoot: string, rootPath: string): string {
+  const sanitized = path
+    .resolve(rootPath)
+    .replace(/[\\/]+/g, "-")
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .replace(/^-+/, "");
+  return path.join(dataRoot, "projects", sanitized);
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -877,7 +886,10 @@ test("runtime compacts old transcript context into a structured summary", async 
   });
 
   const compaction = JSON.parse(
-    fs.readFileSync(path.join(workspaceDir, "compactions", `${sessionId}.json`), "utf8")
+    fs.readFileSync(
+      path.join(projectDirFromRoot(dataRoot, workspaceRoot), sessionId, "other", "compaction.json"),
+      "utf8"
+    )
   );
   assert.equal(compaction.summaryVersion, 2);
   assert.ok(compaction.structuredSummary.facts.length > 0);
@@ -985,19 +997,28 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id
   });
+  const mainTranscriptPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    `${opened.currentSession.id}-session.jsonl`
+  );
+  assert.ok(fs.existsSync(mainTranscriptPath));
   const sidechainSession = selected.sessions.find(
     (session) => session.parentSessionId === opened.currentSession.id && session.kind === "sidechain"
   );
   assert.ok(sidechainSession);
 
-  const taskFiles = fs.readdirSync(
-    path.join(dataRoot, "workspaces", opened.workspace.id, "tasks")
-  );
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const taskDirCandidates = fs
+    .readdirSync(projectDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(projectDir, entry.name, "other", "tasks"))
+    .filter((candidate) => fs.existsSync(candidate));
+  const taskFiles = fs.readdirSync(taskDirCandidates[0]!);
   assert.ok(taskFiles.length > 0);
 
   const task = JSON.parse(
     fs.readFileSync(
-      path.join(dataRoot, "workspaces", opened.workspace.id, "tasks", taskFiles[0]),
+      path.join(taskDirCandidates[0]!, taskFiles[0]),
       "utf8"
     )
   );
@@ -1010,6 +1031,18 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
     workspaceId: opened.workspace.id,
     sessionId: sidechainSession!.id
   });
+  const subagentTranscriptPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    opened.currentSession.id,
+    "subagents",
+    `agent-${sidechainSession!.id}.jsonl`
+  );
+  const subagentMetadataPath = subagentTranscriptPath.replace(/\.jsonl$/, ".meta.json");
+  assert.ok(fs.existsSync(subagentTranscriptPath));
+  assert.ok(fs.existsSync(subagentMetadataPath));
+  const subagentMetadata = JSON.parse(fs.readFileSync(subagentMetadataPath, "utf8"));
+  assert.equal(subagentMetadata.agentType, "subagent");
+  assert.equal(subagentMetadata.description, "Inspect the module and summarize the result.");
   assert.ok(sidechainSelected.messages.every((message) => message.isSidechain === true));
   const sidechainPromptIds = new Set(sidechainSelected.messages.map((message) => message.promptId));
   assert.equal(sidechainPromptIds.size, 1);
@@ -1179,6 +1212,7 @@ test("runtime persists oversized tool results and keeps a preview in transcript"
   assert.ok(payload?.artifact?.path);
   assert.ok(fs.existsSync(payload.artifact.path!));
   assert.ok((payload.artifact?.sizeBytes ?? 0) > 20_000);
+  assert.match(payload?.artifact?.path ?? "", /tool-results/);
   assert.equal(
     payload?.llmContent?.persisted_output?.path,
     payload?.artifact?.path

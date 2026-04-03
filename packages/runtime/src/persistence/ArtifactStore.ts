@@ -2,11 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ArtifactKind } from "@paopao/shared";
 import type { PersistedToolResultRef } from "../tooling/types.ts";
+import { StorageLayout } from "./storageLayout.ts";
 
 type ArtifactStoreOptions = {
-  dataRoot: string;
   createId: (prefix: string) => string;
-  workspaceIdFromRoot: (rootPath: string) => string;
+  storageLayout: StorageLayout;
 };
 
 function extensionForMimeType(mimeType: string): string {
@@ -25,18 +25,6 @@ function extensionForMimeType(mimeType: string): string {
 export class ArtifactStore {
   constructor(private readonly options: ArtifactStoreOptions) {}
 
-  private getWorkspaceDir(rootPath: string): string {
-    return path.join(
-      this.options.dataRoot,
-      "workspaces",
-      this.options.workspaceIdFromRoot(rootPath)
-    );
-  }
-
-  private getArtifactDir(rootPath: string, sessionId: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "artifacts", sessionId);
-  }
-
   persistArtifact(input: {
     rootPath: string;
     sessionId: string;
@@ -46,7 +34,7 @@ export class ArtifactStore {
     preview: string;
   }): PersistedToolResultRef & { artifactKind: ArtifactKind } {
     const artifactId = this.options.createId("artifact");
-    const dir = this.getArtifactDir(input.rootPath, input.sessionId);
+    const dir = this.options.storageLayout.getToolResultsDir(input.rootPath, input.sessionId);
     const ext = extensionForMimeType(input.mimeType);
     fs.mkdirSync(dir, { recursive: true });
 

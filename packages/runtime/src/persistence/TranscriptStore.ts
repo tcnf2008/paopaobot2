@@ -1,18 +1,18 @@
 import fs from "node:fs";
-import path from "node:path";
 import type {
   SessionCompactionSnapshot,
+  SessionSnapshot,
   TranscriptMessageKind,
   TranscriptMessageRole,
   TranscriptMessageSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
+import { StorageLayout, type SessionLocator } from "./storageLayout.ts";
 
 type TranscriptStoreOptions = {
-  dataRoot: string;
   createId: (prefix: string) => string;
   nowIso: () => string;
-  workspaceIdFromRoot: (rootPath: string) => string;
+  storageLayout: StorageLayout;
 };
 
 type AppendMessageInput = {
@@ -32,30 +32,67 @@ type AppendMessageInput = {
 export class TranscriptStore {
   constructor(private readonly options: TranscriptStoreOptions) {}
 
-  private getWorkspaceDir(rootPath: string): string {
-    return path.join(
-      this.options.dataRoot,
-      "workspaces",
-      this.options.workspaceIdFromRoot(rootPath)
+  private readSessionLocator(rootPath: string, sessionId: string): SessionLocator {
+    const sessionPath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
+    if (!sessionPath || !fs.existsSync(sessionPath)) {
+      return {
+        sessionId,
+        kind: "primary",
+        parentSessionId: null
+      };
+    }
+
+    const session = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
+    return {
+      sessionId,
+      kind: session.kind,
+      parentSessionId: session.parentSessionId
+    };
+  }
+
+  private getWritableTranscriptPath(
+    rootPath: string,
+    sessionId: string,
+    input?: Pick<AppendMessageInput, "isSidechain" | "agentId">
+  ): string {
+    if (input?.isSidechain) {
+      const locator = this.readSessionLocator(rootPath, sessionId);
+      if (locator.parentSessionId) {
+        return this.options.storageLayout.getSubagentTranscriptPath(
+          rootPath,
+          locator.parentSessionId,
+          input.agentId ?? sessionId
+        );
+      }
+    }
+
+    return this.options.storageLayout.getMainTranscriptPath(rootPath, sessionId);
+  }
+
+  private resolveTranscriptPath(rootPath: string, sessionId: string): string | null {
+    return this.options.storageLayout.resolveTranscriptPath(
+      rootPath,
+      this.readSessionLocator(rootPath, sessionId)
     );
   }
 
-  private getTranscriptPath(rootPath: string, sessionId: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "transcripts", `${sessionId}.jsonl`);
-  }
+  private migrateLegacyTranscriptIfNeeded(rootPath: string, sessionId: string, targetPath: string): void {
+    if (fs.existsSync(targetPath)) {
+      return;
+    }
 
-  private getCompactionPath(rootPath: string, sessionId: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "compactions", `${sessionId}.json`);
-  }
+    const legacyPath = this.options.storageLayout.getLegacyTranscriptPath(rootPath, sessionId);
+    if (!fs.existsSync(legacyPath)) {
+      return;
+    }
 
-  private ensureWorkspaceDirs(rootPath: string): void {
-    fs.mkdirSync(path.join(this.getWorkspaceDir(rootPath), "transcripts"), { recursive: true });
-    fs.mkdirSync(path.join(this.getWorkspaceDir(rootPath), "compactions"), { recursive: true });
+    this.options.storageLayout.ensureDir(targetPath);
+    fs.copyFileSync(legacyPath, targetPath);
   }
 
   listMessages(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
-    const transcriptPath = this.getTranscriptPath(rootPath, sessionId);
-    if (!fs.existsSync(transcriptPath)) {
+    const transcriptPath = this.resolveTranscriptPath(rootPath, sessionId);
+    if (!transcriptPath || !fs.existsSync(transcriptPath)) {
       return [];
     }
 
@@ -104,7 +141,9 @@ export class TranscriptStore {
     sessionId: string,
     input: AppendMessageInput
   ): TranscriptMessageSnapshot {
-    this.ensureWorkspaceDirs(rootPath);
+    const transcriptPath = this.getWritableTranscriptPath(rootPath, sessionId, input);
+    this.migrateLegacyTranscriptIfNeeded(rootPath, sessionId, transcriptPath);
+    this.options.storageLayout.ensureDir(transcriptPath);
     const existingMessages = this.listMessages(rootPath, sessionId);
     const previousMessage = existingMessages[existingMessages.length - 1];
     const nextMessage: TranscriptMessageSnapshot = {
@@ -131,13 +170,13 @@ export class TranscriptStore {
       createdAt: this.options.nowIso()
     };
 
-    fs.appendFileSync(this.getTranscriptPath(rootPath, sessionId), `${JSON.stringify(nextMessage)}\n`);
+    fs.appendFileSync(transcriptPath, `${JSON.stringify(nextMessage)}\n`);
     return nextMessage;
   }
 
   readCompaction(rootPath: string, sessionId: string): SessionCompactionSnapshot | null {
-    const compactionPath = this.getCompactionPath(rootPath, sessionId);
-    if (!fs.existsSync(compactionPath)) {
+    const compactionPath = this.options.storageLayout.resolveCompactionPath(rootPath, sessionId);
+    if (!compactionPath || !fs.existsSync(compactionPath)) {
       return null;
     }
 
@@ -145,7 +184,8 @@ export class TranscriptStore {
   }
 
   writeCompaction(rootPath: string, compaction: SessionCompactionSnapshot): void {
-    this.ensureWorkspaceDirs(rootPath);
-    writeJsonAtomic(this.getCompactionPath(rootPath, compaction.sessionId), compaction);
+    const compactionPath = this.options.storageLayout.getCompactionPath(rootPath, compaction.sessionId);
+    this.options.storageLayout.ensureDir(compactionPath);
+    writeJsonAtomic(compactionPath, compaction);
   }
 }

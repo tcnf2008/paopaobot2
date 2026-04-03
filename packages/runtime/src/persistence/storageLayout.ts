@@ -1,0 +1,192 @@
+import fs from "node:fs";
+import path from "node:path";
+
+function sanitizeProjectPath(rootPath: string): string {
+  return path
+    .resolve(rootPath)
+    .replace(/[\\/]+/g, "-")
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .replace(/^-+/, "");
+}
+
+export type StorageLayoutOptions = {
+  dataRoot: string;
+  workspaceIdFromRoot: (rootPath: string) => string;
+};
+
+export type SessionLocator = {
+  sessionId: string;
+  kind: "primary" | "sidechain";
+  parentSessionId: string | null;
+};
+
+export class StorageLayout {
+  constructor(private readonly options: StorageLayoutOptions) {}
+
+  getProjectDir(rootPath: string): string {
+    return path.join(this.options.dataRoot, "projects", sanitizeProjectPath(rootPath));
+  }
+
+  getLegacyWorkspaceDir(rootPath: string): string {
+    return path.join(
+      this.options.dataRoot,
+      "workspaces",
+      this.options.workspaceIdFromRoot(rootPath)
+    );
+  }
+
+  getWorkspaceStatePath(rootPath: string): string {
+    return path.join(this.getProjectDir(rootPath), "workspace.json");
+  }
+
+  getLegacyWorkspaceStatePath(rootPath: string): string {
+    return path.join(this.getLegacyWorkspaceDir(rootPath), "workspace.json");
+  }
+
+  getSessionDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getProjectDir(rootPath), sessionId);
+  }
+
+  getSessionStatePath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "session.json");
+  }
+
+  getLegacySessionStatePath(rootPath: string, sessionId: string): string {
+    return path.join(this.getLegacyWorkspaceDir(rootPath), "sessions", `${sessionId}.json`);
+  }
+
+  getMainTranscriptPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getProjectDir(rootPath), `${sessionId}-session.jsonl`);
+  }
+
+  getLegacyTranscriptPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getLegacyWorkspaceDir(rootPath), "transcripts", `${sessionId}.jsonl`);
+  }
+
+  getSubagentTranscriptPath(rootPath: string, parentSessionId: string, agentId: string): string {
+    return path.join(
+      this.getSessionDir(rootPath, parentSessionId),
+      "subagents",
+      `agent-${agentId}.jsonl`
+    );
+  }
+
+  getSubagentMetaPath(rootPath: string, parentSessionId: string, agentId: string): string {
+    return this.getSubagentTranscriptPath(rootPath, parentSessionId, agentId).replace(/\.jsonl$/, ".meta.json");
+  }
+
+  getToolResultsDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "tool-results");
+  }
+
+  getCompactionPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "compaction.json");
+  }
+
+  getLegacyCompactionPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getLegacyWorkspaceDir(rootPath), "compactions", `${sessionId}.json`);
+  }
+
+  getTasksDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "tasks");
+  }
+
+  getTaskPath(rootPath: string, sessionId: string, taskId: string): string {
+    return path.join(this.getTasksDir(rootPath, sessionId), `${taskId}.json`);
+  }
+
+  getLegacyTasksDir(rootPath: string): string {
+    return path.join(this.getLegacyWorkspaceDir(rootPath), "tasks");
+  }
+
+  getLegacyTaskPath(rootPath: string, taskId: string): string {
+    return path.join(this.getLegacyTasksDir(rootPath), `${taskId}.json`);
+  }
+
+  getRemoteAgentsDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "remote-agents");
+  }
+
+  getRemoteAgentMetaPath(rootPath: string, sessionId: string, taskId: string): string {
+    return path.join(this.getRemoteAgentsDir(rootPath, sessionId), `remote-agent-${taskId}.meta.json`);
+  }
+
+  ensureDir(filePath: string): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  }
+
+  resolveSessionStatePath(rootPath: string, sessionId: string): string | null {
+    const preferred = this.getSessionStatePath(rootPath, sessionId);
+    if (fs.existsSync(preferred)) {
+      return preferred;
+    }
+
+    const legacy = this.getLegacySessionStatePath(rootPath, sessionId);
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+
+    return null;
+  }
+
+  resolveWorkspaceStatePath(rootPath: string): string | null {
+    const preferred = this.getWorkspaceStatePath(rootPath);
+    if (fs.existsSync(preferred)) {
+      return preferred;
+    }
+    const legacy = this.getLegacyWorkspaceStatePath(rootPath);
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+    return null;
+  }
+
+  resolveTaskPath(rootPath: string, sessionId: string, taskId: string): string | null {
+    const preferred = this.getTaskPath(rootPath, sessionId, taskId);
+    if (fs.existsSync(preferred)) {
+      return preferred;
+    }
+    const legacy = this.getLegacyTaskPath(rootPath, taskId);
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+    return null;
+  }
+
+  resolveCompactionPath(rootPath: string, sessionId: string): string | null {
+    const preferred = this.getCompactionPath(rootPath, sessionId);
+    if (fs.existsSync(preferred)) {
+      return preferred;
+    }
+    const legacy = this.getLegacyCompactionPath(rootPath, sessionId);
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+    return null;
+  }
+
+  resolveTranscriptPath(rootPath: string, locator: SessionLocator): string | null {
+    const primaryPath = this.getMainTranscriptPath(rootPath, locator.sessionId);
+    if (fs.existsSync(primaryPath)) {
+      return primaryPath;
+    }
+
+    if (locator.kind === "sidechain" && locator.parentSessionId) {
+      const sidechainPath = this.getSubagentTranscriptPath(
+        rootPath,
+        locator.parentSessionId,
+        locator.sessionId
+      );
+      if (fs.existsSync(sidechainPath)) {
+        return sidechainPath;
+      }
+    }
+
+    const legacy = this.getLegacyTranscriptPath(rootPath, locator.sessionId);
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+
+    return null;
+  }
+}

@@ -1,17 +1,16 @@
 import fs from "node:fs";
-import path from "node:path";
 import type {
   TaskKind,
   TaskSnapshot,
   TaskStatus
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
+import { StorageLayout } from "./storageLayout.ts";
 
 type TaskStoreOptions = {
-  dataRoot: string;
   createId: (prefix: string) => string;
   nowIso: () => string;
-  workspaceIdFromRoot: (rootPath: string) => string;
+  storageLayout: StorageLayout;
 };
 
 type CreateTaskInput = {
@@ -34,22 +33,6 @@ type UpdateTaskInput = {
 export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
-  private getWorkspaceDir(rootPath: string): string {
-    return path.join(
-      this.options.dataRoot,
-      "workspaces",
-      this.options.workspaceIdFromRoot(rootPath)
-    );
-  }
-
-  private getTasksDir(rootPath: string): string {
-    return path.join(this.getWorkspaceDir(rootPath), "tasks");
-  }
-
-  private getTaskPath(rootPath: string, taskId: string): string {
-    return path.join(this.getTasksDir(rootPath), `${taskId}.json`);
-  }
-
   createTask(rootPath: string, input: CreateTaskInput): TaskSnapshot {
     const now = this.options.nowIso();
     const task: TaskSnapshot = {
@@ -68,13 +51,25 @@ export class TaskStore {
       updatedAt: now
     };
 
-    writeJsonAtomic(this.getTaskPath(rootPath, task.id), task);
+    const taskPath = this.options.storageLayout.getTaskPath(rootPath, input.sessionId, task.id);
+    this.options.storageLayout.ensureDir(taskPath);
+    writeJsonAtomic(taskPath, task);
     return task;
   }
 
   getTask(rootPath: string, taskId: string): TaskSnapshot | null {
-    const taskPath = this.getTaskPath(rootPath, taskId);
-    if (!fs.existsSync(taskPath)) {
+    const projectDir = this.options.storageLayout.getProjectDir(rootPath);
+    const preferredMatches = fs.existsSync(projectDir)
+      ? fs
+          .readdirSync(projectDir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) =>
+            this.options.storageLayout.resolveTaskPath(rootPath, entry.name, taskId)
+          )
+          .filter((candidate): candidate is string => Boolean(candidate))
+      : [];
+    const taskPath = preferredMatches[0] ?? this.options.storageLayout.getLegacyTaskPath(rootPath, taskId);
+    if (!taskPath || !fs.existsSync(taskPath)) {
       return null;
     }
 
@@ -82,16 +77,45 @@ export class TaskStore {
   }
 
   listTasks(rootPath: string): TaskSnapshot[] {
-    const tasksDir = this.getTasksDir(rootPath);
-    if (!fs.existsSync(tasksDir)) {
-      return [];
+    const tasks = new Map<string, TaskSnapshot>();
+    const projectDir = this.options.storageLayout.getProjectDir(rootPath);
+    if (fs.existsSync(projectDir)) {
+      for (const entry of fs.readdirSync(projectDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        const tasksDir = this.options.storageLayout.getTasksDir(rootPath, entry.name);
+        if (!fs.existsSync(tasksDir)) {
+          continue;
+        }
+        for (const fileName of fs.readdirSync(tasksDir)) {
+          if (!fileName.endsWith(".json")) {
+            continue;
+          }
+          const task = JSON.parse(
+            fs.readFileSync(`${tasksDir}/${fileName}`, "utf8")
+          ) as TaskSnapshot;
+          tasks.set(task.id, task);
+        }
+      }
     }
 
-    return fs
-      .readdirSync(tasksDir)
-      .filter((fileName) => fileName.endsWith(".json"))
-      .map((fileName) => JSON.parse(fs.readFileSync(path.join(tasksDir, fileName), "utf8")) as TaskSnapshot)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    const legacyTasksDir = this.options.storageLayout.getLegacyTasksDir(rootPath);
+    if (fs.existsSync(legacyTasksDir)) {
+      for (const fileName of fs.readdirSync(legacyTasksDir)) {
+        if (!fileName.endsWith(".json")) {
+          continue;
+        }
+        const task = JSON.parse(
+          fs.readFileSync(`${legacyTasksDir}/${fileName}`, "utf8")
+        ) as TaskSnapshot;
+        if (!tasks.has(task.id)) {
+          tasks.set(task.id, task);
+        }
+      }
+    }
+
+    return [...tasks.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
   updateTask(rootPath: string, taskId: string, update: UpdateTaskInput): TaskSnapshot {
@@ -111,7 +135,9 @@ export class TaskStore {
       updatedAt: this.options.nowIso()
     };
 
-    writeJsonAtomic(this.getTaskPath(rootPath, taskId), next);
+    const taskPath = this.options.storageLayout.getTaskPath(rootPath, next.sessionId, taskId);
+    this.options.storageLayout.ensureDir(taskPath);
+    writeJsonAtomic(taskPath, next);
     return next;
   }
 }

@@ -25,6 +25,8 @@ import { ArtifactStore } from "./persistence/ArtifactStore.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
 import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
+import { StorageLayout } from "./persistence/storageLayout.ts";
+import { SubagentStore } from "./persistence/SubagentStore.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -77,6 +79,8 @@ export class PaopaoRuntime {
 
   private readonly queryLoop: QueryLoop;
 
+  private readonly subagentStore: SubagentStore;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly runningSessions = new Set<string>();
@@ -94,28 +98,32 @@ export class PaopaoRuntime {
     }).child({ scope: "runtime" });
 
     const modelGateway = options.modelGateway ?? new ModelGateway({ llm: options.llm });
-    this.sessionStore = new SessionStore({
+    const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
+      workspaceIdFromRoot
+    });
+    this.sessionStore = new SessionStore({
       createId,
       nowIso,
+      storageLayout,
       workspaceIdFromRoot
     });
     this.transcriptStore = new TranscriptStore({
-      dataRoot: this.dataRoot,
       createId,
       nowIso,
-      workspaceIdFromRoot
+      storageLayout
     });
     this.taskStore = new TaskStore({
-      dataRoot: this.dataRoot,
       createId,
       nowIso,
-      workspaceIdFromRoot
+      storageLayout
     });
     this.artifactStore = new ArtifactStore({
-      dataRoot: this.dataRoot,
       createId,
-      workspaceIdFromRoot
+      storageLayout
+    });
+    this.subagentStore = new SubagentStore({
+      storageLayout
     });
     this.queryLoop = new QueryLoop({
       modelGateway,
@@ -168,6 +176,10 @@ export class PaopaoRuntime {
           parentSessionId: parentSession.id,
           kind: "sidechain",
           taskId: task.id
+        });
+        this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
+          agentType: "subagent",
+          description: taskPrompt
         });
 
         const linkedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
