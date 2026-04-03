@@ -42,8 +42,6 @@ export class HarnessRunner {
     );
     this.validationGate = new ValidationGate(
       this.persistence,
-      this.modelGateway,
-      this.contextBuilder,
       this.logger.child({ component: "validation-gate" })
     );
   }
@@ -216,10 +214,10 @@ export class HarnessRunner {
       this.commitPipeline.updateRunPhase(input.workspaceId, input.taskRun.id, "validating");
       const validationResult = await this.validationGate.finalizeRun({
         workspaceId: input.workspaceId,
+        conversationId: input.conversationId,
         taskId: input.taskId,
         taskRunId: input.taskRun.id,
         userPrompt: input.prompt,
-        completedToolRuns: loopResult.completedToolRuns,
         harnessFinalText: loopResult.harnessFinalText,
         nextStepIndex: loopResult.nextStepIndex,
         resumedFromCheckpoint: input.resumedFromCheckpoint

@@ -4,10 +4,6 @@ import {
   type AgentTurnPromptPackage,
   type HarnessTranscriptMessage
 } from "../planning/prompt.ts";
-import {
-  buildAssistantSummaryPromptPackage,
-  type AssistantSummaryPromptPackage
-} from "../summary/prompt.ts";
 import type { CompletedToolRun } from "./types.ts";
 
 export class ContextBuilder {
@@ -42,11 +38,75 @@ export class ContextBuilder {
     });
   }
 
-  buildSummaryContext(input: {
-    userPrompt: string;
-    toolRuns: CompletedToolRun[];
-  }): AssistantSummaryPromptPackage {
-    return buildAssistantSummaryPromptPackage(input);
+  extractCompletedToolRunsFromTranscript(
+    messages: ConversationMessageSnapshot[]
+  ): CompletedToolRun[] {
+    const toolUseById = new Map<
+      string,
+      {
+        toolName: string;
+        toolInputJson: string;
+        toolInputSummary: string;
+      }
+    >();
+    const completedToolRuns: CompletedToolRun[] = [];
+
+    for (const message of messages) {
+      if (message.role === "assistant" && message.messageType === "tool_use") {
+        const toolCallId =
+          typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+        const toolName =
+          typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+
+        if (!toolCallId || !toolName) {
+          continue;
+        }
+
+        toolUseById.set(toolCallId, {
+          toolName,
+          toolInputJson: JSON.stringify(message.contentJson?.arguments ?? {}),
+          toolInputSummary:
+            typeof message.contentJson?.inputSummary === "string"
+              ? message.contentJson.inputSummary
+              : toolName
+        });
+        continue;
+      }
+
+      if (message.role === "tool" && message.messageType === "tool_result") {
+        const toolCallId =
+          typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+
+        if (!toolCallId) {
+          continue;
+        }
+
+        const priorToolUse = toolUseById.get(toolCallId);
+        const toolName =
+          typeof message.contentJson?.toolName === "string"
+            ? message.contentJson.toolName
+            : priorToolUse?.toolName ?? "Bash";
+        const toolResult =
+          typeof message.contentJson?.toolResult === "object" && message.contentJson.toolResult
+            ? (message.contentJson.toolResult as Record<string, unknown>)
+            : { preview: message.contentText };
+
+        completedToolRuns.push({
+          toolCallId,
+          toolName,
+          toolInputJson: priorToolUse?.toolInputJson ?? "{}",
+          toolInputSummary: priorToolUse?.toolInputSummary ?? toolName,
+          toolPreview: message.contentText,
+          toolLlmContent: toolResult,
+          outputArtifactId:
+            typeof message.contentJson?.outputArtifactId === "string"
+              ? message.contentJson.outputArtifactId
+              : null
+        });
+      }
+    }
+
+    return completedToolRuns;
   }
 
   private mapConversationMessagesToTranscript(

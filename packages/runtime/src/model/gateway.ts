@@ -1,10 +1,7 @@
 import type {
   AgentTurnDecision,
   AgentTurnProvider,
-  AgentTurnProviderRequest,
-  SummaryDecision,
-  SummaryProvider,
-  SummaryProviderRequest
+  AgentTurnProviderRequest
 } from "./types.ts";
 import {
   OpenAICompatibleAgentTurnProvider,
@@ -18,13 +15,11 @@ export type ModelGatewayOptions = {
 
 export class ModelGateway {
   private readonly agentTurnProvider: AgentTurnProvider | null;
-  private readonly summaryProvider: SummaryProvider | null;
 
   constructor(options: ModelGatewayOptions = {}) {
     const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
     const provider = llmConfig ? new OpenAICompatibleAgentTurnProvider(llmConfig) : null;
     this.agentTurnProvider = provider;
-    this.summaryProvider = provider;
   }
 
   get hasAgentTurn(): boolean {
@@ -37,13 +32,5 @@ export class ModelGateway {
     }
 
     return this.agentTurnProvider.runTurn(input);
-  }
-
-  async summarizeToolResult(input: SummaryProviderRequest): Promise<SummaryDecision | null> {
-    if (!this.summaryProvider) {
-      return null;
-    }
-
-    return this.summaryProvider.summarize(input);
   }
 }

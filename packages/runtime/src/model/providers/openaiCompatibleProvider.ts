@@ -3,11 +3,7 @@ import type {
   AgentTurnProvider,
   AgentTurnDecision,
   AgentTurnProviderRequest,
-  AgentTurnTrace,
-  SummaryDecision,
-  SummaryProvider,
-  SummaryProviderRequest,
-  SummaryTrace
+  AgentTurnTrace
 } from "../types.ts";
 import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
 import type { HarnessTranscriptMessage } from "../../planning/prompt.ts";
@@ -80,7 +76,7 @@ export function readOpenAICompatibleAgentTurnConfig(
   };
 }
 
-export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider, SummaryProvider {
+export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
   private readonly config: OpenAICompatibleAgentTurnConfig;
 
   constructor(config: OpenAICompatibleAgentTurnConfig) {
@@ -208,62 +204,6 @@ export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider, Sum
       finishReason: firstChoice?.finish_reason ?? null,
       assistantText: firstChoice?.message?.content ?? null,
       toolCallId: firstToolCall.id ?? null,
-      trace
-    };
-  }
-
-  async summarize(input: SummaryProviderRequest): Promise<SummaryDecision> {
-    const traceRequest = {
-      provider: "openai-compatible",
-      model: this.config.model,
-      baseUrl: this.config.baseUrl,
-      systemPrompt: input.promptPackage.systemPrompt,
-      userPrompt: input.promptPackage.userPrompt,
-      toolRunsText: input.promptPackage.toolRunsText
-    } as const;
-
-    const payload = await this.createChatCompletion({
-      model: this.config.model,
-      temperature: 0.2,
-      messages: [
-        {
-          role: "system",
-          content: input.promptPackage.systemPrompt
-        },
-        {
-          role: "user",
-          content: [
-            `User request: ${input.promptPackage.userPrompt}`,
-            "Completed tool runs:",
-            input.promptPackage.toolRunsText,
-            "Structured tool result JSON:",
-            input.promptPackage.toolRunsJson
-          ]
-            .filter(Boolean)
-            .join("\n\n")
-        }
-      ]
-    });
-
-    const firstChoice = payload.choices?.[0];
-    const summaryText = firstChoice?.message?.content?.trim();
-
-    if (!summaryText) {
-      throw new Error("Summary model returned empty content.");
-    }
-
-    const trace: SummaryTrace = {
-      request: { ...traceRequest },
-      response: {
-        finishReason: firstChoice?.finish_reason ?? null,
-        assistantText: summaryText
-      }
-    };
-
-    return {
-      summaryText,
-      summarizerLabel: `LLM summary (${this.config.model})`,
-      finishReason: firstChoice?.finish_reason ?? null,
       trace
     };
   }

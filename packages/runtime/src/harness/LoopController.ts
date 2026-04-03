@@ -14,7 +14,7 @@ import {
 import { CommitPipeline } from "./CommitPipeline.ts";
 import { ContextBuilder } from "./ContextBuilder.ts";
 import { SafetyGuard } from "./SafetyGuard.ts";
-import type { CompletedToolRun, HarnessPersistenceAdapter } from "./types.ts";
+import type { HarnessPersistenceAdapter } from "./types.ts";
 
 function buildAttentionMessage(userPrompt: string): string {
   return [
@@ -31,7 +31,6 @@ type LoopControllerResult =
     }
   | {
       status: "ready_for_validation";
-      completedToolRuns: CompletedToolRun[];
       harnessFinalText: string | null;
       nextStepIndex: number;
     };
@@ -93,7 +92,12 @@ export class LoopController {
     let toolStartedAt = 0;
     let harnessFinalText: string | null = null;
     let nextStepIndex = this.persistence.getNextStepIndex(input.taskRun.id);
-    const completedToolRuns: CompletedToolRun[] = [];
+    let transcriptToolRuns = this.contextBuilder.extractCompletedToolRunsFromTranscript(
+      this.persistence.getTaskTranscriptMessages({
+        conversationId: input.conversationId,
+        taskId: input.taskId
+      })
+    );
 
     try {
       for (
@@ -132,6 +136,8 @@ export class LoopController {
           conversationId: input.conversationId,
           taskId: input.taskId
         });
+        transcriptToolRuns =
+          this.contextBuilder.extractCompletedToolRunsFromTranscript(transcriptMessages);
         agentTurnPromptPackage = this.contextBuilder.buildAgentTurnContext({
           fallbackUserPrompt: input.prompt,
           workspaceRoot: input.workspaceRoot,
@@ -182,7 +188,7 @@ export class LoopController {
               agentTurnStatusLine,
               harnessFinalText
                 ? "Model returned final text. Stop the loop."
-                : completedToolRuns.length > 0
+                : transcriptToolRuns.length > 0
                   ? "No further tool call selected. Move to final answer."
                   : "No tool call selected."
             ].join("\n"),
@@ -202,7 +208,7 @@ export class LoopController {
             payload: { step: completedAssistantTurnStep }
           });
 
-          if (completedToolRuns.length === 0 && !harnessFinalText) {
+          if (transcriptToolRuns.length === 0 && !harnessFinalText) {
             return {
               status: "waiting_user",
               attentionMessage: buildAttentionMessage(input.prompt)
@@ -343,16 +349,6 @@ export class LoopController {
             outputArtifactId: completedInvocation.invocation.outputArtifactId
           }
         });
-
-        completedToolRuns.push({
-          toolCallId: plannedToolCallId ?? invocation.toolUseId,
-          toolName: toolPlan.toolName,
-          toolInputJson: toolPlan.inputJson,
-          toolInputSummary: toolPlan.inputSummary,
-          toolPreview: toolResult.preview,
-          toolLlmContent: toolResult.llmContent,
-          outputArtifactId: completedInvocation.invocation.outputArtifactId
-        });
         this.logger.info(
           {
             taskId: input.taskId,
@@ -386,9 +382,15 @@ export class LoopController {
       );
     }
 
+    const finalTranscriptMessages = this.persistence.getTaskTranscriptMessages({
+      conversationId: input.conversationId,
+      taskId: input.taskId
+    });
+    const finalTranscriptToolRuns =
+      this.contextBuilder.extractCompletedToolRunsFromTranscript(finalTranscriptMessages);
+
     return {
       status: "ready_for_validation",
-      completedToolRuns,
       harnessFinalText,
       nextStepIndex
     };
