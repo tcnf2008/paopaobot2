@@ -31,6 +31,7 @@
 4. 异步任务完成后，用户能通过 Inbox 或任务视图回到结果
 5. 复杂执行细节存在，但默认不打扰普通聊天体验
 6. 用户能看见 harness 当前在做什么，以及下一步是“继续执行 / 等用户 / 可重试 / 已验证完成”
+7. 当用户需要时，能看到 assistant/tool transcript 这条执行真相链，而不是只看 summary
 
 ## 3. 核心原则
 
@@ -74,6 +75,7 @@
 
 - step
 - tool calls
+- assistant/tool transcript
 - agent runs
 - artifacts
 
@@ -126,6 +128,9 @@
 - 关键证据与可执行动作
 
 补充约束：
+
+- 默认聊天流不展开完整 transcript
+- 但任务详情必须能查看 transcript 驱动的执行轨迹
 
 - `Workspace Switcher` 与 `Settings` 不单独作为一级视图
 - 第一版 MVP 不做独立 `Approvals` 页面
@@ -214,6 +219,12 @@ Chat 视图整体仍服从“左导航 + 中主视图 + 右详情”三栏结构
 - assistant 回复
 - 系统事件消息
 - 与该消息关联的主任务卡片
+
+说明：
+
+- 聊天里的 assistant 回复默认显示高价值内容
+- tool use / tool result 不要求全部在聊天流铺开
+- 但它们必须作为任务详情中的可查看 transcript 存在
 
 任务卡片应显示：
 
@@ -321,7 +332,7 @@ v0.1 固定 UI 状态映射：
 - harness phase
 - attention reason
 - latest validation result
-- summary
+- final assistant result
 - latest run
 - trigger source
 - 若为定时任务，显示 `next_run_at`

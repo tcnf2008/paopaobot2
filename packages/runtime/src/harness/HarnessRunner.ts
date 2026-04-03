@@ -194,7 +194,7 @@ export class HarnessRunner {
           conversationId: input.conversationId,
           taskId: input.taskId,
           role: "assistant",
-          messageType: "summary",
+          messageType: "text",
           contentText: `${loopResult.attentionMessage}\n\nReply with a clearer instruction and then click resume.`
         });
         return;

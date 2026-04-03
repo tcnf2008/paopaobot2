@@ -11,6 +11,7 @@
 这里补充一个固定前提：
 
 - UI 不是直接面向模型回复，而是面向 harness 驱动的 `task / taskRun / attention / artifact` 控制面
+- transcript 是执行真相源，但默认以下沉方式在 Task Detail 中查看，而不是铺满 Chat
 
 本文档的用途不是替代信息架构，而是把“该做哪些页面、先画哪些流、需要哪些组件”落成可直接进入线框和 Figma 的设计基线。
 
@@ -165,10 +166,12 @@
 - 在消息流中看到对应主任务卡片
 - 点击任务卡片打开任务详情
 - 在任务完成后看到总结性回复
+- 在任务详情中查看 transcript 驱动的执行轨迹
 
 明确不做：
 
 - 在聊天流中展开完整 run / step / tool 日志
+- 在聊天流中逐条铺开全部 tool use / tool result
 - 在聊天流中并排展示多个子任务卡片
 
 ### 3.4 Tasks 页面
@@ -314,7 +317,7 @@
 - harness phase
 - attention reason
 - latest validation result
-- summary
+- final assistant result
 - latest run
 - trigger source
 - `next_run_at`（如适用）

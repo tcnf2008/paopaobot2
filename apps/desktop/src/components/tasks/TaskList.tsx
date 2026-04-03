@@ -44,7 +44,7 @@ export function TaskList({ tasks, selectedTaskId, onSelectTask }: TaskListProps)
               Attention: {formatAttentionReason(task.attentionReason)}
             </div>
           ) : null}
-          <div className="task-summary">{task.outputSummary ?? "Waiting for summary..."}</div>
+          <div className="task-summary">{task.outputSummary ?? "No final assistant result yet."}</div>
         </button>
       ))}
     </div>

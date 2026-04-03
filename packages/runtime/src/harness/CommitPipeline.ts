@@ -246,13 +246,15 @@ export class CommitPipeline {
     role: ConversationMessageSnapshot["role"];
     messageType: ConversationMessageSnapshot["messageType"];
     contentText: string;
+    contentJson?: Record<string, unknown>;
   }): ConversationMessageSnapshot {
     const message = this.persistence.insertConversationMessage({
       conversationId: input.conversationId,
       taskId: input.taskId,
       role: input.role,
       messageType: input.messageType,
-      contentText: input.contentText
+      contentText: input.contentText,
+      contentJson: input.contentJson
     });
 
     this.persistence.emitEvent({

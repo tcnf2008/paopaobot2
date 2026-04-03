@@ -98,17 +98,17 @@ export class LoopController {
         iteration <= LoopController.MAX_TOOL_ITERATIONS;
         iteration += 1
       ) {
-        this.commitPipeline.updateRunPhase(input.workspaceId, input.taskRun.id, "planning");
+        this.commitPipeline.updateRunPhase(input.workspaceId, input.taskRun.id, "model_turn");
 
         const planStep = this.persistence.createStep({
           taskId: input.taskId,
           taskRunId: input.taskRun.id,
           stepIndex: nextStepIndex,
-          kind: "plan",
+          kind: "assistant_turn",
           title:
             iteration === 1
-              ? "Parse the user request into a tool plan"
-              : `Plan next tool action (${iteration})`
+              ? "Run assistant turn and choose the next action"
+              : `Run next assistant turn (${iteration})`
         });
         planStepId = planStep.id;
         nextStepIndex += 1;

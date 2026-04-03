@@ -27,6 +27,7 @@
 4. 桌面端可直接打开对应产物
 5. Runtime 崩溃或恢复后，结果仍可引用
 6. Artifact 与 tool result 的写入必须由 harness 统一裁决，成为可恢复的执行证据
+7. 大结果落盘后，assistant/tool transcript 仍必须保留最小可恢复引用，不能只剩 summary
 
 ## 3. 核心原则
 
@@ -56,6 +57,7 @@
 
 - Tool 本身只返回结果，不直接决定是否升级为 Artifact
 - 是否落盘、如何分类、何时暴露给 UI，由 harness 的 `Commit Pipeline` 统一决定
+- transcript 中应保留 `artifact_id`、`storage_uri`、preview 或等价引用，作为后续恢复与再分析入口
 
 ### 3.3 Read 工具特殊处理
 

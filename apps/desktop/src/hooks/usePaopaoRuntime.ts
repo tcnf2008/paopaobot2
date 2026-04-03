@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import type {
   ConversationMessageSnapshot,
   ConversationSnapshot,
@@ -47,6 +48,12 @@ export function usePaopaoRuntime() {
   useEffect(() => {
     selectedTaskIdRef.current = selectedTaskId;
   }, [selectedTaskId]);
+
+  useEffect(() => {
+    if (errorText) {
+      toast.error(errorText);
+    }
+  }, [errorText]);
 
   async function refreshTaskDetail(taskId: string): Promise<void> {
     const nextDetail = await window.paopao.getTaskDetail({ taskId });

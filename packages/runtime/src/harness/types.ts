@@ -126,6 +126,7 @@ export interface HarnessPersistenceAdapter {
     role: ConversationMessageSnapshot["role"];
     messageType: ConversationMessageSnapshot["messageType"];
     contentText: string;
+    contentJson?: Record<string, unknown>;
   }): ConversationMessageSnapshot;
   emitEvent(event: Omit<RuntimeEvent, "eventId" | "occurredAt">): void;
   writeCheckpoint(runId: string, checkpoint: HarnessCheckpoint): string;

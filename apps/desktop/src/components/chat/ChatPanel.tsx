@@ -10,9 +10,25 @@ interface ChatPanelProps {
   messages: ConversationMessageSnapshot[];
   disabled: boolean;
   onSendMessage: (draft: string) => Promise<void>;
+  onToggleSidebar?: () => void;
+  onToggleTasks?: () => void;
 }
 
-export function ChatPanel({ conversation, messages, disabled, onSendMessage }: ChatPanelProps) {
+const PanelLeftIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+    <line x1="9" y1="3" x2="9" y2="21"/>
+  </svg>
+);
+
+const PanelRightIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+    <line x1="15" y1="3" x2="15" y2="21"/>
+  </svg>
+);
+
+export function ChatPanel({ conversation, messages, disabled, onSendMessage, onToggleSidebar, onToggleTasks }: ChatPanelProps) {
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
 
@@ -48,9 +64,33 @@ export function ChatPanel({ conversation, messages, disabled, onSendMessage }: C
   return (
     <section className="panel panel-chat">
       <div className="panel-header">
-        <div>
-          <div className="section-label">Chat</div>
-          <h2>{conversation?.title ?? "Conversation"}</h2>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            {onToggleSidebar && (
+              <button 
+                onClick={onToggleSidebar} 
+                className="icon-button"
+                title="Toggle Sidebar (Cmd+B)"
+              >
+                <PanelLeftIcon />
+              </button>
+            )}
+            <div>
+              <div className="section-label">Chat</div>
+              <h2>{conversation?.title ?? "Conversation"}</h2>
+            </div>
+          </div>
+          <div>
+            {onToggleTasks && (
+              <button 
+                onClick={onToggleTasks} 
+                className="icon-button"
+                title="Toggle Tasks Panel"
+              >
+                <PanelRightIcon />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

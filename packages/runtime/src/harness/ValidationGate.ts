@@ -62,8 +62,8 @@ export class ValidationGate {
       taskId: input.taskId,
       taskRunId: input.taskRunId,
       stepIndex: input.nextStepIndex,
-      kind: "summary",
-      title: "Return execution summary"
+      kind: "commit",
+      title: "Finalize assistant result"
     });
     this.persistence.emitEvent({
       eventType: "task.step.created",

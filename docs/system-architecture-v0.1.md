@@ -57,7 +57,7 @@
 
 ### 2.2 核心定位
 
-`paopaobot` 不是一个“会聊天的大模型壳”，而是一个以任务为中心、以 `agent harness` 为执行内核、以工具为行动边界、以记忆为增强层的人机协作数字助理系统。
+`paopaobot` 不是一个“会聊天的大模型壳”，而是一个以任务为中心、以 `agent harness` 为执行内核、以消息轨迹驱动执行、以工具为行动边界、以记忆为增强层的人机协作数字助理系统。
 
 这里的 `agent harness` 指包在模型与工具外面的运行壳，负责把：
 
@@ -72,9 +72,15 @@
 
 串成一个可控闭环。
 
+其中最关键的设计判断是：
+
+- agent 的核心不是 planning 文本，而是可持续推进的 action loop
+- Claude Code 风格的本质不是多一层“规划器”，而是把 `assistant/tool` 消息轨迹作为执行真相源
+- `TaskRun`、`TaskStep`、`ToolInvocation`、`Artifact` 都是对这条消息轨迹的控制投影和证据投影，不应反过来替代消息轨迹本身
+
 它要完成的核心闭环是：
 
-`用户目标 -> 任务建模 -> harness 组装上下文 -> plan/act -> validation -> 持久化与记忆沉淀 -> 异步继续或回到用户`
+`用户目标 -> harness 组装上下文 -> assistant turn -> tool use -> tool result -> assistant turn -> validation / commit -> 异步继续或回到用户`
 
 ### 2.3 MVP 定义
 
@@ -119,9 +125,10 @@ MVP 不做：
 3. 任务优先：聊天只是入口，任务才是主对象。
 4. Runtime 独立：UI 与 Agent Runtime 解耦，避免以后重构。
 5. 工具驱动：Agent 的能力边界由工具系统决定，而不是靠 prompt 幻觉。
-6. 记忆克制：只保存未来会影响决策的信息，并由 harness 决定何时读取、何时写入。
-7. 异步优先：默认支持后台运行、恢复和通知。
-8. 安全最小化但不失控：MVP 忽略复杂安全机制，但硬编码阻断极高危破坏动作。
+6. 消息真相源优先：`assistant/tool` transcript 是执行真相源；step、summary、artifact 只是投影，不是主事实。
+7. 记忆克制：只保存未来会影响决策的信息，并由 harness 决定何时读取、何时写入。
+8. 异步优先：默认支持后台运行、恢复和通知。
+9. 安全最小化但不失控：MVP 忽略复杂安全机制，但硬编码阻断极高危破坏动作。
 
 ## 4. 为什么是桌面 App 优先
 
@@ -181,7 +188,7 @@ MVP 不做：
                        │
 ┌──────────────────────▼───────────────────────┐
 │               Agent Harness                   │
-│ Context / State Machine / Tool Loop           │
+│ Context / Message Loop / State Machine        │
 │ Validation / Retry / Safety / Observability   │
 └───────┬──────────────────┬───────────────────┘
         │                  │
@@ -290,25 +297,26 @@ Harness 子模块：
 
 1. `Task Intake`
 - 将用户目标、定时触发或系统触发标准化为可执行任务
-- 判断直接执行、先计划还是转后台
+- 判断直接执行、继续当前循环还是转后台
 
 2. `Context Builder`
-- 读取 conversation、task、workspace、memory、artifact 等最小必要上下文
+- 读取 conversation transcript、task、workspace、memory、artifact 等最小必要上下文
 - 控制上下文预算，避免把历史和大结果无脑塞给模型
 
 3. `Loop Controller`
-- 驱动单轮或多轮 `plan -> act -> observe`
-- 管理模型回合、工具调用、子 Agent 调度
+- 驱动单轮或多轮 `assistant turn -> tool use -> tool result -> next turn`
+- 管理模型回合、工具调用、子 Agent 调度与循环终止条件
 - 明确何时结束、何时继续、何时挂起
 
 4. `Validation Gate`
 - 在关键阶段验证目标是否达成
 - 决定返回成功、进入重试、转人工关注还是继续执行
+- 不把“再总结一次”当作主回答生成机制
 
 5. `Retry & Recovery Manager`
 - 管理超时、失败重试和 backoff
 - 持久化 checkpoint
-- 支持进程中断后的恢复执行
+- 支持进程中断后基于 transcript 与 checkpoint 恢复执行
 
 6. `Safety Guard`
 - 在执行前和关键工具调用前做最小安全检查
@@ -696,7 +704,8 @@ type AgentDefinition = {
 - `TaskRun` 负责表达某次 harness 执行尝试
 - `TaskStep` 负责表达阶段性进度与可视化时间线
 - `InboxItem` 仅在后台任务或定时任务完成/失败后创建
-- `ConversationMessage` 只保留用户消息、总结性 assistant 消息和必要系统事件，不承担完整执行追踪
+- `ConversationMessage` 是 assistant/tool 执行轨迹的持久化载体，至少要保留用户消息、assistant 回合、tool use、tool result 与必要系统事件
+- `TaskStep` 和 `ToolInvocation` 是对 transcript 的控制投影和执行证据，不是独立于 transcript 的另一条真相链
 
 补充约束：
 
@@ -736,7 +745,6 @@ type Task = {
   workspaceId?: string
   conversationId?: string
   assigneeAgent: string
-  plan?: string
   outputSummary?: string
   createdAt: string
   updatedAt: string
@@ -818,11 +826,21 @@ MVP 只做两类保护：
 
 文档备注：
 
-## 11. Prompt 设计与 LLM 交互机制 (参考 Claude Code)
+## 11. LLM 交互与 Message-Loop 机制 (参考 Claude Code)
 
-为了实现类似 Claude Code 的高效率和低延迟交互，`paopaobot` 的 `Agent Harness` 在构建 Prompt 和进行 LLM 交互时应遵循以下最佳实践：
+为了实现类似 Claude Code 的高效率和低延迟交互，`paopaobot` 的 `Agent Harness` 在构建上下文和进行 LLM 交互时应遵循以下最佳实践：
 
-### 11.1 模块化系统提示词 (Modular System Prompt)
+### 11.1 核心原则：消息轨迹优先于 planning 文本
+
+MVP 阶段必须固定以下原则：
+
+1. 模型与 Runtime 的主协议是 `system / user / assistant / tool` 消息轨迹，而不是单独的 planner 输出对象。
+2. assistant 回合既可以直接结束回答，也可以产生 `tool_use`。
+3. tool 执行结果必须作为 `tool_result` 回写到同一条消息轨迹中，再进入下一轮 assistant turn。
+4. 所谓 `plan` 如果存在，只能是中间思考产物或可视化投影，不是 harness 的驱动真相源。
+5. 最终答复优先来自最后一次 assistant turn，而不是事后再调用一个 summary 模型补写。
+
+### 11.2 模块化系统提示词 (Modular System Prompt)
 
 系统提示词不应是一个巨大的硬编码字符串，而应由多个职责明确的模块动态组装：
 
@@ -835,7 +853,7 @@ MVP 只做两类保护：
 4. **安全与风险控制**：定义高危操作的识别和用户确认逻辑。
 5. **语气与风格**：规定简洁、专业、无表情符号的输出建议。
 
-### 11.2 环境上下文自动注入 (Environment Injection)
+### 11.3 环境上下文自动注入 (Environment Injection)
 
 每一轮对话的 Prompt 都应自动包含最新的环境信息，使 Agent 能感知运行状态：
 
@@ -843,7 +861,7 @@ MVP 只做两类保护：
 - **项目上下文**：是否为 Git 仓库、当前分支、Git 状态摘要。
 - **运行环境**：操作系统（macOS/Linux/Windows）、Shell 类型（zsh/bash）及当前使用的模型 ID。
 
-### 11.3 动态缓存边界 (Dynamic Caching Boundary)
+### 11.4 动态缓存边界 (Dynamic Caching Boundary)
 
 利用 Anthropic 等 LLM 供应商的 Prompt Caching 能力，优化长会话的性能：
 
@@ -851,7 +869,7 @@ MVP 只做两类保护：
 - **边界标记**：插入 `SYSTEM_PROMPT_DYNAMIC_BOUNDARY` 标记，边界之前的内容在全局或组织范围内缓存。
 - **动态后缀**：将环境信息、特殊指令、内存快照等放在边界之后，避免由于细微环境变化导致整个系统提示词缓存失效。
 
-### 11.4 用户提示词预置增强 (User Prompt Prepending)
+### 11.5 用户提示词预置增强 (User Prompt Prepending)
 
 在第一条用户消息前，由 Harness 自动注入一个特定的系统提醒 (`system-reminder`)：
 
@@ -859,15 +877,15 @@ MVP 只做两类保护：
 - **环境详情**：包括更详细的 Git diff 摘要或关键文件列表。
 - **引导性约束**：告知 Agent 如何正确利用注入的上下文，同时保持对用户原始意图的关注。
 
-### 11.5 自适应上下文管理 (Compaction)
+### 11.6 Transcript 驱动的上下文管理 (Compaction)
 
 为了支持“无限对话”并控制成本，系统必须具备自动压缩能力：
 
 1. **微压缩 (Micro-compaction)**：
     - 自动移除或折叠过长的工具执行结果（如编译输出、大文件读取内容）。
-    - 仅保留对决策有关键影响的片段。
+    - 仅保留对后续 assistant/tool 决策有关键影响的片段。
 2. **自动压缩 (Auto-compact)**：
-    - 当对话接近上下文窗口限制时，启动背景 Agent 对早期历史进行摘要总结。
+    - 当对话接近上下文窗口限制时，对早期 transcript 做摘要压缩。
     - 创建 `compact_boundary` 标记，后续回合仅携带摘要和该标记后的新消息，有效维持长期的任务连贯性。
 
 ## 12. 技术栈建议
@@ -926,7 +944,7 @@ paopaobot/
 - `apps/desktop`: Electron + React 界面
 - `packages/shared`: 类型、常量、协议
 - `packages/runtime`: Runtime 入口、Session、事件总线、命令入口
-- `packages/agent-harness`: 上下文装配、状态机、tool loop、validation、retry、safety、checkpoint
+- `packages/agent-harness`: 上下文装配、message loop、validation、retry、safety、checkpoint
 - `packages/tool-core`: Tool 定义与注册
 - `packages/memory`: 记忆系统
 - `packages/scheduler`: 定时触发与后台投递

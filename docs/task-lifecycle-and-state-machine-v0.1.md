@@ -10,7 +10,7 @@
 - 哪些状态变更会创建 `TaskRun`
 - 哪些场景应复用同一个 `TaskRun` checkpoint 恢复
 - 哪些阶段要写 `TaskStep`
-- 什么时候写总结消息
+- 什么时候写 assistant/tool transcript
 - 什么时候写 Inbox
 
 本文档补充以下设计文档：
@@ -24,8 +24,9 @@
 2. `TaskRun` 表达一次 harness 执行尝试；每次真正 retry 都必须创建新的 `TaskRun`，但挂起恢复应复用原 `TaskRun`。
 3. `TaskStep` 表达给用户可见的阶段性进展，不要求记录 every token，但必须支撑时间线。
 4. 生命周期迁移由 harness 状态机统一驱动，Agent 只能产出建议和执行结果，不能直接改写任务最终状态。
-5. `ConversationMessage` 只保留聊天层高价值信息，不承担完整执行追踪。
-6. `InboxItem` 只承担异步回流，不重复充当消息流副本。
+5. `ConversationMessage` 必须保留最小 assistant/tool 执行轨迹，因为它是恢复与重放的真相源。
+6. `TaskStep`、`ToolInvocation` 和 `output_summary` 都是对 transcript 的控制投影，不是独立真相源。
+7. `InboxItem` 只承担异步回流，不重复充当消息流副本。
 
 ## 3. Task 状态
 
@@ -131,7 +132,7 @@ v0.1 固定原始状态：
 v0.1 固定 phase：
 
 - `context_loading`
-- `planning`
+- `model_turn`
 - `executing`
 - `validating`
 - `persisting`
@@ -143,7 +144,7 @@ v0.1 固定 phase：
 
 1. 进入 `waiting_user` 或 `blocked` 前，必须先落 checkpoint
 2. checkpoint 至少要包含当前 phase、最近一步输入输出摘要、待恢复原因
-3. 从 `suspended` 恢复时，必须优先读取最近 checkpoint，而不是完全从零重新推理
+3. 从 `suspended` 恢复时，必须优先读取最近 checkpoint 与已持久化 transcript，而不是完全从零重新推理
 
 ## 6. TaskStep 规则
 
@@ -151,23 +152,23 @@ v0.1 固定 `kind`：
 
 - `context`
 - `safety`
-- `plan`
+- `assistant_turn`
 - `tool`
 - `agent`
 - `verification`
 - `memory`
 - `retry`
 - `user_wait`
-- `summary`
+- `commit`
 
 ### 6.1 最小要求
 
 一个成功完成的任务，原则上至少应出现以下步骤中的若干项：
 
-1. `context` 或 `plan`
+1. `context` 或 `assistant_turn`
 2. `tool` 或 `agent`
 3. `verification`（如该任务需要验证）
-4. `summary`
+4. `commit`
 
 ### 6.2 写入规则
 
@@ -181,8 +182,10 @@ v0.1 固定 `kind`：
 ### 7.1 必写消息
 
 1. 用户发起目标时，创建 `role = user`
-2. 任务完成后，创建总结性 `role = assistant`
-3. 必要时可创建少量 `role = system` 事件消息
+2. assistant 产生工具调用意图时，创建对应 assistant transcript 消息
+3. 每次工具完成后，创建 `tool_result` 或等价消息
+4. 任务完成后，保留最终 `role = assistant` 结果消息
+5. 必要时可创建少量 `role = system` 事件消息
 
 ### 7.2 不写入聊天流的内容
 
@@ -192,6 +195,13 @@ v0.1 固定 `kind`：
 - 全量 `ToolInvocation` 明细
 - 大结果正文
 - 子任务逐条展开日志
+
+但以下内容必须进入 transcript：
+
+- 用户输入
+- assistant 最终回答
+- assistant 的 tool use 决策
+- tool result 的最小可恢复结果
 
 ## 8. InboxItem 规则
 
@@ -227,7 +237,7 @@ v0.1 固定 `kind`：
 1. 如不存在可恢复的 `suspended task_run`，创建新的 `task_runs`
 2. 如存在可恢复的 `suspended task_run`，恢复该 run 并读取最近 checkpoint
 3. 回写 `tasks.status = running`
-4. 创建首个 `TaskStep` 或更新已有计划步骤
+4. 创建首个 `TaskStep` 或更新已有 assistant turn 步骤
 5. 发出 `task.run.created` 或 `task.run.updated`，并同步发出 `task.updated`
 
 ### 9.3 任务进入等待用户
@@ -257,8 +267,8 @@ v0.1 固定 `kind`：
 1. 回写 `task_runs.status = succeeded`
 2. 回写 `tasks.status = succeeded`
 3. 回写 `tasks.output_summary`
-4. 完成 `verification` 和 `summary` 等收尾步骤
-5. 写入总结性 `conversation_messages(assistant)`
+4. 完成 `verification` 和 `commit` 等收尾步骤
+5. 确保最终 `conversation_messages(assistant)` 已写入
 6. 如需要，写入 `memory` 步骤并提交长期 Memory
 7. 若任务为后台或定时触发，创建 `inbox_items(task_completed)`
 

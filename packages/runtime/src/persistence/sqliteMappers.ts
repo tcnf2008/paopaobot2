@@ -29,6 +29,7 @@ export type MessageRow = {
   role: "user" | "assistant" | "system" | "tool";
   message_type: "text" | "event" | "tool_use" | "tool_result" | "summary";
   content_text: string | null;
+  content_json: string | null;
   created_at: string;
 };
 
@@ -168,6 +169,7 @@ export function mapMessage(row: MessageRow): ConversationMessageSnapshot {
     role: row.role,
     messageType: row.message_type,
     contentText: row.content_text ?? "",
+    contentJson: row.content_json ? (JSON.parse(row.content_json) as Record<string, unknown>) : null,
     createdAt: row.created_at
   };
 }

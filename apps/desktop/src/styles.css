@@ -45,6 +45,11 @@ textarea {
   min-height: 100vh;
   height: 100vh;
   overflow: hidden;
+  transition: grid-template-columns 0.3s ease;
+}
+
+.app-shell.sidebar-closed {
+  grid-template-columns: 0px 1fr;
 }
 
 .sidebar {
@@ -57,7 +62,16 @@ textarea {
   backdrop-filter: blur(16px);
   min-height: 0;
   overflow: auto;
+  transition: opacity 0.2s ease, padding 0.3s ease;
 }
+
+.app-shell.sidebar-closed .sidebar {
+  opacity: 0;
+  padding: 20px 0;
+  overflow: hidden;
+}
+
+
 
 .eyebrow,
 .section-label {
@@ -128,6 +142,16 @@ textarea {
   color: #04101d;
   font-weight: 700;
   cursor: pointer;
+  transition: transform 0.1s ease, filter 0.2s ease, box-shadow 0.2s ease;
+}
+
+.primary-button:not(:disabled):hover {
+  filter: brightness(1.1);
+  box-shadow: 0 4px 12px rgba(68, 199, 245, 0.4);
+}
+
+.primary-button:not(:disabled):active {
+  transform: scale(0.96);
 }
 
 .primary-button:disabled {
@@ -347,8 +371,8 @@ textarea {
 }
 
 .composer textarea {
-  min-height: 80px;
-  resize: vertical;
+  min-height: 48px;
+  resize: none;
   border-radius: 18px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(5, 9, 18, 0.8);
@@ -373,6 +397,15 @@ textarea {
   background: rgba(8, 13, 25, 0.7);
   color: inherit;
   cursor: pointer;
+  transition: transform 0.1s ease, background 0.2s ease, border-color 0.2s ease;
+}
+
+.task-item:hover {
+  background: rgba(14, 21, 38, 0.7);
+}
+
+.task-item:active {
+  transform: scale(0.98);
 }
 
 .task-item-active {
@@ -475,6 +508,28 @@ textarea {
   border-radius: 14px;
   background: rgba(8, 13, 25, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.icon-button {
+  background: transparent;
+  border: none;
+  color: #8da0c8;
+  cursor: pointer;
+  padding: 6px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.icon-button:hover {
+  background: rgba(148, 163, 184, 0.15);
+  color: #eef2ff;
+}
+
+.icon-button:active {
+  transform: scale(0.92);
 }
 
 .empty-state {

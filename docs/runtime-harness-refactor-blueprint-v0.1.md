@@ -29,11 +29,12 @@
 - 任务是主对象，不是普通聊天回复
 - Harness 已经开始统一驱动执行闭环
 - Task / Run / Step / ToolInvocation / Artifact 的最小持久化链路已经打通
+- conversation / message 已经具备承载执行轨迹的基础结构
 
 但当前实现还没有真正达到主架构文档定义的分层目标，核心问题是：
 
 1. `PaopaoRuntime` 承担了过多职责，已经接近 God Object。
-2. `HarnessRunner` 虽然存在，但内部仍是“大循环 + 若干分支”，还没有拆成稳定子模块。
+2. `HarnessRunner` 虽然存在，但内部仍是“大循环 + 若干分支”，且核心还是 planner-first，不是 transcript-first。
 3. Runtime API、Capability、Memory、Schedule、Inbox 这些边界在文档和 schema 中已经存在，但代码实现还没有形成对应服务。
 4. 如果继续直接叠加 Browser、Memory、更多 Tool 或专用 Agent，后续重构成本会明显上升。
 
@@ -48,7 +49,7 @@
 
 ### 3.1 根问题
 
-从第一性原理看，Agent 系统的核心不是“某次 prompt 调用了工具”，而是“系统能否围绕任务稳定推进、挂起、恢复、验证和沉淀状态”。
+从第一性原理看，Agent 系统的核心不是“某次 planning prompt 选中了工具”，而是“系统能否围绕 assistant/tool 消息轨迹稳定推进、挂起、恢复、验证和沉淀状态”。
 
 如果这个闭环没有被稳定收进同一套 harness 控制面里，后面每加一项能力，都会新增一条旁路。
 
@@ -67,11 +68,11 @@
 - Runtime 事件分发
 
 2. `HarnessRunner` 负责了：
-- Planner prompt 组装
-- tool loop
+- LLM 回合上下文组装
+- assistant / tool loop
 - step 创建与更新
 - attention 挂起
-- summary 生成
+- 结束整理
 - 错误恢复分支
 
 3. Capability 层仍偏薄：
@@ -93,7 +94,7 @@
 - Runtime 会越来越像“全功能脚本类”
 
 2. 新的控制逻辑继续回填进 `HarnessRunner`
-- planner、retry、approval、browser、memory 逻辑会全部堆进一个执行循环
+- assistant turn、retry、browser、memory 逻辑会全部堆进一个执行循环
 
 3. 不同能力各自维护自己的状态变化
 - 任务状态机会逐步失真
@@ -123,8 +124,9 @@
 
 - intake
 - context build
-- planning
+- assistant turn
 - tool act
+- tool result 回注
 - validation
 - checkpoint / recovery
 - commit
@@ -245,23 +247,29 @@ packages/runtime/src/
 
 负责：
 
-- 读取 task / conversation / workspace / recent artifacts / memories
+- 读取 task / conversation transcript / workspace / recent artifacts / memories
 - 控制上下文预算
-- 明确哪些上下文进入 planner
+- 明确哪些上下文进入下一轮 assistant turn
 - 为不同任务类型提供最小必要上下文
 
-本模块引入后，`HarnessRunner` 不再自己拼全部 prompt 输入。
+本模块引入后，`HarnessRunner` 不再自己拼 planner prompt，而是只消费统一 transcript 上下文。
 
 #### `LoopController`
 
 负责：
 
-- 驱动 `plan -> act -> observe`
+- 驱动 `assistant turn -> tool use -> tool result -> next turn`
 - 管理 iteration 上限
 - 管理 tool / agent / browser 等行动节点
 - 明确何时 break、何时 suspend、何时继续
 
 它是 `HarnessRunner` 最应被抽出的核心。
+
+固定约束：
+
+- transcript 是 loop 的主状态
+- `TaskStep`、`ToolInvocation`、`Artifact` 都从 transcript 中投影出来
+- `plan` 如果存在，也只是中间产物，不是执行真相源
 
 #### `ValidationGate`
 
@@ -272,6 +280,7 @@ packages/runtime/src/
 - 决定成功、失败、待补充信息还是继续迭代
 
 当前代码中的 `validating` 更接近“总结阶段”，不是真验证；这一点必须补上。
+同时要明确，ValidationGate 不是主回答生成器；最终回答应优先来自最后一次 assistant turn。
 
 #### `SafetyGuard`
 
@@ -390,7 +399,7 @@ packages/runtime/src/
 
 完成标准：
 
-- `HarnessRunner` 不再持有大段 prompt 构造、循环分支和验证细节
+- `HarnessRunner` 不再持有大段 prompt 构造、planner 分支和验证细节
 - `validating` 阶段具备真实判断逻辑，而非仅 summary
 
 ### Phase 3：补 Runtime API 契约空缺
@@ -463,7 +472,7 @@ packages/runtime/src/
 完成本轮重构后，至少应达到以下状态：
 
 1. Runtime 不再直接持有大部分 SQL 写逻辑
-2. Harness 的 `context / loop / validation / safety / commit / recovery` 职责可定位到独立模块
+2. Harness 的 `context / message loop / validation / safety / commit / recovery` 职责可定位到独立模块
 3. Runtime API 与文档中的 MVP 契约基本对齐
 4. 后续新增 Tool、Memory、Schedule、Inbox 时，不需要继续改动核心大文件的主流程
 5. `packages/runtime/src/index.ts` 与 `HarnessRunner.ts` 的体量和职责显著收缩
@@ -483,4 +492,4 @@ packages/runtime/src/
 
 一句话总结：
 
-这轮重构的本质，不是为了“代码更漂亮”，而是为了让 `paopaobot` 真正从“能跑的任务 demo”过渡到“可持续扩展的 harness 系统”。
+这轮重构的本质，不是为了“代码更漂亮”，而是为了让 `paopaobot` 真正从“planner 驱动的任务 demo”过渡到“message-loop 驱动的可持续 harness 系统”。

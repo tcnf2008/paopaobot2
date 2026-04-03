@@ -40,6 +40,7 @@ v0.1 固定采用：
 4. 对用户可见的重要对象必须能通过事件增量更新，也能通过快照全量读取。
 5. API 的核心对象不是“某次模型回复”，而是“harness 正在推进中的 task/taskRun”。
 6. UI 只能请求 `resume` / `retry` / `sendMessage` 这类控制动作，不能越过 harness 直接操作工具。
+7. `conversation.message.created` 中的 assistant/tool transcript 是执行真相源；task/taskRun/taskStep 是控制面投影。
 
 ## 4. 传输模型
 
@@ -120,7 +121,8 @@ v0.1 首批固定事件：
 
 1. `conversation.message.created`
 - 用户消息创建
-- assistant 总结消息创建
+- assistant 回合消息创建
+- tool use / tool result 消息创建
 - 必要系统消息创建
 
 2. `task.created`
@@ -212,7 +214,7 @@ type TaskRunUpdatedPayload = {
     status: "running" | "suspended" | "succeeded" | "failed" | "cancelled"
     harnessPhase:
       | "context_loading"
-      | "planning"
+      | "model_turn"
       | "executing"
       | "validating"
       | "persisting"
@@ -236,7 +238,7 @@ type TaskStepUpdatedPayload = {
     taskId: string
     taskRunId: string
     stepIndex: number
-    kind: "context" | "safety" | "plan" | "tool" | "agent" | "verification" | "memory" | "retry" | "user_wait" | "summary"
+    kind: "context" | "safety" | "assistant_turn" | "tool" | "agent" | "verification" | "memory" | "retry" | "user_wait" | "commit"
     title: string
     status: "pending" | "running" | "succeeded" | "failed" | "skipped"
     outputPreview?: string
@@ -244,7 +246,24 @@ type TaskStepUpdatedPayload = {
 }
 ```
 
-### 7.6 `task.attention.required`
+### 7.6 `conversation.message.created`
+
+```ts
+type ConversationMessageCreatedPayload = {
+  message: {
+    id: string
+    conversationId: string
+    taskId?: string
+    role: "system" | "user" | "assistant" | "tool"
+    messageType: "text" | "event" | "tool_use" | "tool_result" | "summary"
+    contentText?: string
+    contentJson?: Record<string, unknown>
+    createdAt: string
+  }
+}
+```
+
+### 7.7 `task.attention.required`
 
 ```ts
 type TaskAttentionRequiredPayload = {
@@ -267,7 +286,7 @@ type TaskAttentionRequiredPayload = {
 }
 ```
 
-### 7.7 `artifact.created`
+### 7.8 `artifact.created`
 
 ```ts
 type ArtifactCreatedPayload = {

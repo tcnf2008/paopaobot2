@@ -44,6 +44,7 @@ export class TaskCommandStore {
     role: "user" | "assistant" | "system" | "tool";
     messageType: "text" | "event" | "tool_use" | "tool_result" | "summary";
     contentText: string;
+    contentJson?: Record<string, unknown>;
   }) {
     const now = this.options.nowIso();
     const nextSequence =
@@ -70,9 +71,10 @@ export class TaskCommandStore {
             role,
             message_type,
             content_text,
+            content_json,
             created_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
@@ -83,6 +85,7 @@ export class TaskCommandStore {
         input.role,
         input.messageType,
         input.contentText,
+        input.contentJson ? JSON.stringify(input.contentJson) : null,
         now
       );
 
@@ -104,6 +107,7 @@ export class TaskCommandStore {
       role: input.role,
       messageType: input.messageType,
       contentText: input.contentText,
+      contentJson: input.contentJson ?? null,
       createdAt: now
     };
   }

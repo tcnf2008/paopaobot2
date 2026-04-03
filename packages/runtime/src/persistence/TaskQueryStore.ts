@@ -168,6 +168,7 @@ export class TaskQueryStore {
             role,
             message_type,
             content_text,
+            content_json,
             created_at
           FROM conversation_messages
           WHERE conversation_id = ?

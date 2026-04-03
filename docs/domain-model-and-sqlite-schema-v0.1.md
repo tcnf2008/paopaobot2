@@ -30,9 +30,18 @@
 
 因此数据模型以 `Task` 为中心，而不是以 `ConversationMessage` 为中心。
 
+补充纠偏：
+
+- `Task` 仍是一等业务对象
+- 但 harness 的执行真相源不再是 `plan_json` 或某个步骤摘要
+- 真正可恢复、可重放的执行事实应来自 `assistant/tool` 消息轨迹
+- `TaskRun`、`TaskStep`、`ToolInvocation` 是围绕该轨迹建立的控制与证据模型
+
 ### 2.2 对话是任务入口，不是任务本体
 
-Conversation 用来承载聊天上下文，但任务状态、执行过程、产物、记忆和调度都独立建模。
+Conversation 不只是聊天壳，还必须承载 assistant/tool transcript。
+
+任务状态、执行过程、产物、记忆和调度仍独立建模，但这些对象应尽量引用或投影 transcript，而不是再维护另一条独立事实链。
 
 ### 2.2.1 Harness 执行状态必须可持久化
 
@@ -42,7 +51,7 @@ Conversation 用来承载聊天上下文，但任务状态、执行过程、产�
 
 - `TaskRun` 必须持久化最小 harness state
 - `waiting_user` / `blocked` 之前必须可落 checkpoint
-- Runtime 重启后必须能根据 `TaskRun + checkpoint` 恢复执行，而不是完全从零开始
+- Runtime 重启后必须能根据 `ConversationMessage + TaskRun + checkpoint` 恢复执行，而不是完全从零开始
 
 ### 2.3 Scheduled Task 采用模板 + 实例模型
 
@@ -118,7 +127,7 @@ Memory 还应满足以下规则：
 - 包含工作目录、运行配置、与之关联的任务、对话、记忆和调度
 
 2. `Conversation`
-- 包含消息流
+- 包含 user / assistant / tool transcript
 - 可派生出多个任务
 
 3. `Task`
@@ -179,12 +188,14 @@ Memory 还应满足以下规则：
 
 ### 4.4 ConversationMessage
 
-表示聊天消息、系统事件或工具回显消息。
+表示聊天消息、assistant 回合、tool use / tool result 或必要系统事件。
 
 v0.1 固定约束：
 
 - `task_id` 只关联该消息触发的一个主任务
 - 如果主任务后续派生子任务，子任务不再额外挂在消息层，而是进入任务详情链路
+- conversation message 不是纯 UI 气泡，而是 harness transcript 的持久化载体
+- 对于可恢复执行，assistant/tool 轨迹比 summary 更重要
 
 核心字段：
 
@@ -197,6 +208,14 @@ v0.1 固定约束：
 - `content_json`
 - `task_id`
 - `created_at`
+
+推荐 `message_type` 至少覆盖：
+
+- `text`
+- `event`
+- `tool_use`
+- `tool_result`
+- `summary`
 
 ### 4.5 Task
 
@@ -214,9 +233,13 @@ v0.1 固定约束：
 - `execution_mode`
 - `trigger_source`
 - `assignee_agent`
-- `plan_json`
 - `output_summary`
 - `error_summary`
+
+补充约束：
+
+- `Task.goal` 是任务级业务目标
+- 如需保存计划文本，应视为可选中间产物或 Artifact，而不是驱动执行的主字段
 
 ### 4.6 TaskRun
 
@@ -239,6 +262,11 @@ v0.1 固定约束：
 - `started_at`
 - `ended_at`
 
+补充约束：
+
+- `TaskRun` 负责表达 harness attempt 的控制状态
+- 但它不应单独承担完整执行轨迹；完整轨迹仍应落在 `conversation_messages`
+
 ### 4.7 TaskStep
 
 表示任务运行中的阶段性步骤。
@@ -247,6 +275,7 @@ v0.1 固定约束：
 
 - `TaskStep` 主要记录用户可见时间线
 - checkpoint 属于 harness 内部状态，不要求每个 checkpoint 都映射成独立 `TaskStep`
+- `TaskStep` 是 transcript 的控制投影，不是独立真相源
 
 核心字段：
 
@@ -506,7 +535,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 
 - `attempt_no`: 从 1 开始递增
 - `status`: `running` / `suspended` / `succeeded` / `failed` / `cancelled`
-- `harness_phase`: `context_loading` / `planning` / `executing` / `validating` / `persisting` / `waiting_user` / `blocked` / `completed`
+- `harness_phase`: `context_loading` / `model_turn` / `executing` / `validating` / `persisting` / `waiting_user` / `blocked` / `completed`
 - `attention_reason`: `user_input_required` / `blocked_dependency` / `approval_required`
 - `retry_count`: 当前 attempt 内的已使用重试次数
 - `checkpoint_uri`: 指向最近一次 harness checkpoint 文件或逻辑 URI
@@ -520,7 +549,7 @@ MVP 默认采用硬删除，避免先把问题复杂化。
 
 字段重点：
 
-- `kind`: `context` / `safety` / `plan` / `tool` / `agent` / `verification` / `memory` / `retry` / `user_wait` / `summary`
+- `kind`: `context` / `safety` / `assistant_turn` / `tool` / `agent` / `verification` / `memory` / `retry` / `user_wait` / `commit`
 
 ### 7.9 `agent_runs`
 

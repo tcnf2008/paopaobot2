@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS task_runs (
   harness_phase TEXT
     CHECK (harness_phase IN (
       'context_loading',
-      'planning',
+      'model_turn',
       'executing',
       'validating',
       'persisting',
@@ -159,14 +159,14 @@ CREATE TABLE IF NOT EXISTS task_steps (
     CHECK (kind IN (
       'context',
       'safety',
-      'plan',
+      'assistant_turn',
       'tool',
       'agent',
       'verification',
       'memory',
       'retry',
       'user_wait',
-      'summary'
+      'commit'
     )),
   title TEXT NOT NULL,
   status TEXT NOT NULL

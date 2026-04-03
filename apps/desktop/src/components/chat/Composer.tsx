@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import TextareaAutosize from "react-textarea-autosize";
 
 interface ComposerProps {
   disabled: boolean;
@@ -16,12 +17,40 @@ export function Composer({ disabled, onSend }: ComposerProps) {
     setDraft("");
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length > 0) {
+      const filePaths = files
+        .map((f) => {
+          const fileWithPath = f as File & { path?: string };
+          return fileWithPath.path || f.name;
+        })
+        .join(" ");
+      setDraft((prev) => (prev ? `${prev} ${filePaths} ` : `${filePaths} `));
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+  };
+
   return (
-    <div className="composer">
-      <textarea
-        placeholder="Describe a goal for the assistant..."
+    <div className="composer" onDrop={handleDrop} onDragOver={handleDragOver}>
+      <TextareaAutosize
+        minRows={1}
+        maxRows={10}
+        placeholder="Describe a goal for the assistant... (Drag files here)"
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={handleKeyDown}
         disabled={disabled}
       />
       <button
@@ -31,7 +60,7 @@ export function Composer({ disabled, onSend }: ComposerProps) {
         }}
         disabled={disabled || !draft.trim()}
       >
-        Send
+        {disabled ? "Processing..." : "Send"}
       </button>
     </div>
   );

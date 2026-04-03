@@ -33,7 +33,7 @@ export type AttentionReason =
 
 export type HarnessPhase =
   | "context_loading"
-  | "planning"
+  | "model_turn"
   | "executing"
   | "validating"
   | "persisting"
@@ -47,14 +47,14 @@ export type MessageType = "text" | "event" | "tool_use" | "tool_result" | "summa
 export type TaskStepKind =
   | "context"
   | "safety"
-  | "plan"
+  | "assistant_turn"
   | "tool"
   | "agent"
   | "verification"
   | "memory"
   | "retry"
   | "user_wait"
-  | "summary";
+  | "commit";
 
 export type TaskStepStatus = "pending" | "running" | "succeeded" | "failed" | "skipped";
 export type TaskRunStatus = "running" | "suspended" | "succeeded" | "failed" | "cancelled";
@@ -101,6 +101,7 @@ export interface ConversationMessageSnapshot {
   role: MessageRole;
   messageType: MessageType;
   contentText: string;
+  contentJson?: Record<string, unknown> | null;
   createdAt: string;
 }
 
