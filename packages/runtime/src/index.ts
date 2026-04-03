@@ -7,12 +7,14 @@ import { config as loadDotenv } from "dotenv";
 import type {
   ContinueSessionInput,
   ContinueSessionResult,
+  CreateSessionInput,
+  CreateSessionResult,
   OpenWorkspaceResult,
   RuntimeEvent,
+  SelectSessionInput,
+  SelectSessionResult,
   SendMessageInput,
   SendMessageResult,
-  SessionSnapshot,
-  TranscriptMessageSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { createAppLogger } from "./logging/logger.ts";
@@ -61,8 +63,6 @@ export class PaopaoRuntime {
 
   private readonly logger: Logger;
 
-  private readonly modelGateway: ModelGateway;
-
   private readonly sessionStore: SessionStore;
 
   private readonly transcriptStore: TranscriptStore;
@@ -84,7 +84,8 @@ export class PaopaoRuntime {
       dataRoot: this.dataRoot,
       name: "paopaobot-runtime"
     }).child({ scope: "runtime" });
-    this.modelGateway = new ModelGateway({ llm: options.llm });
+
+    const modelGateway = new ModelGateway({ llm: options.llm });
     this.sessionStore = new SessionStore({
       dataRoot: this.dataRoot,
       createId,
@@ -98,7 +99,7 @@ export class PaopaoRuntime {
       workspaceIdFromRoot
     });
     this.queryLoop = new QueryLoop({
-      modelGateway: this.modelGateway,
+      modelGateway,
       transcriptStore: this.transcriptStore,
       sessionStore: this.sessionStore,
       logger: this.logger.child({ component: "query-loop" }),
@@ -131,8 +132,9 @@ export class PaopaoRuntime {
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
-    const session = this.sessionStore.getOrCreateLatestSession(workspace);
-    const messages = this.transcriptStore.listMessages(workspace.rootPath, session.id);
+    const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+    const sessions = this.sessionStore.listSessions(workspace.rootPath);
+    const messages = this.transcriptStore.listMessages(workspace.rootPath, currentSession.id);
 
     this.workspaceRoots.set(workspace.id, workspace.rootPath);
     this.emitEvent({
@@ -140,13 +142,73 @@ export class PaopaoRuntime {
       workspaceId: workspace.id,
       payload: {
         workspace,
-        session
+        currentSession,
+        sessions
       }
     });
 
     return {
       workspace,
+      currentSession,
+      sessions,
+      messages
+    };
+  }
+
+  createSession(input: CreateSessionInput): CreateSessionResult {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+    const session = this.sessionStore.createSession(workspace, {
+      title: input.title,
+      parentSessionId: input.parentSessionId
+    });
+    const sessions = this.sessionStore.listSessions(workspaceRoot);
+
+    this.emitEvent({
+      eventType: "session.created",
+      workspaceId: input.workspaceId,
+      payload: {
+        session,
+        sessions
+      }
+    });
+
+    this.emitEvent({
+      eventType: "session.selected",
+      workspaceId: input.workspaceId,
+      payload: {
+        session,
+        sessions,
+        messages: []
+      }
+    });
+
+    return {
       session,
+      sessions,
+      messages: []
+    };
+  }
+
+  selectSession(input: SelectSessionInput): SelectSessionResult {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const session = this.sessionStore.selectSession(workspaceRoot, input.sessionId);
+    const sessions = this.sessionStore.listSessions(workspaceRoot);
+    const messages = this.transcriptStore.listMessages(workspaceRoot, input.sessionId);
+
+    this.emitEvent({
+      eventType: "session.selected",
+      workspaceId: input.workspaceId,
+      payload: {
+        session,
+        sessions,
+        messages
+      }
+    });
+
+    return {
+      session,
+      sessions,
       messages
     };
   }
@@ -169,11 +231,7 @@ export class PaopaoRuntime {
       throw new Error("Message content is required.");
     }
 
-    const workspaceRoot = this.workspaceRoots.get(input.workspaceId);
-    if (!workspaceRoot) {
-      throw new Error("Workspace is not open.");
-    }
-
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     if (this.runningSessions.has(input.sessionId)) {
       throw new Error("The session is still running. Wait for the current turn to finish.");
     }
@@ -197,8 +255,14 @@ export class PaopaoRuntime {
       kind: "text",
       contentText: content
     });
-    this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-      lastMessageAt: message.createdAt
+    const updatedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      lastMessageAt: message.createdAt,
+      messageCount: message.sequenceNo
+    });
+    this.emitEvent({
+      eventType: "session.updated",
+      workspaceId: input.workspaceId,
+      payload: { session: updatedSession }
     });
     this.emitEvent({
       eventType: "session.message.created",
@@ -212,12 +276,7 @@ export class PaopaoRuntime {
     this.runningSessions.add(input.sessionId);
     void this.queryLoop
       .run({
-        workspace: {
-          id: input.workspaceId,
-          name: path.basename(workspaceRoot),
-          rootPath: workspaceRoot,
-          lastOpenedAt: nowIso()
-        },
+        workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
         sessionId: input.sessionId,
         initialUserPrompt: content
       })
@@ -226,8 +285,26 @@ export class PaopaoRuntime {
       });
 
     return {
-      session: queuedSession,
+      session: updatedSession,
       message
+    };
+  }
+
+  private getWorkspaceRoot(workspaceId: string): string {
+    const workspaceRoot = this.workspaceRoots.get(workspaceId);
+    if (!workspaceRoot) {
+      throw new Error("Workspace is not open.");
+    }
+
+    return workspaceRoot;
+  }
+
+  private getWorkspaceSnapshot(workspaceId: string, workspaceRoot: string): WorkspaceSnapshot {
+    return {
+      id: workspaceId,
+      name: path.basename(workspaceRoot),
+      rootPath: workspaceRoot,
+      lastOpenedAt: nowIso()
     };
   }
 

@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { SessionSnapshot, WorkspaceSnapshot } from "@paopao/shared";
+import type {
+  SessionSnapshot,
+  WorkspaceSnapshot
+} from "@paopao/shared";
 
 type SessionStoreOptions = {
   dataRoot: string;
@@ -14,12 +17,22 @@ type SessionUpdate = {
   status?: SessionSnapshot["status"];
   parentSessionId?: string | null;
   lastMessageAt?: string | null;
+  messageCount?: number;
+  compactedMessageCount?: number;
 };
 
 type WorkspaceState = {
   workspace: WorkspaceSnapshot;
   currentSessionId: string | null;
+  sessionIds: string[];
 };
+
+function writeJsonAtomic(filePath: string, value: unknown): void {
+  const tempPath = `${filePath}.tmp`;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
+  fs.renameSync(tempPath, filePath);
+}
 
 export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
@@ -54,15 +67,11 @@ export class SessionStore {
   }
 
   private writeWorkspaceState(rootPath: string, state: WorkspaceState): void {
-    const workspaceDir = this.getWorkspaceDir(rootPath);
-    fs.mkdirSync(workspaceDir, { recursive: true });
-    fs.mkdirSync(this.getSessionsDir(rootPath), { recursive: true });
-    fs.writeFileSync(this.getWorkspaceStatePath(rootPath), JSON.stringify(state, null, 2));
+    writeJsonAtomic(this.getWorkspaceStatePath(rootPath), state);
   }
 
   private writeSession(rootPath: string, session: SessionSnapshot): void {
-    fs.mkdirSync(this.getSessionsDir(rootPath), { recursive: true });
-    fs.writeFileSync(this.getSessionPath(rootPath, session.id), JSON.stringify(session, null, 2));
+    writeJsonAtomic(this.getSessionPath(rootPath, session.id), session);
   }
 
   private readSession(rootPath: string, sessionId: string): SessionSnapshot | null {
@@ -93,7 +102,8 @@ export class SessionStore {
 
     this.writeWorkspaceState(rootPath, {
       workspace,
-      currentSessionId: existingState?.currentSessionId ?? null
+      currentSessionId: existingState?.currentSessionId ?? null,
+      sessionIds: existingState?.sessionIds ?? []
     });
 
     return workspace;
@@ -108,37 +118,68 @@ export class SessionStore {
       }
     }
 
-    const session = this.createSession(workspace);
-    this.writeWorkspaceState(workspace.rootPath, {
-      workspace,
-      currentSessionId: session.id
-    });
-    return session;
+    return this.createSession(workspace);
   }
 
-  createSession(workspace: WorkspaceSnapshot, parentSessionId: string | null = null): SessionSnapshot {
+  createSession(
+    workspace: WorkspaceSnapshot,
+    input: { title?: string; parentSessionId?: string | null } = {}
+  ): SessionSnapshot {
     const now = this.options.nowIso();
     const session: SessionSnapshot = {
       id: this.options.createId("session"),
       workspaceId: workspace.id,
-      title: workspace.name,
+      title: input.title?.trim() || workspace.name,
       status: "idle",
-      parentSessionId,
+      parentSessionId: input.parentSessionId ?? null,
       lastMessageAt: null,
+      messageCount: 0,
+      compactedMessageCount: 0,
       createdAt: now,
       updatedAt: now
     };
 
+    const workspaceState = this.readWorkspaceState(workspace.rootPath);
     this.writeSession(workspace.rootPath, session);
     this.writeWorkspaceState(workspace.rootPath, {
       workspace,
-      currentSessionId: session.id
+      currentSessionId: session.id,
+      sessionIds: [session.id, ...(workspaceState?.sessionIds ?? []).filter((id) => id !== session.id)]
     });
+
     return session;
   }
 
   getSession(rootPath: string, sessionId: string): SessionSnapshot | null {
     return this.readSession(rootPath, sessionId);
+  }
+
+  listSessions(rootPath: string): SessionSnapshot[] {
+    const workspaceState = this.readWorkspaceState(rootPath);
+    if (!workspaceState) {
+      return [];
+    }
+
+    return workspaceState.sessionIds
+      .map((sessionId) => this.readSession(rootPath, sessionId))
+      .filter((session): session is SessionSnapshot => session !== null)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  selectSession(rootPath: string, sessionId: string): SessionSnapshot {
+    const workspaceState = this.readWorkspaceState(rootPath);
+    const session = this.readSession(rootPath, sessionId);
+    if (!workspaceState || !session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+
+    this.writeWorkspaceState(rootPath, {
+      workspace: workspaceState.workspace,
+      currentSessionId: session.id,
+      sessionIds: [session.id, ...workspaceState.sessionIds.filter((id) => id !== session.id)]
+    });
+
+    return session;
   }
 
   updateSession(rootPath: string, sessionId: string, update: SessionUpdate): SessionSnapshot {
@@ -155,6 +196,8 @@ export class SessionStore {
         update.parentSessionId === undefined ? current.parentSessionId : update.parentSessionId,
       lastMessageAt:
         update.lastMessageAt === undefined ? current.lastMessageAt : update.lastMessageAt,
+      messageCount: update.messageCount ?? current.messageCount,
+      compactedMessageCount: update.compactedMessageCount ?? current.compactedMessageCount,
       updatedAt: this.options.nowIso()
     };
 
@@ -163,10 +206,15 @@ export class SessionStore {
     if (workspaceState) {
       this.writeWorkspaceState(rootPath, {
         workspace: workspaceState.workspace,
-        currentSessionId: next.id
+        currentSessionId: workspaceState.currentSessionId === sessionId ? sessionId : workspaceState.currentSessionId,
+        sessionIds: [sessionId, ...workspaceState.sessionIds.filter((id) => id !== sessionId)]
       });
     }
 
     return next;
+  }
+
+  getCurrentSessionId(rootPath: string): string | null {
+    return this.readWorkspaceState(rootPath)?.currentSessionId ?? null;
   }
 }

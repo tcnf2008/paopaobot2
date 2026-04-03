@@ -25,7 +25,7 @@ export type WorkspaceSnapshot = {
   lastOpenedAt: string | null;
 };
 
-export type SessionStatus = "idle" | "running" | "waiting_user" | "error";
+export type SessionStatus = "idle" | "running" | "waiting_user" | "compacting" | "error";
 
 export type SessionSnapshot = {
   id: string;
@@ -34,6 +34,8 @@ export type SessionSnapshot = {
   status: SessionStatus;
   parentSessionId: string | null;
   lastMessageAt: string | null;
+  messageCount: number;
+  compactedMessageCount: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -45,7 +47,8 @@ export type TranscriptMessageKind =
   | "tool_use"
   | "tool_result"
   | "status"
-  | "error";
+  | "error"
+  | "summary";
 
 export type TranscriptMessageSnapshot = {
   id: string;
@@ -58,9 +61,17 @@ export type TranscriptMessageSnapshot = {
   createdAt: string;
 };
 
+export type SessionCompactionSnapshot = {
+  sessionId: string;
+  upToSequenceNo: number;
+  summaryText: string;
+  createdAt: string;
+};
+
 export type OpenWorkspaceResult = {
   workspace: WorkspaceSnapshot;
-  session: SessionSnapshot;
+  currentSession: SessionSnapshot;
+  sessions: SessionSnapshot[];
   messages: TranscriptMessageSnapshot[];
 };
 
@@ -75,13 +86,32 @@ export type SendMessageResult = {
   message: TranscriptMessageSnapshot;
 };
 
-export type ContinueSessionInput = {
-  workspaceId: string;
-  sessionId: string;
-  content: string;
-};
+export type ContinueSessionInput = SendMessageInput;
 
 export type ContinueSessionResult = SendMessageResult;
+
+export type CreateSessionInput = {
+  workspaceId: string;
+  title?: string;
+  parentSessionId?: string | null;
+};
+
+export type CreateSessionResult = {
+  session: SessionSnapshot;
+  sessions: SessionSnapshot[];
+  messages: TranscriptMessageSnapshot[];
+};
+
+export type SelectSessionInput = {
+  workspaceId: string;
+  sessionId: string;
+};
+
+export type SelectSessionResult = {
+  session: SessionSnapshot;
+  sessions: SessionSnapshot[];
+  messages: TranscriptMessageSnapshot[];
+};
 
 export type RuntimeEvent =
   | {
@@ -91,7 +121,18 @@ export type RuntimeEvent =
       occurredAt: string;
       payload: {
         workspace: WorkspaceSnapshot;
+        currentSession: SessionSnapshot;
+        sessions: SessionSnapshot[];
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "session.created";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
         session: SessionSnapshot;
+        sessions: SessionSnapshot[];
       };
     }
   | {
@@ -101,6 +142,17 @@ export type RuntimeEvent =
       occurredAt: string;
       payload: {
         session: SessionSnapshot;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "session.selected";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        session: SessionSnapshot;
+        sessions: SessionSnapshot[];
+        messages: TranscriptMessageSnapshot[];
       };
     }
   | {
@@ -118,5 +170,7 @@ export interface DesktopApi {
   openWorkspace(rootPath?: string): Promise<OpenWorkspaceResult | null>;
   sendMessage(input: SendMessageInput): Promise<SendMessageResult>;
   continueSession(input: ContinueSessionInput): Promise<ContinueSessionResult>;
+  createSession(input: CreateSessionInput): Promise<CreateSessionResult>;
+  selectSession(input: SelectSessionInput): Promise<SelectSessionResult>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }

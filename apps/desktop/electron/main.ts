@@ -8,6 +8,8 @@ import {
 } from "../../../packages/runtime/src/logging/logger";
 import type {
   ContinueSessionInput,
+  CreateSessionInput,
+  SelectSessionInput,
   SendMessageInput
 } from "../../../packages/shared/src/index";
 
@@ -129,6 +131,14 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:session-continue", (input: ContinueSessionInput) => {
     return runtime.continueSession(input);
+  });
+
+  handleIpc("paopao:session-create", (input: CreateSessionInput) => {
+    return runtime.createSession(input);
+  });
+
+  handleIpc("paopao:session-select", (input: SelectSessionInput) => {
+    return runtime.selectSession(input);
   });
 
   ipcMain.on(

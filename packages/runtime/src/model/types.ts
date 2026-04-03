@@ -1,48 +1,48 @@
-import type { HarnessTranscriptMessage, AgentTurnPromptPackage } from "../planning/prompt.ts";
+import type { QueryProtocolMessage, QueryTurnPrompt } from "../planning/prompt.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
 
-export type AgentTurnRequestSummary = {
+export type QueryTurnRequestSummary = {
   provider: string;
   model: string;
   baseUrl: string;
   workspaceRoot: string;
   iterationNo: number;
   systemPrompt: string;
-  userPrompt: string;
   availableToolNames: string[];
   toolDefinitionsJson: string;
   transcriptDebugText: string;
   transcriptMessageCount: number;
-  transcriptMessages: HarnessTranscriptMessage[];
+  transcriptMessages: QueryProtocolMessage[];
+  compacted: boolean;
 };
 
-export type AgentTurnResponseSummary = {
+export type QueryTurnResponseSummary = {
   finishReason: string | null;
   assistantText: string | null;
   selectedToolName: string | null;
   selectedArgumentsJson: string | null;
 };
 
-export type AgentTurnTrace = {
-  request: AgentTurnRequestSummary;
-  response: AgentTurnResponseSummary;
+export type QueryTurnTrace = {
+  request: QueryTurnRequestSummary;
+  response: QueryTurnResponseSummary;
 };
 
-export type AgentTurnDecision = {
+export type QueryTurnDecision = {
   plan: ToolCallPlan | null;
   turnLabel: string;
   finishReason: string | null;
   assistantText: string | null;
   toolCallId: string | null;
-  trace: AgentTurnTrace;
+  trace: QueryTurnTrace;
 };
 
-export type AgentTurnProviderRequest = {
-  promptPackage: AgentTurnPromptPackage;
+export type QueryTurnProviderRequest = {
+  prompt: QueryTurnPrompt;
   workspaceRoot: string;
 };
 
-export interface AgentTurnProvider {
+export interface QueryTurnProvider {
   readonly label: string;
-  runTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision>;
+  runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision>;
 }

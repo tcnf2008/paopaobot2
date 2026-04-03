@@ -3,18 +3,22 @@ import { Toaster } from "sonner";
 import { usePaopaoRuntime } from "./hooks/usePaopaoRuntime";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPanel } from "./components/chat/ChatPanel";
+import { LandingPanel } from "./components/chat/LandingPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
 export function App() {
   const {
     workspace,
     session,
+    sessions,
     messages,
     busyLabel,
     errorText,
     disabled,
     handleWorkspaceOpen,
-    handleSendMessage
+    handleSendMessage,
+    handleCreateSession,
+    handleSelectSession
   } = usePaopaoRuntime();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
@@ -37,21 +41,28 @@ export function App() {
         <Sidebar
           workspace={workspace}
           session={session}
+          sessions={sessions}
           busyLabel={busyLabel}
           errorText={errorText}
           onOpenWorkspace={() => void handleWorkspaceOpen()}
+          onCreateSession={() => void handleCreateSession()}
+          onSelectSession={(sessionId) => void handleSelectSession(sessionId)}
         />
 
         <main className="main-grid">
-          <ErrorBoundary fallbackName="Chat Panel">
-            <ChatPanel
-              session={session}
-              messages={messages}
-              disabled={disabled}
-              onSendMessage={handleSendMessage}
-              onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
-            />
-          </ErrorBoundary>
+          {workspace ? (
+            <ErrorBoundary fallbackName="Chat Panel">
+              <ChatPanel
+                session={session}
+                messages={messages}
+                disabled={disabled}
+                onSendMessage={handleSendMessage}
+                onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
+              />
+            </ErrorBoundary>
+          ) : (
+            <LandingPanel onOpenWorkspace={() => void handleWorkspaceOpen()} />
+          )}
         </main>
       </div>
     </>

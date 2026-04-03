@@ -1,12 +1,12 @@
 import type { ToolName } from "@paopao/shared";
 import type {
-  AgentTurnProvider,
-  AgentTurnDecision,
-  AgentTurnProviderRequest,
-  AgentTurnTrace
+  QueryTurnDecision,
+  QueryTurnProvider,
+  QueryTurnProviderRequest,
+  QueryTurnTrace
 } from "../types.ts";
 import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
-import type { HarnessTranscriptMessage } from "../../planning/prompt.ts";
+import type { QueryProtocolMessage } from "../../planning/prompt.ts";
 
 export type OpenAICompatibleAgentTurnConfig = {
   baseUrl: string;
@@ -39,7 +39,7 @@ type OpenAICompatibleChatCompletionResponse = {
 type ChatCompletionRequestPayload = {
   model: string;
   temperature: number;
-  messages: HarnessTranscriptMessage[];
+  messages: QueryProtocolMessage[];
   parallel_tool_calls?: boolean;
   tool_choice?: string;
   tools?: Array<{
@@ -62,7 +62,8 @@ export function readOpenAICompatibleAgentTurnConfig(
   const baseUrl = overrides.baseUrl ?? process.env.PAOPAO_LLM_BASE_URL ?? "";
   const apiKey = overrides.apiKey ?? process.env.PAOPAO_LLM_API_KEY ?? "";
   const model = overrides.model ?? process.env.PAOPAO_LLM_MODEL ?? "";
-  const timeoutValue = overrides.timeoutMs ?? Number.parseInt(process.env.PAOPAO_LLM_TIMEOUT_MS ?? "30000", 10);
+  const timeoutValue =
+    overrides.timeoutMs ?? Number.parseInt(process.env.PAOPAO_LLM_TIMEOUT_MS ?? "30000", 10);
 
   if (!baseUrl || !apiKey || !model) {
     return null;
@@ -76,7 +77,7 @@ export function readOpenAICompatibleAgentTurnConfig(
   };
 }
 
-export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
+export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   private readonly config: OpenAICompatibleAgentTurnConfig;
 
   constructor(config: OpenAICompatibleAgentTurnConfig) {
@@ -84,7 +85,7 @@ export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
   }
 
   get label(): string {
-    return `LLM assistant turn (${this.config.model})`;
+    return `LLM query turn (${this.config.model})`;
   }
 
   private async createChatCompletion(
@@ -116,20 +117,20 @@ export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
     return parsed;
   }
 
-  async runTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision> {
+  async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
     const requestTraceBase = {
       provider: "openai-compatible",
       model: this.config.model,
       baseUrl: this.config.baseUrl,
       workspaceRoot: input.workspaceRoot,
-      iterationNo: input.promptPackage.iterationNo,
-      systemPrompt: input.promptPackage.systemPrompt,
-      userPrompt: input.promptPackage.userPrompt,
-      availableToolNames: input.promptPackage.availableToolNames,
-      toolDefinitionsJson: input.promptPackage.toolDefinitionsJson,
-      transcriptDebugText: input.promptPackage.transcriptDebugText,
-      transcriptMessageCount: input.promptPackage.transcriptMessages.length,
-      transcriptMessages: input.promptPackage.transcriptMessages
+      iterationNo: input.prompt.iterationNo,
+      systemPrompt: input.prompt.systemPrompt,
+      availableToolNames: input.prompt.availableToolNames,
+      toolDefinitionsJson: input.prompt.toolDefinitionsJson,
+      transcriptDebugText: input.prompt.transcriptDebugText,
+      transcriptMessageCount: input.prompt.queryMessages.length,
+      transcriptMessages: input.prompt.queryMessages,
+      compacted: input.prompt.compacted
     } as const;
 
     const payload = await this.createChatCompletion({
@@ -137,17 +138,8 @@ export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
       temperature: 0,
       parallel_tool_calls: false,
       tool_choice: "auto",
-      messages: [
-        ...input.promptPackage.transcriptMessages,
-        {
-          role: "user",
-          content: [
-            `Assistant turn iteration: ${input.promptPackage.iterationNo}`,
-            "Decide the next best action. If the current information is already sufficient to answer the user, return no tool call and answer directly."
-          ].join("\n")
-        }
-      ],
-      tools: input.promptPackage.tools.map((tool) => ({
+      messages: input.prompt.queryMessages,
+      tools: input.prompt.tools.map((tool) => ({
         type: "function",
         function: {
           name: tool.name,
@@ -159,7 +151,7 @@ export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider {
 
     const firstChoice = payload.choices?.[0];
     const firstToolCall = firstChoice?.message?.tool_calls?.[0];
-    const trace: AgentTurnTrace = {
+    const trace: QueryTurnTrace = {
       request: { ...requestTraceBase },
       response: {
         finishReason: firstChoice?.finish_reason ?? null,

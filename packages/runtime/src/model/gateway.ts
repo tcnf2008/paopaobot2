@@ -1,7 +1,7 @@
 import type {
-  AgentTurnDecision,
-  AgentTurnProvider,
-  AgentTurnProviderRequest
+  QueryTurnDecision,
+  QueryTurnProvider,
+  QueryTurnProviderRequest
 } from "./types.ts";
 import {
   OpenAICompatibleAgentTurnProvider,
@@ -14,23 +14,23 @@ export type ModelGatewayOptions = {
 };
 
 export class ModelGateway {
-  private readonly agentTurnProvider: AgentTurnProvider | null;
+  private readonly queryTurnProvider: QueryTurnProvider | null;
 
   constructor(options: ModelGatewayOptions = {}) {
     const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
     const provider = llmConfig ? new OpenAICompatibleAgentTurnProvider(llmConfig) : null;
-    this.agentTurnProvider = provider;
+    this.queryTurnProvider = provider;
   }
 
-  get hasAgentTurn(): boolean {
-    return this.agentTurnProvider !== null;
+  get hasQueryTurn(): boolean {
+    return this.queryTurnProvider !== null;
   }
 
-  async runAgentTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision | null> {
-    if (!this.agentTurnProvider) {
+  async runQueryTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision | null> {
+    if (!this.queryTurnProvider) {
       return null;
     }
 
-    return this.agentTurnProvider.runTurn(input);
+    return this.queryTurnProvider.runTurn(input);
   }
 }

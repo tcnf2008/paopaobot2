@@ -24,6 +24,7 @@ function upsertMessage(
 export function usePaopaoRuntime() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [session, setSession] = useState<SessionSnapshot | null>(null);
+  const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [messages, setMessages] = useState<TranscriptMessageSnapshot[]>([]);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -36,7 +37,8 @@ export function usePaopaoRuntime() {
 
   function hydrateWorkspace(result: OpenWorkspaceResult): void {
     setWorkspace(result.workspace);
-    setSession(result.session);
+    setSession(result.currentSession);
+    setSessions(result.sessions);
     setMessages(result.messages);
   }
 
@@ -44,21 +46,35 @@ export function usePaopaoRuntime() {
     const unsubscribe = window.paopao.onRuntimeEvent((event: RuntimeEvent) => {
       if (event.eventType === "workspace.updated") {
         setWorkspace(event.payload.workspace);
-        setSession(event.payload.session);
+        setSession(event.payload.currentSession);
+        setSessions(event.payload.sessions);
+        return;
+      }
+
+      if (event.eventType === "session.created") {
+        setSessions(event.payload.sessions);
         return;
       }
 
       if (event.eventType === "session.updated") {
+        setSessions((current) =>
+          current.map((item) => (item.id === event.payload.session.id ? event.payload.session : item))
+        );
         if (event.payload.session.id === session?.id) {
           setSession(event.payload.session);
         }
         return;
       }
 
-      if (event.eventType === "session.message.created") {
-        if (event.payload.sessionId === session?.id) {
-          setMessages((current) => upsertMessage(current, event.payload.message));
-        }
+      if (event.eventType === "session.selected") {
+        setSession(event.payload.session);
+        setSessions(event.payload.sessions);
+        setMessages(event.payload.messages);
+        return;
+      }
+
+      if (event.eventType === "session.message.created" && event.payload.sessionId === session?.id) {
+        setMessages((current) => upsertMessage(current, event.payload.message));
       }
     });
 
@@ -108,16 +124,59 @@ export function usePaopaoRuntime() {
     }
   }
 
+  async function handleCreateSession(): Promise<void> {
+    if (!workspace) {
+      return;
+    }
+
+    setErrorText(null);
+
+    try {
+      const result = await window.paopao.createSession({
+        workspaceId: workspace.id,
+        parentSessionId: session?.id ?? null
+      });
+      setSession(result.session);
+      setSessions(result.sessions);
+      setMessages(result.messages);
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Failed to create session.");
+    }
+  }
+
+  async function handleSelectSession(sessionId: string): Promise<void> {
+    if (!workspace) {
+      return;
+    }
+
+    setErrorText(null);
+
+    try {
+      const result = await window.paopao.selectSession({
+        workspaceId: workspace.id,
+        sessionId
+      });
+      setSession(result.session);
+      setSessions(result.sessions);
+      setMessages(result.messages);
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Failed to switch session.");
+    }
+  }
+
   const disabled = !workspace || !session || session.status === "running" || !!busyLabel;
 
   return {
     workspace,
     session,
+    sessions,
     messages,
     busyLabel,
     errorText,
     disabled,
     handleWorkspaceOpen,
-    handleSendMessage
+    handleSendMessage,
+    handleCreateSession,
+    handleSelectSession
   };
 }

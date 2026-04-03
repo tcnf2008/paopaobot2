@@ -1,8 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   ContinueSessionInput,
+  CreateSessionInput,
   DesktopApi,
   RuntimeEvent,
+  SelectSessionInput,
   SendMessageInput
 } from "../../../packages/shared/src/index";
 
@@ -15,6 +17,12 @@ const api: DesktopApi = {
   },
   continueSession(input: ContinueSessionInput) {
     return ipcRenderer.invoke("paopao:session-continue", input);
+  },
+  createSession(input: CreateSessionInput) {
+    return ipcRenderer.invoke("paopao:session-create", input);
+  },
+  selectSession(input: SelectSessionInput) {
+    return ipcRenderer.invoke("paopao:session-select", input);
   },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {

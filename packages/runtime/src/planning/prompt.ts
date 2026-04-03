@@ -1,7 +1,8 @@
+import type { SessionCompactionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
 import { getModelToolDefinitions } from "../tooling/registry.ts";
 import type { ModelToolDefinition } from "../tooling/types.ts";
 
-export type HarnessTranscriptMessage =
+export type QueryProtocolMessage =
   | {
       role: "system" | "user";
       content: string;
@@ -24,59 +25,75 @@ export type HarnessTranscriptMessage =
       content: string;
     };
 
-export type AgentTurnPromptPackage = {
+export type QueryTurnPrompt = {
   systemPrompt: string;
-  userPrompt: string;
   iterationNo: number;
   tools: ModelToolDefinition[];
   toolDefinitionsJson: string;
   availableToolNames: string[];
-  transcriptMessages: HarnessTranscriptMessage[];
+  queryMessages: QueryProtocolMessage[];
   transcriptDebugText: string;
+  compacted: boolean;
 };
 
-function buildAgentTurnSystemPrompt(toolNames: string[], workspaceRoot: string): string {
+function buildQuerySystemPrompt(toolNames: string[], workspaceRoot: string): string {
   return [
-    "You are the assistant execution layer for paopaobot.",
-    "Your job is to decide the next best assistant turn for the user's immediate request.",
-    "Prefer direct tool execution over narration.",
-    "Only use a tool when its parameters can be filled precisely from the request and current workspace context.",
-    "Return at most one tool call.",
+    "You are the assistant execution engine for paopaobot.",
+    "Operate as a transcript-driven coding agent.",
+    "Continue the existing transcript faithfully.",
+    "Prefer tool_use when more information or action is required.",
+    "If the transcript already contains enough information to answer, respond directly with assistant text.",
     "Use absolute paths for file-oriented tools.",
-    "Use Read for reading exact file contents.",
-    "Use Grep for searching across files before reading them.",
-    "Use Bash for shell, git, build, test, and other terminal-native operations.",
-    "If the request cannot be satisfied by one of the available tools, return no tool call.",
+    "Use Read for exact file contents.",
+    "Use Grep to search before reading multiple files.",
+    "Use Bash for terminal-native work such as build, test, git, and inspection.",
+    "Return at most one tool call in a turn.",
+    "Do not invent tool results.",
     `Workspace root: ${workspaceRoot}.`,
     `Available tools: ${toolNames.join(", ")}.`
   ].join("\n");
 }
 
-export function buildAgentTurnPromptPackage(input: {
-  userPrompt: string;
+function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryProtocolMessage {
+  return {
+    role: "system",
+    content: [
+      "Compacted transcript summary.",
+      `This summary covers transcript messages through sequence ${compaction.upToSequenceNo}.`,
+      compaction.summaryText
+    ].join("\n")
+  };
+}
+
+export function buildQueryTurnPrompt(input: {
   workspaceRoot: string;
   iterationNo: number;
-  transcriptMessages: HarnessTranscriptMessage[];
-}): AgentTurnPromptPackage {
+  transcriptMessages: QueryProtocolMessage[];
+  compaction: SessionCompactionSnapshot | null;
+}): QueryTurnPrompt {
   const tools = getModelToolDefinitions();
   const availableToolNames = tools.map((tool) => tool.name);
-  const transcriptDebugText =
-    input.transcriptMessages.length === 0
-      ? "No transcript messages yet."
-      : input.transcriptMessages
-          .map((message, index) => `${index + 1}. ${message.role}`)
-          .join("\n\n");
-  const transcriptMessages: HarnessTranscriptMessage[] = [
+  const systemPrompt = buildQuerySystemPrompt(availableToolNames, input.workspaceRoot);
+  const queryMessages: QueryProtocolMessage[] = [
     {
       role: "system",
-      content: buildAgentTurnSystemPrompt(availableToolNames, input.workspaceRoot)
-    },
-    ...input.transcriptMessages
+      content: systemPrompt
+    }
   ];
 
+  if (input.compaction) {
+    queryMessages.push(buildCompactionPrelude(input.compaction));
+  }
+
+  queryMessages.push(...input.transcriptMessages);
+
+  const transcriptDebugText =
+    queryMessages.length === 0
+      ? "No transcript messages."
+      : queryMessages.map((message, index) => `${index + 1}. ${message.role}`).join("\n");
+
   return {
-    systemPrompt: buildAgentTurnSystemPrompt(availableToolNames, input.workspaceRoot),
-    userPrompt: input.userPrompt,
+    systemPrompt,
     iterationNo: input.iterationNo,
     tools,
     toolDefinitionsJson: JSON.stringify(
@@ -89,11 +106,21 @@ export function buildAgentTurnPromptPackage(input: {
       2
     ),
     availableToolNames,
-    transcriptMessages,
-    transcriptDebugText
+    queryMessages,
+    transcriptDebugText,
+    compacted: Boolean(input.compaction)
   };
 }
 
-export function summarizeAgentTurnPromptPackage(promptPackage: AgentTurnPromptPackage): string {
-  return `Assistant turn loaded ${promptPackage.tools.length} tools: ${promptPackage.availableToolNames.join(", ")}`;
+export function deriveCompactionSummary(messages: TranscriptMessageSnapshot[]): string {
+  const normalized = messages.map((message) => {
+    const header = `[${message.sequenceNo}] ${message.role}/${message.kind}`;
+    const body = message.contentText.trim().replace(/\s+/g, " ").slice(0, 280);
+    return `${header}: ${body}`;
+  });
+
+  return [
+    "Earlier transcript summary:",
+    ...normalized
+  ].join("\n");
 }
