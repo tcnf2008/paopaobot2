@@ -12,6 +12,10 @@ export function App() {
     session,
     sessions,
     messages,
+    streamingText,
+    streamingToolName,
+    streamingToolArguments,
+    isStreaming,
     busyLabel,
     errorText,
     disabled,
@@ -55,6 +59,10 @@ export function App() {
               <ChatPanel
                 session={session}
                 messages={messages}
+                streamingText={streamingText}
+                streamingToolName={streamingToolName}
+                streamingToolArguments={streamingToolArguments}
+                isStreaming={isStreaming}
                 disabled={disabled}
                 onSendMessage={handleSendMessage}
                 onToggleSidebar={() => setIsSidebarOpen((current) => !current)}

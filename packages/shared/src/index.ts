@@ -113,6 +113,23 @@ export type SelectSessionResult = {
   messages: TranscriptMessageSnapshot[];
 };
 
+export type RuntimeStreamDelta =
+  | {
+      type: "text_delta";
+      textDelta: string;
+    }
+  | {
+      type: "tool_call_delta";
+      toolCallIndex: number;
+      toolCallId: string | null;
+      toolName: string | null;
+      argumentsDelta: string;
+    }
+  | {
+      type: "completed";
+      finishReason: string | null;
+    };
+
 export type RuntimeEvent =
   | {
       eventId: string;
@@ -163,6 +180,16 @@ export type RuntimeEvent =
       payload: {
         sessionId: string;
         message: TranscriptMessageSnapshot;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "session.stream.delta";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        sessionId: string;
+        delta: RuntimeStreamDelta;
       };
     };
 

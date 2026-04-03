@@ -116,6 +116,13 @@ export class PaopaoRuntime {
           workspaceId,
           payload: { sessionId, message }
         });
+      },
+      onStreamEvent: (workspaceId, sessionId, delta) => {
+        this.emitEvent({
+          eventType: "session.stream.delta",
+          workspaceId,
+          payload: { sessionId, delta }
+        });
       }
     });
 

@@ -10,6 +10,7 @@ import { buildQueryTurnPrompt, deriveCompactionSummary, type QueryProtocolMessag
 import { executeToolPlan, planToolPrompt } from "../tooling/registry.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
+import type { QueryTurnStreamEvent } from "../model/types.ts";
 import type {
   EvaluateTurnInput,
   QueryLoopTurnEvaluation
@@ -25,6 +26,11 @@ type QueryLoopOptions = {
     workspaceId: string,
     sessionId: string,
     message: TranscriptMessageSnapshot
+  ) => void;
+  onStreamEvent: (
+    workspaceId: string,
+    sessionId: string,
+    event: QueryTurnStreamEvent
   ) => void;
 };
 
@@ -78,7 +84,10 @@ export class QueryLoop {
         if (this.options.modelGateway.hasQueryTurn) {
           decision = await this.options.modelGateway.runQueryTurn({
             prompt,
-            workspaceRoot: input.workspace.rootPath
+            workspaceRoot: input.workspace.rootPath,
+            onStreamEvent: (event) => {
+              this.options.onStreamEvent(input.workspace.id, input.sessionId, event);
+            }
           });
         }
 

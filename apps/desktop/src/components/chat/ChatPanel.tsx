@@ -24,6 +24,10 @@ type RenderItem =
 type ChatPanelProps = {
   session: SessionSnapshot | null;
   messages: TranscriptMessageSnapshot[];
+  streamingText: string;
+  streamingToolName: string | null;
+  streamingToolArguments: string;
+  isStreaming: boolean;
   disabled: boolean;
   onSendMessage: (draft: string) => Promise<void>;
   onToggleSidebar?: () => void;
@@ -213,6 +217,10 @@ function renderMessageCard(message: TranscriptMessageSnapshot) {
 export function ChatPanel({
   session,
   messages,
+  streamingText,
+  streamingToolName,
+  streamingToolArguments,
+  isStreaming,
   disabled,
   onSendMessage,
   onToggleSidebar
@@ -311,14 +319,15 @@ export function ChatPanel({
 
       <div ref={messageListRef} className="message-list" onScroll={handleMessageListScroll}>
         {messages.length === 0 ? (
-          <div className="empty-state">
-            打开一个工作区，然后试试：
-            <br />
-            `Read README.md`
-            <br />
-            `Grep TODO --path src`
-            <br />
-            `Bash pwd`
+          <div className="empty-state premium-empty">
+            <div className="sparkle-icon">✨</div>
+            <h3>欢迎使用 泡泡Bot</h3>
+            <p>打开一个工作区，开启 AI 协作之旅。您可以试试：</p>
+            <div className="empty-suggestions">
+              <code>Read README.md</code>
+              <code>Grep TODO --path src</code>
+              <code>Bash pwd</code>
+            </div>
           </div>
         ) : null}
 
@@ -380,6 +389,39 @@ export function ChatPanel({
             </section>
           );
         })}
+
+        {isStreaming || streamingText || streamingToolName || streamingToolArguments ? (
+          <section className="message-turn">
+            <div className="execution-shell">
+              <div className="execution-divider">
+                <span>模型流式输出中</span>
+              </div>
+
+              <div className="execution-steps">
+                {streamingToolName || streamingToolArguments ? (
+                  <article className="execution-step">
+                    <div className="execution-step-head">
+                      <span className="execution-step-title">
+                        {streamingToolName ? `准备调用 ${streamingToolName}` : "准备调用工具"}
+                      </span>
+                    </div>
+                    <MessageContent content={streamingToolArguments || "..."} />
+                  </article>
+                ) : null}
+              </div>
+            </div>
+
+            {streamingText ? (
+              <article className="message-card message-assistant">
+                <div className="message-meta">
+                  <span>assistant / streaming</span>
+                  <span>live</span>
+                </div>
+                <MessageContent content={streamingText} />
+              </article>
+            ) : null}
+          </section>
+        ) : null}
       </div>
 
       <Composer disabled={disabled} onSend={onSendMessage} />

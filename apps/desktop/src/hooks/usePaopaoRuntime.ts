@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import type {
   OpenWorkspaceResult,
   RuntimeEvent,
+  RuntimeStreamDelta,
   SessionSnapshot,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
@@ -26,8 +27,19 @@ export function usePaopaoRuntime() {
   const [session, setSession] = useState<SessionSnapshot | null>(null);
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [messages, setMessages] = useState<TranscriptMessageSnapshot[]>([]);
+  const [streamingText, setStreamingText] = useState("");
+  const [streamingToolName, setStreamingToolName] = useState<string | null>(null);
+  const [streamingToolArguments, setStreamingToolArguments] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  function resetStreamingState(): void {
+    setStreamingText("");
+    setStreamingToolName(null);
+    setStreamingToolArguments("");
+    setIsStreaming(false);
+  }
 
   useEffect(() => {
     if (errorText) {
@@ -40,6 +52,30 @@ export function usePaopaoRuntime() {
     setSession(result.currentSession);
     setSessions(result.sessions);
     setMessages(result.messages);
+    resetStreamingState();
+  }
+
+  function applyStreamDelta(delta: RuntimeStreamDelta): void {
+    if (delta.type === "text_delta") {
+      setIsStreaming(true);
+      setStreamingText((current) => current + delta.textDelta);
+      return;
+    }
+
+    if (delta.type === "tool_call_delta") {
+      setIsStreaming(true);
+      if (delta.toolName) {
+        setStreamingToolName(delta.toolName);
+      }
+      if (delta.argumentsDelta) {
+        setStreamingToolArguments((current) => current + delta.argumentsDelta);
+      }
+      return;
+    }
+
+    if (delta.type === "completed") {
+      setIsStreaming(false);
+    }
   }
 
   useEffect(() => {
@@ -70,11 +106,20 @@ export function usePaopaoRuntime() {
         setSession(event.payload.session);
         setSessions(event.payload.sessions);
         setMessages(event.payload.messages);
+        resetStreamingState();
         return;
       }
 
       if (event.eventType === "session.message.created" && event.payload.sessionId === session?.id) {
         setMessages((current) => upsertMessage(current, event.payload.message));
+        if (event.payload.message.role === "assistant" || event.payload.message.kind === "tool_use") {
+          resetStreamingState();
+        }
+        return;
+      }
+
+      if (event.eventType === "session.stream.delta" && event.payload.sessionId === session?.id) {
+        applyStreamDelta(event.payload.delta);
       }
     });
 
@@ -171,6 +216,10 @@ export function usePaopaoRuntime() {
     session,
     sessions,
     messages,
+    streamingText,
+    streamingToolName,
+    streamingToolArguments,
+    isStreaming,
     busyLabel,
     errorText,
     disabled,
