@@ -20,6 +20,13 @@ type AppendMessageInput = {
   kind: TranscriptMessageKind;
   contentText: string;
   contentJson?: Record<string, unknown>;
+  parentMessageId?: string | null;
+  logicalParentMessageId?: string | null;
+  breakParentChain?: boolean;
+  isSidechain?: boolean;
+  agentId?: string | null;
+  taskId?: string | null;
+  promptId?: string | null;
 };
 
 export class TranscriptStore {
@@ -61,7 +68,19 @@ export class TranscriptStore {
     const messages: TranscriptMessageSnapshot[] = [];
     for (const line of lines) {
       try {
-        messages.push(JSON.parse(line) as TranscriptMessageSnapshot);
+        const parsed = JSON.parse(line) as TranscriptMessageSnapshot;
+        const previous = messages[messages.length - 1];
+        messages.push({
+          ...parsed,
+          parentMessageId:
+            parsed.parentMessageId === undefined ? previous?.id ?? null : parsed.parentMessageId,
+          logicalParentMessageId:
+            parsed.logicalParentMessageId === undefined ? null : parsed.logicalParentMessageId,
+          isSidechain: parsed.isSidechain ?? false,
+          agentId: parsed.agentId ?? null,
+          taskId: parsed.taskId ?? null,
+          promptId: parsed.promptId ?? null
+        });
       } catch {
         break;
       }
@@ -87,12 +106,26 @@ export class TranscriptStore {
   ): TranscriptMessageSnapshot {
     this.ensureWorkspaceDirs(rootPath);
     const existingMessages = this.listMessages(rootPath, sessionId);
+    const previousMessage = existingMessages[existingMessages.length - 1];
     const nextMessage: TranscriptMessageSnapshot = {
       id: this.options.createId("msg"),
       sessionId,
       sequenceNo: existingMessages.length + 1,
       role: input.role,
       kind: input.kind,
+      parentMessageId: input.breakParentChain
+        ? (input.parentMessageId ?? null)
+        : (input.parentMessageId ?? previousMessage?.id ?? null),
+      logicalParentMessageId:
+        input.logicalParentMessageId === undefined
+          ? input.breakParentChain
+            ? (previousMessage?.id ?? null)
+            : null
+          : input.logicalParentMessageId,
+      isSidechain: input.isSidechain ?? false,
+      agentId: input.agentId ?? null,
+      taskId: input.taskId ?? null,
+      promptId: input.promptId ?? null,
       contentText: input.contentText,
       contentJson: input.contentJson ?? null,
       createdAt: this.options.nowIso()

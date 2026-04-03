@@ -8,7 +8,8 @@ import type { Logger } from "pino";
 import { TaskStore } from "../persistence/TaskStore.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
-import { executeToolPlan } from "../tooling/registry.ts";
+import { ArtifactStore } from "../persistence/ArtifactStore.ts";
+import { executeToolPlan, shouldPersistToolResult } from "../tooling/registry.ts";
 import { ToolExecutionError } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptToolPairing } from "./transcriptProtocol.ts";
@@ -18,6 +19,7 @@ type ToolExecutionPipelineOptions = {
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
   taskStore: TaskStore;
+  artifactStore: ArtifactStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
     workspaceId: string,
@@ -59,7 +61,8 @@ export class ToolExecutionPipeline {
   async execute(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
-    execution: QueryLoopToolExecution
+    execution: QueryLoopToolExecution,
+    promptId: string | null
   ): Promise<void> {
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
@@ -73,7 +76,10 @@ export class ToolExecutionPipeline {
         input: execution.plan.input,
         inputSummary: execution.plan.inputSummary,
         trace: execution.trace ?? null
-      }
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
     });
 
     this.updateSession(workspace, session.id, {
@@ -96,6 +102,12 @@ export class ToolExecutionPipeline {
                 session.id
               )
             });
+      const persisted = this.persistToolResultIfNeeded(
+        workspace,
+        session,
+        execution,
+        result
+      );
 
       const toolResultMessage = this.appendMessage(workspace, session.id, {
         role: "tool",
@@ -104,8 +116,25 @@ export class ToolExecutionPipeline {
         contentJson: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
-          llmContent: result.llmContent
-        }
+          llmContent: persisted
+            ? ("buildPersistedLlmContent" in result &&
+              typeof result.buildPersistedLlmContent === "function"
+                ? result.buildPersistedLlmContent(persisted)
+                : result.llmContent)
+            : result.llmContent,
+          artifact:
+            persisted
+              ? {
+                  artifactId: persisted.artifactId,
+                  path: persisted.storageUri,
+                  sizeBytes: persisted.sizeBytes,
+                  artifactKind: persisted.artifactKind
+                }
+              : null
+        },
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId,
+        promptId
       });
 
       this.updateSession(workspace, session.id, {
@@ -128,7 +157,10 @@ export class ToolExecutionPipeline {
           toolName: execution.plan.toolName,
           code: error instanceof ToolExecutionError ? error.code : "tool_failed",
           llmContent: error instanceof ToolExecutionError ? error.llmContent ?? null : null
-        }
+        },
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId,
+        promptId
       });
 
       this.updateSession(workspace, session.id, {
@@ -180,11 +212,39 @@ export class ToolExecutionPipeline {
       kind: TranscriptMessageSnapshot["kind"];
       contentText: string;
       contentJson?: Record<string, unknown>;
+      isSidechain?: boolean;
+      taskId?: string | null;
+      promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
     const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, input);
     this.options.onMessageCreated(workspace.id, sessionId, message);
     return message;
+  }
+
+  private persistToolResultIfNeeded(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    result: Awaited<ReturnType<typeof executeToolPlan>>
+  ) {
+    if (
+      !result.artifactKind ||
+      !("buildPersistedLlmContent" in result) ||
+      typeof result.buildPersistedLlmContent !== "function" ||
+      !shouldPersistToolResult(execution.plan.toolName, result.rawOutputText)
+    ) {
+      return null;
+    }
+
+    return this.options.artifactStore.persistArtifact({
+      rootPath: workspace.rootPath,
+      sessionId: session.id,
+      mimeType: result.mimeType,
+      artifactKind: result.artifactKind,
+      rawOutputText: result.rawOutputText,
+      preview: result.preview
+    });
   }
 
   private updateSession(

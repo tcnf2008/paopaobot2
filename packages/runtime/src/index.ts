@@ -21,6 +21,7 @@ import type {
 import { createAppLogger } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
 import { QueryLoop } from "./session/QueryLoop.ts";
+import { ArtifactStore } from "./persistence/ArtifactStore.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
 import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
@@ -72,6 +73,8 @@ export class PaopaoRuntime {
 
   private readonly taskStore: TaskStore;
 
+  private readonly artifactStore: ArtifactStore;
+
   private readonly queryLoop: QueryLoop;
 
   private readonly workspaceRoots = new Map<string, string>();
@@ -109,11 +112,17 @@ export class PaopaoRuntime {
       nowIso,
       workspaceIdFromRoot
     });
+    this.artifactStore = new ArtifactStore({
+      dataRoot: this.dataRoot,
+      createId,
+      workspaceIdFromRoot
+    });
     this.queryLoop = new QueryLoop({
       modelGateway,
       transcriptStore: this.transcriptStore,
       sessionStore: this.sessionStore,
       taskStore: this.taskStore,
+      artifactStore: this.artifactStore,
       logger: this.logger.child({ component: "query-loop" }),
       onSessionUpdated: (workspaceId, session) => {
         this.emitEvent({
@@ -170,10 +179,14 @@ export class PaopaoRuntime {
         const message = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
           role: "user",
           kind: "text",
-          contentText: taskPrompt
+          contentText: taskPrompt,
+          isSidechain: true,
+          taskId: task.id,
+          promptId: createId("prompt")
         });
         const updatedChildSession = this.sessionStore.updateSession(workspace.rootPath, childSession.id, {
           latestUserPrompt: taskPrompt,
+          latestPromptId: message.promptId ?? null,
           lastMessageAt: message.createdAt,
           messageCount: message.sequenceNo,
           status: "resuming"
@@ -199,6 +212,7 @@ export class PaopaoRuntime {
           workspace,
           sessionId: childSession.id,
           initialUserPrompt: taskPrompt,
+          promptId: message.promptId ?? createId("prompt"),
           resumeReason: "subagent_completion"
         });
 
@@ -259,6 +273,7 @@ export class PaopaoRuntime {
         sessionId: currentSession.id,
         initialUserPrompt:
           currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.rootPath, currentSession.id),
+        promptId: currentSession.latestPromptId ?? createId("prompt"),
         resumeReason: "workspace_reopen"
       });
     }
@@ -372,10 +387,14 @@ export class PaopaoRuntime {
     const message = this.transcriptStore.appendMessage(workspaceRoot, input.sessionId, {
       role: "user",
       kind: "text",
-      contentText: content
+      contentText: content,
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId: createId("prompt")
     });
     const updatedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
       latestUserPrompt: content,
+      latestPromptId: message.promptId ?? null,
       lastMessageAt: message.createdAt,
       messageCount: message.sequenceNo
     });
@@ -397,6 +416,7 @@ export class PaopaoRuntime {
       workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
       sessionId: input.sessionId,
       initialUserPrompt: content,
+      promptId: message.promptId ?? createId("prompt"),
       resumeReason: "fresh_user_message"
     });
 
@@ -441,6 +461,7 @@ export class PaopaoRuntime {
     workspace: WorkspaceSnapshot;
     sessionId: string;
     initialUserPrompt: string;
+    promptId: string;
     resumeReason: "fresh_user_message" | "workspace_reopen" | "subagent_completion";
   }): Promise<void> {
     if (this.runningSessions.has(input.sessionId)) {

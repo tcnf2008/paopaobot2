@@ -10,15 +10,16 @@ import { ModelGateway } from "../model/gateway.ts";
 import {
   buildQueryTurnPrompt,
   deriveCompactionSummary,
-  deriveStructuredCompaction,
-  type QueryProtocolMessage
+  deriveStructuredCompaction
 } from "../planning/prompt.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TaskStore } from "../persistence/TaskStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
+import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { planToolPrompt } from "../tooling/registry.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
+import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import type {
   EvaluateTurnInput,
   QueryLoopResumeReason,
@@ -30,6 +31,7 @@ type QueryLoopOptions = {
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
   taskStore: TaskStore;
+  artifactStore: ArtifactStore;
   logger: Logger;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -59,6 +61,7 @@ type RunInput = {
   workspace: WorkspaceSnapshot;
   sessionId: string;
   initialUserPrompt: string;
+  promptId: string;
   resumeReason?: QueryLoopResumeReason;
 };
 
@@ -79,6 +82,7 @@ export class QueryLoop {
       sessionStore: options.sessionStore,
       transcriptStore: options.transcriptStore,
       taskStore: options.taskStore,
+      artifactStore: options.artifactStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
@@ -137,7 +141,7 @@ export class QueryLoop {
           iterationNo: iteration,
           session: refreshedSession,
           activeTask,
-          transcriptMessages: this.toQueryProtocolMessages(visibleMessages),
+          transcriptMessages: normalizeTranscriptForModel(visibleMessages).messages,
           compaction: refreshedCompaction,
           contextNotes: this.buildContextNotes(refreshedSession, activeTask)
         });
@@ -183,7 +187,12 @@ export class QueryLoop {
         });
 
         if (evaluation.transition === "continue_with_tool") {
-          await this.toolPipeline.execute(input.workspace, refreshedSession, evaluation.execution);
+          await this.toolPipeline.execute(
+            input.workspace,
+            refreshedSession,
+            evaluation.execution,
+            input.promptId
+          );
           continue;
         }
 
@@ -192,7 +201,10 @@ export class QueryLoop {
             role: "assistant",
             kind: "text",
             contentText: evaluation.assistantText,
-            contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined
+            contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
+            isSidechain: refreshedSession.kind === "sidechain",
+            taskId: refreshedSession.taskId,
+            promptId: input.promptId
           });
           this.finishSession(input.workspace, refreshedSession, finalMessage.createdAt, "idle");
           return;
@@ -203,7 +215,10 @@ export class QueryLoop {
             role: "assistant",
             kind: "status",
             contentText: evaluation.assistantText,
-            contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined
+            contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
+            isSidechain: refreshedSession.kind === "sidechain",
+            taskId: refreshedSession.taskId,
+            promptId: input.promptId
           });
           this.finishSession(input.workspace, refreshedSession, waitingMessage.createdAt, "waiting_user");
           return;
@@ -213,7 +228,10 @@ export class QueryLoop {
           role: "assistant",
           kind: "error",
           contentText: evaluation.errorText,
-          contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined
+          contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
+          isSidechain: refreshedSession.kind === "sidechain",
+          taskId: refreshedSession.taskId,
+          promptId: input.promptId
         });
         this.finishSession(input.workspace, refreshedSession, errorMessage.createdAt, "error");
         return;
@@ -223,7 +241,10 @@ export class QueryLoop {
       const stoppedMessage = this.appendMessage(input.workspace, input.sessionId, {
         role: "assistant",
         kind: "error",
-        contentText: "Stopped after reaching the maximum number of tool iterations."
+        contentText: "Stopped after reaching the maximum number of tool iterations.",
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId,
+        promptId: input.promptId
       });
       this.finishSession(input.workspace, session, stoppedMessage.createdAt, "error");
     } catch (error) {
@@ -233,7 +254,10 @@ export class QueryLoop {
         role: "assistant",
         kind: "error",
         contentText:
-          error instanceof Error ? error.message : "The assistant run failed unexpectedly."
+          error instanceof Error ? error.message : "The assistant run failed unexpectedly.",
+        isSidechain: session?.kind === "sidechain",
+        taskId: session?.taskId ?? null,
+        promptId: input.promptId
       });
       if (session) {
         this.finishSession(input.workspace, session, failureMessage.createdAt, "error");
@@ -302,7 +326,11 @@ export class QueryLoop {
         upToSequenceNo: compaction.upToSequenceNo,
         summaryVersion: compaction.summaryVersion,
         structuredSummary: compaction.structuredSummary
-      }
+      },
+      breakParentChain: true,
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId: session.latestPromptId ?? null
     });
     this.updateSession(workspace, session.id, {
       status: "retrying",
@@ -405,69 +433,6 @@ export class QueryLoop {
       : this.options.transcriptStore.listMessages(rootPath, sessionId);
   }
 
-  private toQueryProtocolMessages(messages: TranscriptMessageSnapshot[]): QueryProtocolMessage[] {
-    const transcript: QueryProtocolMessage[] = [];
-
-    for (const message of messages) {
-      if (message.role === "assistant" && message.kind === "tool_use") {
-        const toolName =
-          typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
-        const toolCallId =
-          typeof message.contentJson?.toolCallId === "string"
-            ? message.contentJson.toolCallId
-            : message.id;
-        const input = message.contentJson?.input ?? {};
-
-        if (!toolName) {
-          continue;
-        }
-
-        transcript.push({
-          role: "assistant",
-          content: message.contentText || null,
-          tool_calls: [
-            {
-              id: toolCallId,
-              type: "function",
-              function: {
-                name: toolName,
-                arguments: JSON.stringify(input)
-              }
-            }
-          ]
-        });
-        continue;
-      }
-
-      if (message.role === "tool") {
-        transcript.push({
-          role: "tool",
-          tool_call_id:
-            typeof message.contentJson?.toolCallId === "string"
-              ? message.contentJson.toolCallId
-              : message.id,
-          content: message.contentText
-        });
-        continue;
-      }
-
-      if (message.role === "assistant") {
-        transcript.push({
-          role: "assistant",
-          content: message.contentText
-        });
-        continue;
-      }
-
-      transcript.push({
-        role: message.role,
-        content: message.contentText
-      });
-    }
-
-    return transcript;
-  }
-
   private getRequiredSession(rootPath: string, sessionId: string): SessionSnapshot {
     const session = this.options.sessionStore.getSession(rootPath, sessionId);
     if (!session) {
@@ -485,6 +450,10 @@ export class QueryLoop {
       kind: TranscriptMessageSnapshot["kind"];
       contentText: string;
       contentJson?: Record<string, unknown>;
+      breakParentChain?: boolean;
+      isSidechain?: boolean;
+      taskId?: string | null;
+      promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
     const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, input);

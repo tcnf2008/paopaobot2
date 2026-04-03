@@ -19,6 +19,7 @@ type SessionUpdate = {
   parentSessionId?: string | null;
   taskId?: string | null;
   latestUserPrompt?: string | null;
+  latestPromptId?: string | null;
   latestToolCallId?: string | null;
   latestToolName?: SessionSnapshot["latestToolName"];
   lastMessageAt?: string | null;
@@ -78,7 +79,11 @@ export class SessionStore {
       return null;
     }
 
-    return JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
+    const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
+    return {
+      ...parsed,
+      latestPromptId: parsed.latestPromptId ?? null
+    };
   }
 
   upsertWorkspace(rootPath: string): WorkspaceSnapshot {
@@ -138,6 +143,7 @@ export class SessionStore {
       parentSessionId: input.parentSessionId ?? null,
       taskId: input.taskId ?? null,
       latestUserPrompt: null,
+      latestPromptId: null,
       latestToolCallId: null,
       latestToolName: null,
       lastMessageAt: null,
@@ -208,6 +214,8 @@ export class SessionStore {
         update.latestUserPrompt === undefined
           ? current.latestUserPrompt
           : update.latestUserPrompt,
+      latestPromptId:
+        update.latestPromptId === undefined ? current.latestPromptId ?? null : update.latestPromptId,
       latestToolCallId:
         update.latestToolCallId === undefined
           ? current.latestToolCallId

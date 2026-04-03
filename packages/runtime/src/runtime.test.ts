@@ -776,6 +776,8 @@ test("runtime repairs unpaired tool results before resuming a session", async ()
   assert.equal(selected.messages[2]?.kind, "error");
   assert.match(selected.messages[2]?.contentText ?? "", /Recovered missing tool result/);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /resumed the session/);
+  assert.equal(selected.messages[0]?.parentMessageId, null);
+  assert.equal(selected.messages[1]?.parentMessageId, "msg1");
 });
 
 test("runtime compacts old transcript context into a structured summary", async () => {
@@ -880,6 +882,14 @@ test("runtime compacts old transcript context into a structured summary", async 
   assert.equal(compaction.summaryVersion, 2);
   assert.ok(compaction.structuredSummary.facts.length > 0);
   assert.ok(compaction.structuredSummary.completedActions.length >= 0);
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId
+  });
+  const summaryMessage = selected.messages.find((message) => message.kind === "summary");
+  assert.ok(summaryMessage);
+  assert.equal(summaryMessage?.parentMessageId, null);
+  assert.ok(summaryMessage?.logicalParentMessageId);
 });
 
 test("runtime supports sidechain subagent sessions and task persistence", async () => {
@@ -994,4 +1004,184 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   assert.equal(task.status, "completed");
   assert.equal(task.childSessionId, sidechainSession?.id);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /integrated the sidechain result/);
+  assert.ok(selected.messages.every((message) => message.isSidechain === false));
+
+  const sidechainSelected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: sidechainSession!.id
+  });
+  assert.ok(sidechainSelected.messages.every((message) => message.isSidechain === true));
+  const sidechainPromptIds = new Set(sidechainSelected.messages.map((message) => message.promptId));
+  assert.equal(sidechainPromptIds.size, 1);
+  assert.ok(sidechainSelected.messages.every((message) => message.taskId === task.id));
+});
+
+test("runtime propagates prompt metadata across a single user turn", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "prompt-id.txt");
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Write",
+          {
+            file_path: targetFile,
+            content: "hello"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "write",
+        finishReason: "tool_calls",
+        assistantText: "Writing prompt metadata file.",
+        toolCallId: "tool_prompt",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Writing prompt metadata file.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "final",
+      finishReason: "stop",
+      assistantText: "Prompt metadata run completed.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Prompt metadata run completed.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Write a file so prompt metadata is exercised."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const promptIds = new Set(selected.messages.map((message) => message.promptId));
+  assert.equal(promptIds.size, 1);
+  assert.ok([...promptIds][0]);
+  assert.equal(selected.messages[0]?.parentMessageId, null);
+  assert.equal(selected.messages[1]?.parentMessageId, selected.messages[0]?.id);
+  assert.equal(selected.messages[2]?.parentMessageId, selected.messages[1]?.id);
+  assert.equal(selected.messages[3]?.parentMessageId, selected.messages[2]?.id);
+});
+
+test("runtime persists oversized tool results and keeps a preview in transcript", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Bash")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Bash",
+          {
+            command: `node -e "process.stdout.write('x'.repeat(25050))"`,
+            description: "Emit a large stdout payload"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "bash",
+        finishReason: "tool_calls",
+        assistantText: "Running a large bash command.",
+        toolCallId: "tool_bash_large",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Running a large bash command.",
+            selectedToolName: "Bash",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "final",
+      finishReason: "stop",
+      assistantText: "Large output handled.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Large output handled.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Run a large command."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolResult = selected.messages.find(
+    (message) => message.role === "tool" && message.kind === "tool_result"
+  );
+  const payload = toolResult?.contentJson as
+    | {
+        artifact?: { path?: string; sizeBytes?: number } | null;
+        llmContent?: { persisted_output?: { path?: string; size_bytes?: number } | null } | null;
+      }
+    | undefined;
+
+  assert.ok(payload?.artifact?.path);
+  assert.ok(fs.existsSync(payload.artifact.path!));
+  assert.ok((payload.artifact?.sizeBytes ?? 0) > 20_000);
+  assert.equal(
+    payload?.llmContent?.persisted_output?.path,
+    payload?.artifact?.path
+  );
+  assert.match(toolResult?.contentText ?? "", /^x+/);
 });

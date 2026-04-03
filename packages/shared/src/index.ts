@@ -68,6 +68,7 @@ export type SessionSnapshot = {
   parentSessionId: string | null;
   taskId: string | null;
   latestUserPrompt: string | null;
+  latestPromptId?: string | null;
   latestToolCallId: string | null;
   latestToolName: ToolName | null;
   lastMessageAt: string | null;
@@ -93,6 +94,12 @@ export type TranscriptMessageSnapshot = {
   sequenceNo: number;
   role: TranscriptMessageRole;
   kind: TranscriptMessageKind;
+  parentMessageId?: string | null;
+  logicalParentMessageId?: string | null;
+  isSidechain?: boolean;
+  agentId?: string | null;
+  taskId?: string | null;
+  promptId?: string | null;
   contentText: string;
   contentJson?: Record<string, unknown> | null;
   createdAt: string;

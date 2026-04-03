@@ -6,8 +6,11 @@ import type {
   QueryTurnStreamEvent,
   QueryTurnTrace
 } from "../types.ts";
-import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
+import {
+  buildQueryTurnDecisionFromToolCall,
+  type AggregatedToolCall
+} from "../providerProtocol.ts";
 
 export type OpenAICompatibleAgentTurnConfig = {
   baseUrl: string;
@@ -74,15 +77,6 @@ type ChatCompletionRequestPayload = {
       parameters: unknown;
     };
   }>;
-};
-
-type AggregatedToolCall = {
-  id: string | null;
-  type: string | null;
-  function: {
-    name: string;
-    arguments: string;
-  };
 };
 
 type StreamAggregation = {
@@ -426,42 +420,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       }
     };
 
-    if (!firstToolCall?.function.name) {
-      return {
-        plan: null,
-        turnLabel: this.label,
-        finishReason: streamed.finishReason,
-        assistantText: streamed.assistantText || null,
-        toolCallId: null,
-        trace
-      };
-    }
-
-    const toolName = firstToolCall.function.name as ToolName;
-    getToolByName(toolName);
-
-    let parsedArguments: Record<string, unknown> = {};
-    if (firstToolCall.function.arguments.trim()) {
-      try {
-        parsedArguments = JSON.parse(firstToolCall.function.arguments) as Record<string, unknown>;
-      } catch (error) {
-        throw new Error(
-          `Assistant turn returned invalid JSON arguments for ${toolName}: ${
-            error instanceof Error ? error.message : "unknown error"
-          }`
-        );
-      }
-    }
-
-    return {
-      plan: createToolPlanFromInput(toolName, parsedArguments, {
-        workspaceRoot: input.workspaceRoot
-      }),
-      turnLabel: this.label,
-      finishReason: streamed.finishReason,
+    return buildQueryTurnDecisionFromToolCall({
+      workspaceRoot: input.workspaceRoot,
+      toolCall: firstToolCall,
       assistantText: streamed.assistantText || null,
-      toolCallId: firstToolCall.id,
+      finishReason: streamed.finishReason,
+      turnLabel: this.label,
       trace
-    };
+    });
   }
 }
