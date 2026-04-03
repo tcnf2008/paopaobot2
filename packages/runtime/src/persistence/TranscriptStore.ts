@@ -6,6 +6,7 @@ import type {
   TranscriptMessageRole,
   TranscriptMessageSnapshot
 } from "@paopao/shared";
+import { writeJsonAtomic } from "./taskStoreUtils.ts";
 
 type TranscriptStoreOptions = {
   dataRoot: string;
@@ -20,13 +21,6 @@ type AppendMessageInput = {
   contentText: string;
   contentJson?: Record<string, unknown>;
 };
-
-function writeJsonAtomic(filePath: string, value: unknown): void {
-  const tempPath = `${filePath}.tmp`;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
-  fs.renameSync(tempPath, filePath);
-}
 
 export class TranscriptStore {
   constructor(private readonly options: TranscriptStoreOptions) {}

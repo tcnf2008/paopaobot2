@@ -3,9 +3,13 @@ import type { QueryTurnDecision, QueryTurnTrace } from "../model/types.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
 
 export type QueryLoopTransition =
+  | "repair_transcript"
+  | "query_model"
   | "continue_with_tool"
   | "respond_to_user"
   | "await_user"
+  | "spawn_subagent"
+  | "recover_retry"
   | "error"
   | "max_iterations";
 
@@ -16,6 +20,12 @@ export type QueryLoopState = {
   iterationNo: number;
   lastUserPrompt: string;
 };
+
+export type QueryLoopResumeReason =
+  | "fresh_user_message"
+  | "workspace_reopen"
+  | "subagent_completion"
+  | "tool_recovery";
 
 export type QueryLoopToolExecution = {
   plan: ToolCallPlan;
@@ -49,4 +59,5 @@ export type EvaluateTurnInput = {
   decision: QueryTurnDecision | null;
   fallbackPlan: ToolCallPlan | null;
   lastUserPrompt: string;
+  iterationNo: number;
 };

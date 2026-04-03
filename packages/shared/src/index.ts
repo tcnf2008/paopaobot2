@@ -5,6 +5,7 @@ export type ToolName =
   | "Bash"
   | "Grep"
   | "Glob"
+  | "Subagent"
   | "WebFetch"
   | "WebSearch";
 
@@ -15,6 +16,7 @@ export type ArtifactKind =
   | "web_extract"
   | "report"
   | "log"
+  | "task"
   | "tool_result"
   | "transcript";
 
@@ -25,14 +27,49 @@ export type WorkspaceSnapshot = {
   lastOpenedAt: string | null;
 };
 
-export type SessionStatus = "idle" | "running" | "waiting_user" | "compacting" | "error";
+export type SessionStatus =
+  | "idle"
+  | "resuming"
+  | "querying_model"
+  | "executing_tool"
+  | "waiting_user"
+  | "compacting"
+  | "retrying"
+  | "error";
+
+export type SessionKind = "primary" | "sidechain";
+
+export type TaskStatus = "pending" | "running" | "completed" | "failed";
+
+export type TaskKind = "user_request" | "subagent";
+
+export type TaskSnapshot = {
+  id: string;
+  workspaceId: string;
+  sessionId: string;
+  parentTaskId: string | null;
+  childSessionId: string | null;
+  kind: TaskKind;
+  title: string;
+  input: string;
+  latestSummary: string | null;
+  status: TaskStatus;
+  errorText: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
 
 export type SessionSnapshot = {
   id: string;
   workspaceId: string;
   title: string;
+  kind: SessionKind;
   status: SessionStatus;
   parentSessionId: string | null;
+  taskId: string | null;
+  latestUserPrompt: string | null;
+  latestToolCallId: string | null;
+  latestToolName: ToolName | null;
   lastMessageAt: string | null;
   messageCount: number;
   compactedMessageCount: number;
@@ -65,6 +102,14 @@ export type SessionCompactionSnapshot = {
   sessionId: string;
   upToSequenceNo: number;
   summaryText: string;
+  summaryVersion: number;
+  structuredSummary: {
+    facts: string[];
+    completedActions: string[];
+    openQuestions: string[];
+    filesTouched: string[];
+    taskState: string[];
+  };
   createdAt: string;
 };
 
@@ -72,6 +117,7 @@ export type OpenWorkspaceResult = {
   workspace: WorkspaceSnapshot;
   currentSession: SessionSnapshot;
   sessions: SessionSnapshot[];
+  tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
 };
 
@@ -94,6 +140,8 @@ export type CreateSessionInput = {
   workspaceId: string;
   title?: string;
   parentSessionId?: string | null;
+  kind?: SessionKind;
+  taskId?: string | null;
 };
 
 export type CreateSessionResult = {
@@ -140,6 +188,7 @@ export type RuntimeEvent =
         workspace: WorkspaceSnapshot;
         currentSession: SessionSnapshot;
         sessions: SessionSnapshot[];
+        tasks: TaskSnapshot[];
       };
     }
   | {
@@ -190,6 +239,15 @@ export type RuntimeEvent =
       payload: {
         sessionId: string;
         delta: RuntimeStreamDelta;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "task.updated";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        task: TaskSnapshot;
       };
     };
 

@@ -168,6 +168,14 @@ textarea {
   overflow: hidden;
 }
 
+.workspace-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(320px, 0.95fr);
+  gap: 16px;
+  width: 100%;
+  min-height: 0;
+}
+
 .panel {
   display: grid;
   min-height: 0;
@@ -659,19 +667,38 @@ textarea {
 }
 
 .composer {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  padding: 0 16px 16px;
+  padding: 0 20px 20px;
+  width: 100%;
 }
 
 .composer textarea {
-  min-height: 48px;
+  width: 100%;
+  min-height: 52px;
   resize: none;
-  border-radius: 18px;
+  border-radius: 16px;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(5, 9, 18, 0.8);
   color: #eef2ff;
-  padding: 12px;
+  padding: 14px 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  transition: all 0.2s ease;
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.composer textarea:focus {
+  outline: none;
+  border-color: rgba(68, 199, 245, 0.4);
+  background: rgba(5, 9, 18, 0.9);
+  box-shadow: 0 0 0 4px rgba(68, 199, 245, 0.08), inset 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.composer textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .task-list {
@@ -680,6 +707,20 @@ textarea {
   height: 100%;
   flex-direction: column;
   gap: 12px;
+}
+
+.mini-link-button {
+  border: 0;
+  background: rgba(68, 199, 245, 0.14);
+  color: #9addff;
+  border-radius: 999px;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.mini-link-button:hover {
+  background: rgba(68, 199, 245, 0.22);
 }
 
 .task-item {
@@ -854,6 +895,10 @@ textarea {
     grid-template-columns: 1fr;
     height: auto;
     overflow: visible;
+  }
+
+  .workspace-panels {
+    grid-template-columns: 1fr;
   }
 
   .sidebar,

@@ -15,12 +15,14 @@ import type {
   SelectSessionResult,
   SendMessageInput,
   SendMessageResult,
+  TaskSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { createAppLogger } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
 import { QueryLoop } from "./session/QueryLoop.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
+import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
 import type { Logger } from "pino";
 
@@ -28,6 +30,7 @@ type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
   llm?: ModelGatewayOptions["llm"];
+  modelGateway?: ModelGateway;
 };
 
 const APP_DIR_NAME = ".paopao";
@@ -67,6 +70,8 @@ export class PaopaoRuntime {
 
   private readonly transcriptStore: TranscriptStore;
 
+  private readonly taskStore: TaskStore;
+
   private readonly queryLoop: QueryLoop;
 
   private readonly workspaceRoots = new Map<string, string>();
@@ -85,7 +90,7 @@ export class PaopaoRuntime {
       name: "paopaobot-runtime"
     }).child({ scope: "runtime" });
 
-    const modelGateway = new ModelGateway({ llm: options.llm });
+    const modelGateway = options.modelGateway ?? new ModelGateway({ llm: options.llm });
     this.sessionStore = new SessionStore({
       dataRoot: this.dataRoot,
       createId,
@@ -98,10 +103,17 @@ export class PaopaoRuntime {
       nowIso,
       workspaceIdFromRoot
     });
+    this.taskStore = new TaskStore({
+      dataRoot: this.dataRoot,
+      createId,
+      nowIso,
+      workspaceIdFromRoot
+    });
     this.queryLoop = new QueryLoop({
       modelGateway,
       transcriptStore: this.transcriptStore,
       sessionStore: this.sessionStore,
+      taskStore: this.taskStore,
       logger: this.logger.child({ component: "query-loop" }),
       onSessionUpdated: (workspaceId, session) => {
         this.emitEvent({
@@ -123,6 +135,91 @@ export class PaopaoRuntime {
           workspaceId,
           payload: { sessionId, delta }
         });
+      },
+      onTaskUpdated: (workspaceId, task) => {
+        this.emitEvent({
+          eventType: "task.updated",
+          workspaceId,
+          payload: { task }
+        });
+      },
+      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title }) => {
+        const task = this.taskStore.createTask(workspace.rootPath, {
+          workspaceId: workspace.id,
+          sessionId: parentSession.id,
+          parentTaskId: parentSession.taskId,
+          kind: "subagent",
+          title: title?.trim() || "Subagent task",
+          input: taskPrompt
+        });
+        this.emitTaskUpdated(workspace.id, task);
+
+        const childSession = this.sessionStore.createSession(workspace, {
+          title: title?.trim() || `${parentSession.title} / subagent`,
+          parentSessionId: parentSession.id,
+          kind: "sidechain",
+          taskId: task.id
+        });
+
+        const linkedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+          childSessionId: childSession.id,
+          status: "running"
+        });
+        this.emitTaskUpdated(workspace.id, linkedTask);
+
+        const message = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
+          role: "user",
+          kind: "text",
+          contentText: taskPrompt
+        });
+        const updatedChildSession = this.sessionStore.updateSession(workspace.rootPath, childSession.id, {
+          latestUserPrompt: taskPrompt,
+          lastMessageAt: message.createdAt,
+          messageCount: message.sequenceNo,
+          status: "resuming"
+        });
+        this.emitEvent({
+          eventType: "session.created",
+          workspaceId: workspace.id,
+          payload: {
+            session: updatedChildSession,
+            sessions: this.sessionStore.listSessions(workspace.rootPath)
+          }
+        });
+        this.emitEvent({
+          eventType: "session.message.created",
+          workspaceId: workspace.id,
+          payload: {
+            sessionId: childSession.id,
+            message
+          }
+        });
+
+        await this.runSession({
+          workspace,
+          sessionId: childSession.id,
+          initialUserPrompt: taskPrompt,
+          resumeReason: "subagent_completion"
+        });
+
+        const childMessages = this.transcriptStore.listMessages(workspace.rootPath, childSession.id);
+        const summary =
+          [...childMessages]
+            .reverse()
+            .find((entry) => entry.role === "assistant" && entry.kind === "text")?.contentText ??
+          "Subagent completed without a final text summary.";
+
+        const completedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+          latestSummary: summary,
+          status: "completed"
+        });
+        this.emitTaskUpdated(workspace.id, completedTask);
+
+        return {
+          childSessionId: childSession.id,
+          taskId: task.id,
+          summary
+        };
       }
     });
 
@@ -141,6 +238,7 @@ export class PaopaoRuntime {
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
     const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
     const sessions = this.sessionStore.listSessions(workspace.rootPath);
+    const tasks = this.taskStore.listTasks(workspace.rootPath);
     const messages = this.transcriptStore.listMessages(workspace.rootPath, currentSession.id);
 
     this.workspaceRoots.set(workspace.id, workspace.rootPath);
@@ -150,14 +248,26 @@ export class PaopaoRuntime {
       payload: {
         workspace,
         currentSession,
-        sessions
+        sessions,
+        tasks
       }
     });
+
+    if (!this.runningSessions.has(currentSession.id) && this.shouldResumeSession(currentSession)) {
+      void this.runSession({
+        workspace,
+        sessionId: currentSession.id,
+        initialUserPrompt:
+          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.rootPath, currentSession.id),
+        resumeReason: "workspace_reopen"
+      });
+    }
 
     return {
       workspace,
       currentSession,
       sessions,
+      tasks,
       messages
     };
   }
@@ -167,7 +277,9 @@ export class PaopaoRuntime {
     const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
     const session = this.sessionStore.createSession(workspace, {
       title: input.title,
-      parentSessionId: input.parentSessionId
+      parentSessionId: input.parentSessionId,
+      kind: input.kind,
+      taskId: input.taskId
     });
     const sessions = this.sessionStore.listSessions(workspaceRoot);
 
@@ -249,7 +361,7 @@ export class PaopaoRuntime {
     }
 
     const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-      status: "running"
+      status: session.status === "waiting_user" ? "retrying" : "querying_model"
     });
     this.emitEvent({
       eventType: "session.updated",
@@ -263,6 +375,7 @@ export class PaopaoRuntime {
       contentText: content
     });
     const updatedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      latestUserPrompt: content,
       lastMessageAt: message.createdAt,
       messageCount: message.sequenceNo
     });
@@ -280,16 +393,12 @@ export class PaopaoRuntime {
       }
     });
 
-    this.runningSessions.add(input.sessionId);
-    void this.queryLoop
-      .run({
-        workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
-        sessionId: input.sessionId,
-        initialUserPrompt: content
-      })
-      .finally(() => {
-        this.runningSessions.delete(input.sessionId);
-      });
+    void this.runSession({
+      workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
+      sessionId: input.sessionId,
+      initialUserPrompt: content,
+      resumeReason: "fresh_user_message"
+    });
 
     return {
       session: updatedSession,
@@ -304,6 +413,46 @@ export class PaopaoRuntime {
     }
 
     return workspaceRoot;
+  }
+
+  private shouldResumeSession(session: {
+    status: string;
+  }): boolean {
+    return !["idle", "waiting_user", "error"].includes(session.status);
+  }
+
+  private inferLatestUserPrompt(workspaceRoot: string, sessionId: string): string {
+    const messages = this.transcriptStore.listMessages(workspaceRoot, sessionId);
+    return (
+      [...messages].reverse().find((message) => message.role === "user" && message.kind === "text")
+        ?.contentText ?? "Continue the existing session."
+    );
+  }
+
+  private emitTaskUpdated(workspaceId: string, task: TaskSnapshot): void {
+    this.emitEvent({
+      eventType: "task.updated",
+      workspaceId,
+      payload: { task }
+    });
+  }
+
+  private async runSession(input: {
+    workspace: WorkspaceSnapshot;
+    sessionId: string;
+    initialUserPrompt: string;
+    resumeReason: "fresh_user_message" | "workspace_reopen" | "subagent_completion";
+  }): Promise<void> {
+    if (this.runningSessions.has(input.sessionId)) {
+      return;
+    }
+
+    this.runningSessions.add(input.sessionId);
+    try {
+      await this.queryLoop.run(input);
+    } finally {
+      this.runningSessions.delete(input.sessionId);
+    }
   }
 
   private getWorkspaceSnapshot(workspaceId: string, workspaceRoot: string): WorkspaceSnapshot {

@@ -5,6 +5,7 @@ import type {
   RuntimeEvent,
   RuntimeStreamDelta,
   SessionSnapshot,
+  TaskSnapshot,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
@@ -26,6 +27,7 @@ export function usePaopaoRuntime() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [session, setSession] = useState<SessionSnapshot | null>(null);
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
+  const [tasks, setTasks] = useState<TaskSnapshot[]>([]);
   const [messages, setMessages] = useState<TranscriptMessageSnapshot[]>([]);
   const [streamingText, setStreamingText] = useState("");
   const [streamingToolName, setStreamingToolName] = useState<string | null>(null);
@@ -51,6 +53,7 @@ export function usePaopaoRuntime() {
     setWorkspace(result.workspace);
     setSession(result.currentSession);
     setSessions(result.sessions);
+    setTasks(result.tasks);
     setMessages(result.messages);
     resetStreamingState();
   }
@@ -84,6 +87,7 @@ export function usePaopaoRuntime() {
         setWorkspace(event.payload.workspace);
         setSession(event.payload.currentSession);
         setSessions(event.payload.sessions);
+        setTasks(event.payload.tasks);
         return;
       }
 
@@ -107,6 +111,22 @@ export function usePaopaoRuntime() {
         setSessions(event.payload.sessions);
         setMessages(event.payload.messages);
         resetStreamingState();
+        return;
+      }
+
+      if (event.eventType === "task.updated") {
+        setTasks((current) => {
+          const existingIndex = current.findIndex((item) => item.id === event.payload.task.id);
+          if (existingIndex === -1) {
+            return [event.payload.task, ...current].sort((left, right) =>
+              right.updatedAt.localeCompare(left.updatedAt)
+            );
+          }
+
+          return current
+            .map((item, index) => (index === existingIndex ? event.payload.task : item))
+            .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+        });
         return;
       }
 
@@ -209,12 +229,20 @@ export function usePaopaoRuntime() {
     }
   }
 
-  const disabled = !workspace || !session || session.status === "running" || !!busyLabel;
+  const disabledStatuses = new Set([
+    "resuming",
+    "querying_model",
+    "executing_tool",
+    "compacting",
+    "retrying"
+  ]);
+  const disabled = !workspace || !session || disabledStatuses.has(session.status) || !!busyLabel;
 
   return {
     workspace,
     session,
     sessions,
+    tasks,
     messages,
     streamingText,
     streamingToolName,

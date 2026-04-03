@@ -135,7 +135,9 @@ function buildRenderItems(
     }
 
     const isRunning =
-      sessionStatus === "running" &&
+      ["resuming", "querying_model", "executing_tool", "compacting", "retrying"].includes(
+        sessionStatus ?? ""
+      ) &&
       pendingTurn.finalMessage === null &&
       pendingTurn.userMessage.id === messages.filter((message) => message.role === "user").at(-1)?.id;
 

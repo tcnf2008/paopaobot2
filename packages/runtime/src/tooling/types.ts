@@ -9,6 +9,12 @@ export type JsonSchema =
       description?: string;
     }
   | {
+      type: "array";
+      items?: JsonSchema;
+      description?: string;
+      minItems?: number;
+    }
+  | {
       type: "string" | "integer" | "number" | "boolean";
       enum?: Array<string | number | boolean>;
       description?: string;

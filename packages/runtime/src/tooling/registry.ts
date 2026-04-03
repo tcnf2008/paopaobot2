@@ -1,8 +1,12 @@
 import type { ToolName } from "@paopao/shared";
 import { splitLeadingCommand } from "./common.ts";
 import { BashTool } from "./tools/BashTool.ts";
+import { EditTool } from "./tools/EditTool.ts";
 import { GrepTool } from "./tools/GrepTool.ts";
+import { GlobTool } from "./tools/GlobTool.ts";
 import { ReadTool } from "./tools/ReadTool.ts";
+import { SubagentTool } from "./tools/SubagentTool.ts";
+import { WriteTool } from "./tools/WriteTool.ts";
 import type {
   ModelToolDefinition,
   RuntimeToolAny,
@@ -12,7 +16,15 @@ import type {
 } from "./types.ts";
 export type { ToolCallPlan } from "./types.ts";
 
-const runtimeTools = [ReadTool, GrepTool, BashTool] satisfies RuntimeToolAny[];
+const runtimeTools = [
+  ReadTool,
+  GrepTool,
+  GlobTool,
+  EditTool,
+  WriteTool,
+  BashTool,
+  SubagentTool
+] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(
   runtimeTools.map((tool) => [tool.name, tool])

@@ -1,10 +1,11 @@
 import React from "react";
-import type { SessionSnapshot, WorkspaceSnapshot } from "@paopao/shared";
+import type { SessionSnapshot, TaskSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 
 type SidebarProps = {
   workspace: WorkspaceSnapshot | null;
   session: SessionSnapshot | null;
   sessions: SessionSnapshot[];
+  tasks: TaskSnapshot[];
   busyLabel: string | null;
   errorText: string | null;
   onOpenWorkspace: () => void;
@@ -16,6 +17,7 @@ export function Sidebar({
   workspace,
   session: currentSession,
   sessions,
+  tasks,
   busyLabel,
   errorText,
   onOpenWorkspace,
@@ -104,6 +106,9 @@ export function Sidebar({
         <div className="status-row">
           <span className={`status-dot status-${busyLabel ? "busy" : currentSession?.status ?? "idle"}`} />
           <span>{busyLabel ?? currentSession?.status ?? "idle"}</span>
+        </div>
+        <div className="detail-summary">
+          {sessions.filter((item) => item.kind === "sidechain").length} sidechains · {tasks.length} tasks
         </div>
         {errorText ? <div className="error-text">{errorText}</div> : null}
       </div>

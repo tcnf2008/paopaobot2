@@ -4,6 +4,7 @@ import type {
   SessionSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
+import { writeJsonAtomic } from "./taskStoreUtils.ts";
 
 type SessionStoreOptions = {
   dataRoot: string;
@@ -16,6 +17,10 @@ type SessionUpdate = {
   title?: string;
   status?: SessionSnapshot["status"];
   parentSessionId?: string | null;
+  taskId?: string | null;
+  latestUserPrompt?: string | null;
+  latestToolCallId?: string | null;
+  latestToolName?: SessionSnapshot["latestToolName"];
   lastMessageAt?: string | null;
   messageCount?: number;
   compactedMessageCount?: number;
@@ -26,13 +31,6 @@ type WorkspaceState = {
   currentSessionId: string | null;
   sessionIds: string[];
 };
-
-function writeJsonAtomic(filePath: string, value: unknown): void {
-  const tempPath = `${filePath}.tmp`;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(tempPath, JSON.stringify(value, null, 2));
-  fs.renameSync(tempPath, filePath);
-}
 
 export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
@@ -123,15 +121,25 @@ export class SessionStore {
 
   createSession(
     workspace: WorkspaceSnapshot,
-    input: { title?: string; parentSessionId?: string | null } = {}
+    input: {
+      title?: string;
+      parentSessionId?: string | null;
+      kind?: SessionSnapshot["kind"];
+      taskId?: string | null;
+    } = {}
   ): SessionSnapshot {
     const now = this.options.nowIso();
     const session: SessionSnapshot = {
       id: this.options.createId("session"),
       workspaceId: workspace.id,
       title: input.title?.trim() || workspace.name,
+      kind: input.kind ?? "primary",
       status: "idle",
       parentSessionId: input.parentSessionId ?? null,
+      taskId: input.taskId ?? null,
+      latestUserPrompt: null,
+      latestToolCallId: null,
+      latestToolName: null,
       lastMessageAt: null,
       messageCount: 0,
       compactedMessageCount: 0,
@@ -194,6 +202,18 @@ export class SessionStore {
       status: update.status ?? current.status,
       parentSessionId:
         update.parentSessionId === undefined ? current.parentSessionId : update.parentSessionId,
+      taskId: update.taskId === undefined ? current.taskId : update.taskId,
+      kind: current.kind,
+      latestUserPrompt:
+        update.latestUserPrompt === undefined
+          ? current.latestUserPrompt
+          : update.latestUserPrompt,
+      latestToolCallId:
+        update.latestToolCallId === undefined
+          ? current.latestToolCallId
+          : update.latestToolCallId,
+      latestToolName:
+        update.latestToolName === undefined ? current.latestToolName : update.latestToolName,
       lastMessageAt:
         update.lastMessageAt === undefined ? current.lastMessageAt : update.lastMessageAt,
       messageCount: update.messageCount ?? current.messageCount,

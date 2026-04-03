@@ -1,18 +1,27 @@
 import type {
   SessionCompactionSnapshot,
   SessionSnapshot,
+  TaskSnapshot,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
-import { buildQueryTurnPrompt, deriveCompactionSummary, type QueryProtocolMessage } from "../planning/prompt.ts";
-import { executeToolPlan, planToolPrompt } from "../tooling/registry.ts";
+import {
+  buildQueryTurnPrompt,
+  deriveCompactionSummary,
+  deriveStructuredCompaction,
+  type QueryProtocolMessage
+} from "../planning/prompt.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
+import { TaskStore } from "../persistence/TaskStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
+import { planToolPrompt } from "../tooling/registry.ts";
+import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import type {
   EvaluateTurnInput,
+  QueryLoopResumeReason,
   QueryLoopTurnEvaluation
 } from "./types.ts";
 
@@ -20,6 +29,7 @@ type QueryLoopOptions = {
   modelGateway: ModelGateway;
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
+  taskStore: TaskStore;
   logger: Logger;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -32,12 +42,24 @@ type QueryLoopOptions = {
     sessionId: string,
     event: QueryTurnStreamEvent
   ) => void;
+  onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
+  spawnSubagent: (input: {
+    workspace: WorkspaceSnapshot;
+    parentSession: SessionSnapshot;
+    taskPrompt: string;
+    title?: string;
+  }) => Promise<{
+    childSessionId: string;
+    taskId: string;
+    summary: string;
+  }>;
 };
 
 type RunInput = {
   workspace: WorkspaceSnapshot;
   sessionId: string;
   initialUserPrompt: string;
+  resumeReason?: QueryLoopResumeReason;
 };
 
 export class QueryLoop {
@@ -47,12 +69,40 @@ export class QueryLoop {
 
   private static readonly COMPACTION_RETAIN_RECENT = 12;
 
-  constructor(private readonly options: QueryLoopOptions) {}
+  private static readonly MODEL_RETRY_LIMIT = 2;
+
+  private readonly toolPipeline: ToolExecutionPipeline;
+
+  constructor(private readonly options: QueryLoopOptions) {
+    this.toolPipeline = new ToolExecutionPipeline({
+      logger: options.logger.child({ component: "tool-pipeline" }),
+      sessionStore: options.sessionStore,
+      transcriptStore: options.transcriptStore,
+      taskStore: options.taskStore,
+      onSessionUpdated: options.onSessionUpdated,
+      onMessageCreated: options.onMessageCreated,
+      onTaskUpdated: options.onTaskUpdated,
+      spawnSubagent: options.spawnSubagent
+    });
+  }
 
   async run(input: RunInput): Promise<void> {
+    let modelRetryCount = 0;
+
     try {
       for (let iteration = 1; iteration <= QueryLoop.MAX_ITERATIONS; iteration += 1) {
         const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
+        const repairedMessages = this.toolPipeline.repairTranscript(input.workspace, input.sessionId);
+        if (repairedMessages.length > 0) {
+          this.updateSession(input.workspace, session.id, {
+            status: "retrying",
+            lastMessageAt: repairedMessages.at(-1)?.createdAt ?? session.lastMessageAt,
+            messageCount:
+              repairedMessages.at(-1)?.sequenceNo ??
+              this.options.transcriptStore.listMessages(input.workspace.rootPath, input.sessionId).length
+          });
+        }
+
         const compaction = this.options.transcriptStore.readCompaction(
           input.workspace.rootPath,
           input.sessionId
@@ -63,6 +113,7 @@ export class QueryLoop {
         );
 
         await this.compactTranscriptIfNeeded(input.workspace, session, messages, compaction);
+
         const refreshedSession = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
         const refreshedCompaction = this.options.transcriptStore.readCompaction(
           input.workspace.rootPath,
@@ -73,22 +124,50 @@ export class QueryLoop {
           input.sessionId,
           refreshedCompaction
         );
+
+        this.updateSession(input.workspace, refreshedSession.id, {
+          status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
+        });
+
+        const activeTask = refreshedSession.taskId
+          ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
+          : null;
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
           iterationNo: iteration,
+          session: refreshedSession,
+          activeTask,
           transcriptMessages: this.toQueryProtocolMessages(visibleMessages),
-          compaction: refreshedCompaction
+          compaction: refreshedCompaction,
+          contextNotes: this.buildContextNotes(refreshedSession, activeTask)
         });
 
         let decision = null;
-        if (this.options.modelGateway.hasQueryTurn) {
-          decision = await this.options.modelGateway.runQueryTurn({
-            prompt,
-            workspaceRoot: input.workspace.rootPath,
-            onStreamEvent: (event) => {
-              this.options.onStreamEvent(input.workspace.id, input.sessionId, event);
-            }
-          });
+        try {
+          if (this.options.modelGateway.hasQueryTurn) {
+            decision = await this.options.modelGateway.runQueryTurn({
+              prompt,
+              workspaceRoot: input.workspace.rootPath,
+              onStreamEvent: (event) => {
+                this.options.onStreamEvent(input.workspace.id, input.sessionId, event);
+              }
+            });
+          }
+          modelRetryCount = 0;
+        } catch (error) {
+          modelRetryCount += 1;
+          this.options.logger.warn(
+            { err: error, sessionId: input.sessionId, modelRetryCount },
+            "Model turn failed"
+          );
+          if (modelRetryCount <= QueryLoop.MODEL_RETRY_LIMIT) {
+            this.updateSession(input.workspace, refreshedSession.id, {
+              status: "retrying"
+            });
+            continue;
+          }
+
+          throw error;
         }
 
         const evaluation = this.evaluateTurn({
@@ -99,11 +178,12 @@ export class QueryLoop {
                   workspaceRoot: input.workspace.rootPath
                 })
               : null,
-          lastUserPrompt: input.initialUserPrompt
+          lastUserPrompt: input.initialUserPrompt,
+          iterationNo: iteration
         });
 
         if (evaluation.transition === "continue_with_tool") {
-          await this.executeToolTransition(input.workspace, refreshedSession, evaluation.execution);
+          await this.toolPipeline.execute(input.workspace, refreshedSession, evaluation.execution);
           continue;
         }
 
@@ -180,17 +260,37 @@ export class QueryLoop {
       Math.max(0, uncompactedMessages.length - QueryLoop.COMPACTION_RETAIN_RECENT)
     );
     if (messagesToCompact.length === 0) {
-      this.updateSession(workspace, session.id, { status: "running" });
+      this.updateSession(workspace, session.id, { status: "retrying" });
       return;
     }
 
     const summaryText = deriveCompactionSummary(messagesToCompact);
+    const structuredSummary = deriveStructuredCompaction(messagesToCompact);
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
       summaryText: existingCompaction
         ? `${existingCompaction.summaryText}\n\n${summaryText}`
         : summaryText,
+      summaryVersion: 2,
+      structuredSummary: existingCompaction
+        ? {
+            facts: [...existingCompaction.structuredSummary.facts, ...structuredSummary.facts].slice(-12),
+            completedActions: [
+              ...existingCompaction.structuredSummary.completedActions,
+              ...structuredSummary.completedActions
+            ].slice(-12),
+            openQuestions: [
+              ...existingCompaction.structuredSummary.openQuestions,
+              ...structuredSummary.openQuestions
+            ].slice(-12),
+            filesTouched: [
+              ...existingCompaction.structuredSummary.filesTouched,
+              ...structuredSummary.filesTouched
+            ].slice(-12),
+            taskState: [...existingCompaction.structuredSummary.taskState, ...structuredSummary.taskState].slice(-12)
+          }
+        : structuredSummary,
       createdAt: new Date().toISOString()
     };
     this.options.transcriptStore.writeCompaction(workspace.rootPath, compaction);
@@ -199,11 +299,13 @@ export class QueryLoop {
       kind: "summary",
       contentText: "Transcript compacted for model context.",
       contentJson: {
-        upToSequenceNo: compaction.upToSequenceNo
+        upToSequenceNo: compaction.upToSequenceNo,
+        summaryVersion: compaction.summaryVersion,
+        structuredSummary: compaction.structuredSummary
       }
     });
     this.updateSession(workspace, session.id, {
-      status: "running",
+      status: "retrying",
       lastMessageAt: summaryMessage.createdAt,
       compactedMessageCount: compaction.upToSequenceNo,
       messageCount: messages.length + 1
@@ -240,7 +342,10 @@ export class QueryLoop {
     if (!assistantText) {
       return {
         transition: "await_user",
-        assistantText: "I need a more specific instruction or a concrete command to continue.",
+        assistantText:
+          input.iterationNo > 1
+            ? "I reached a state where I need more specific guidance to continue."
+            : "I need a more specific instruction or a concrete command to continue.",
         trace
       };
     }
@@ -264,74 +369,30 @@ export class QueryLoop {
     };
   }
 
-  private async executeToolTransition(
-    workspace: WorkspaceSnapshot,
+  private buildContextNotes(
     session: SessionSnapshot,
-    execution: {
-      plan: ReturnType<typeof planToolPrompt> extends infer T ? Exclude<T, null> : never;
-      toolCallId: string;
-      assistantText: string | null;
-      trace: unknown;
+    activeTask: TaskSnapshot | null
+  ): string[] {
+    const notes: string[] = [];
+
+    if (activeTask) {
+      notes.push(
+        [
+          `Task kind: ${activeTask.kind}.`,
+          `Task status: ${activeTask.status}.`,
+          `Task input: ${activeTask.input}.`,
+          activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null
+        ]
+          .filter(Boolean)
+          .join(" ")
+      );
     }
-  ): Promise<void> {
-    const toolUseMessage = this.appendMessage(workspace, session.id, {
-      role: "assistant",
-      kind: "tool_use",
-      contentText: execution.assistantText ?? `Calling ${execution.plan.toolName}: ${execution.plan.inputSummary}`,
-      contentJson: {
-        toolCallId: execution.toolCallId,
-        toolName: execution.plan.toolName,
-        input: execution.plan.input,
-        inputSummary: execution.plan.inputSummary,
-        trace: execution.trace ?? null
-      }
-    });
 
-    this.updateSession(workspace, session.id, {
-      lastMessageAt: toolUseMessage.createdAt,
-      status: "running",
-      messageCount: toolUseMessage.sequenceNo
-    });
-
-    try {
-      const result = await executeToolPlan(execution.plan, {
-        workspaceRoot: workspace.rootPath
-      });
-
-      const toolResultMessage = this.appendMessage(workspace, session.id, {
-        role: "tool",
-        kind: "tool_result",
-        contentText: result.preview,
-        contentJson: {
-          toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName,
-          llmContent: result.llmContent
-        }
-      });
-
-      this.updateSession(workspace, session.id, {
-        lastMessageAt: toolResultMessage.createdAt,
-        status: "running",
-        messageCount: toolResultMessage.sequenceNo
-      });
-    } catch (error) {
-      const errorMessage = this.appendMessage(workspace, session.id, {
-        role: "tool",
-        kind: "error",
-        contentText:
-          error instanceof Error ? error.message : `Tool ${execution.plan.toolName} failed.`,
-        contentJson: {
-          toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName
-        }
-      });
-
-      this.updateSession(workspace, session.id, {
-        lastMessageAt: errorMessage.createdAt,
-        status: "running",
-        messageCount: errorMessage.sequenceNo
-      });
+    if (session.kind === "sidechain" && session.parentSessionId) {
+      notes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
     }
+
+    return notes;
   }
 
   private getVisibleTranscript(
@@ -440,6 +501,8 @@ export class QueryLoop {
       title?: string;
       messageCount?: number;
       compactedMessageCount?: number;
+      latestToolCallId?: string | null;
+      latestToolName?: SessionSnapshot["latestToolName"];
     }
   ): SessionSnapshot {
     const nextSession = this.options.sessionStore.updateSession(workspace.rootPath, sessionId, update);
@@ -454,10 +517,22 @@ export class QueryLoop {
     status: SessionSnapshot["status"]
   ): void {
     const finalMessages = this.options.transcriptStore.listMessages(workspace.rootPath, session.id);
-    this.updateSession(workspace, session.id, {
+    const finalAssistant = [...finalMessages]
+      .reverse()
+      .find((message) => message.role === "assistant" && ["text", "status", "error"].includes(message.kind));
+    const updatedSession = this.updateSession(workspace, session.id, {
       status,
       lastMessageAt,
       messageCount: finalMessages.length
     });
+
+    if (updatedSession.taskId) {
+      const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId, {
+        latestSummary: finalAssistant?.contentText ?? null,
+        status: status === "error" ? "failed" : status === "idle" ? "completed" : "running",
+        errorText: status === "error" ? finalAssistant?.contentText ?? "Task failed." : null
+      });
+      this.options.onTaskUpdated(workspace.id, task);
+    }
   }
 }
