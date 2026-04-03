@@ -40,6 +40,8 @@ nvm install
 nvm use
 pnpm install --frozen-lockfile
 pnpm dev
+
+pnpm start:app
 ```
 
 更多说明见 [开发环境搭建](./docs/development-environment.md)。
