@@ -111,6 +111,7 @@ export class HarnessRunner {
 
   resumeTask(input: { taskId: string; userInput?: string }): TaskCommandResult {
     const prepared = this.recoveryManager.prepareResume(input.taskId, input.userInput);
+    const trimmedUserInput = input.userInput?.trim();
 
     this.logger.info(
       {
@@ -122,6 +123,18 @@ export class HarnessRunner {
       "Resume requested"
     );
     this.commitPipeline.queueTask(input.taskId);
+
+    if (trimmedUserInput) {
+      this.commitPipeline.publishConversationMessage({
+        workspaceId: prepared.execution.workspaceId,
+        conversationId: prepared.checkpoint.conversationId,
+        taskId: input.taskId,
+        role: "user",
+        messageType: "text",
+        contentText: trimmedUserInput
+      });
+    }
+
     const resumed = this.commitPipeline.resumeRun({
       taskId: input.taskId,
       runId: prepared.taskRunId,
@@ -250,26 +263,29 @@ export class HarnessRunner {
         this.persistence.emitEvent({
           eventType: "task.step.updated",
           workspaceId: input.workspaceId,
-            payload: { step: completedFailedToolStep }
+          payload: { step: completedFailedToolStep }
         });
       } else if (
         error instanceof LoopControllerExecutionError &&
-        error.context.planStepId &&
-        error.context.plannerPromptPackage
+        error.context.assistantTurnStepId &&
+        error.context.agentTurnPromptPackage
       ) {
-        const failedPlanStep = this.persistence.updateStep(error.context.planStepId, {
+        const failedAssistantTurnStep = this.persistence.updateStep(
+          error.context.assistantTurnStepId,
+          {
           status: "failed",
           outputPreview: errorText,
           outputData: {
-            planner_status: error.context.plannerStatusLine,
-            available_tools: error.context.plannerPromptPackage.availableToolNames,
-            planner_trace: error.context.plannerTrace
+            agent_turn_status: error.context.agentTurnStatusLine,
+            available_tools: error.context.agentTurnPromptPackage.availableToolNames,
+            agent_turn_trace: error.context.agentTurnTrace
           }
-        });
+          }
+        );
         this.persistence.emitEvent({
           eventType: "task.step.updated",
           workspaceId: input.workspaceId,
-          payload: { step: failedPlanStep }
+          payload: { step: failedAssistantTurnStep }
         });
       }
 

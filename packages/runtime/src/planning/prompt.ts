@@ -9,7 +9,7 @@ export type HarnessTranscriptMessage =
   | {
       role: "assistant";
       content: string | null;
-      tool_calls: Array<{
+      tool_calls?: Array<{
         id: string;
         type: "function";
         function: {
@@ -24,7 +24,7 @@ export type HarnessTranscriptMessage =
       content: string;
     };
 
-export type PlannerPromptPackage = {
+export type AgentTurnPromptPackage = {
   systemPrompt: string;
   userPrompt: string;
   iterationNo: number;
@@ -35,10 +35,10 @@ export type PlannerPromptPackage = {
   transcriptDebugText: string;
 };
 
-function buildPlannerSystemPrompt(toolNames: string[]): string {
+function buildAgentTurnSystemPrompt(toolNames: string[], workspaceRoot: string): string {
   return [
-    "You are the planning layer for paopaobot.",
-    "Your job is to choose the single best tool call for the user's immediate request.",
+    "You are the assistant execution layer for paopaobot.",
+    "Your job is to decide the next best assistant turn for the user's immediate request.",
     "Prefer direct tool execution over narration.",
     "Only use a tool when its parameters can be filled precisely from the request and current workspace context.",
     "Return at most one tool call.",
@@ -47,79 +47,35 @@ function buildPlannerSystemPrompt(toolNames: string[]): string {
     "Use Grep for searching across files before reading them.",
     "Use Bash for shell, git, build, test, and other terminal-native operations.",
     "If the request cannot be satisfied by one of the available tools, return no tool call.",
+    `Workspace root: ${workspaceRoot}.`,
     `Available tools: ${toolNames.join(", ")}.`
   ].join("\n");
 }
 
-export function buildPlannerPromptPackage(input: {
+export function buildAgentTurnPromptPackage(input: {
   userPrompt: string;
   workspaceRoot: string;
   iterationNo: number;
-  priorToolResults: Array<{
-    toolCallId: string;
-    toolName: string;
-    toolInputJson: string;
-    toolInputSummary: string;
-    toolPreview: string;
-    toolLlmContent: Record<string, unknown>;
-    outputArtifactId: string | null;
-  }>;
-}): PlannerPromptPackage {
+  transcriptMessages: HarnessTranscriptMessage[];
+}): AgentTurnPromptPackage {
   const tools = getModelToolDefinitions();
   const availableToolNames = tools.map((tool) => tool.name);
   const transcriptDebugText =
-    input.priorToolResults.length === 0
-      ? "No previous tool results yet."
-      : input.priorToolResults
-          .map(
-            (toolResult, index) =>
-              `Step ${index + 1}: ${toolResult.toolName}\nInput: ${toolResult.toolInputSummary}\nPreview:\n${toolResult.toolPreview}`
-          )
+    input.transcriptMessages.length === 0
+      ? "No transcript messages yet."
+      : input.transcriptMessages
+          .map((message, index) => `${index + 1}. ${message.role}`)
           .join("\n\n");
   const transcriptMessages: HarnessTranscriptMessage[] = [
     {
       role: "system",
-      content: buildPlannerSystemPrompt(availableToolNames)
+      content: buildAgentTurnSystemPrompt(availableToolNames, input.workspaceRoot)
     },
-    {
-      role: "user",
-      content: [`Workspace root: ${input.workspaceRoot}`, "", `User request: ${input.userPrompt}`].join("\n")
-    },
-    ...input.priorToolResults.flatMap((toolResult) => [
-      {
-        role: "assistant" as const,
-        content: null,
-        tool_calls: [
-          {
-            id: toolResult.toolCallId,
-            type: "function" as const,
-            function: {
-              name: toolResult.toolName,
-              arguments: toolResult.toolInputJson
-            }
-          }
-        ]
-      },
-      {
-        role: "tool" as const,
-        tool_call_id: toolResult.toolCallId,
-        content: JSON.stringify(
-          {
-            tool_name: toolResult.toolName,
-            tool_input_summary: toolResult.toolInputSummary,
-            tool_preview: toolResult.toolPreview,
-            tool_result: toolResult.toolLlmContent,
-            output_artifact_id: toolResult.outputArtifactId
-          },
-          null,
-          2
-        )
-      }
-    ])
+    ...input.transcriptMessages
   ];
 
   return {
-    systemPrompt: buildPlannerSystemPrompt(availableToolNames),
+    systemPrompt: buildAgentTurnSystemPrompt(availableToolNames, input.workspaceRoot),
     userPrompt: input.userPrompt,
     iterationNo: input.iterationNo,
     tools,
@@ -138,6 +94,6 @@ export function buildPlannerPromptPackage(input: {
   };
 }
 
-export function summarizePlannerPromptPackage(promptPackage: PlannerPromptPackage): string {
-  return `Planner loaded ${promptPackage.tools.length} tools: ${promptPackage.availableToolNames.join(", ")}`;
+export function summarizeAgentTurnPromptPackage(promptPackage: AgentTurnPromptPackage): string {
+  return `Assistant turn loaded ${promptPackage.tools.length} tools: ${promptPackage.availableToolNames.join(", ")}`;
 }

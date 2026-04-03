@@ -1,8 +1,11 @@
 import type { TaskRunSnapshot } from "@paopao/shared";
 import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
-import type { PlannerTrace } from "../model/types.ts";
-import { summarizePlannerPromptPackage, type PlannerPromptPackage } from "../planning/prompt.ts";
+import type { AgentTurnTrace } from "../model/types.ts";
+import {
+  summarizeAgentTurnPromptPackage,
+  type AgentTurnPromptPackage
+} from "../planning/prompt.ts";
 import {
   executeToolPlan,
   planToolPrompt,
@@ -34,10 +37,10 @@ type LoopControllerResult =
     };
 
 type LoopControllerFailureContext = {
-  planStepId: string | null;
-  plannerPromptPackage: PlannerPromptPackage | null;
-  plannerTrace: PlannerTrace | null;
-  plannerStatusLine: string;
+  assistantTurnStepId: string | null;
+  agentTurnPromptPackage: AgentTurnPromptPackage | null;
+  agentTurnTrace: AgentTurnTrace | null;
+  agentTurnStatusLine: string;
   toolPlan: ToolCallPlan | null;
   toolStepId: string | null;
   invocationId: string | null;
@@ -79,10 +82,10 @@ export class LoopController {
     taskRun: TaskRunSnapshot;
     workspaceRoot: string;
   }): Promise<LoopControllerResult> {
-    let planStepId: string | null = null;
-    let plannerPromptPackage: PlannerPromptPackage | null = null;
-    let plannerTrace: PlannerTrace | null = null;
-    let plannerStatusLine = "Planner: local parser";
+    let assistantTurnStepId: string | null = null;
+    let agentTurnPromptPackage: AgentTurnPromptPackage | null = null;
+    let agentTurnTrace: AgentTurnTrace | null = null;
+    let agentTurnStatusLine = "Assistant turn: local parser";
     let toolPlan: ToolCallPlan | null = null;
     let toolStepId: string | null = null;
     let invocationId: string | null = null;
@@ -100,7 +103,7 @@ export class LoopController {
       ) {
         this.commitPipeline.updateRunPhase(input.workspaceId, input.taskRun.id, "model_turn");
 
-        const planStep = this.persistence.createStep({
+        const assistantTurnStep = this.persistence.createStep({
           taskId: input.taskId,
           taskRunId: input.taskRun.id,
           stepIndex: nextStepIndex,
@@ -110,53 +113,58 @@ export class LoopController {
               ? "Run assistant turn and choose the next action"
               : `Run next assistant turn (${iteration})`
         });
-        planStepId = planStep.id;
+        assistantTurnStepId = assistantTurnStep.id;
         nextStepIndex += 1;
 
         this.persistence.emitEvent({
           eventType: "task.step.created",
           workspaceId: input.workspaceId,
-          payload: { step: planStep }
+          payload: { step: assistantTurnStep }
         });
 
         toolPlan = null;
         toolStepId = null;
         invocationId = null;
         toolUseId = null;
-        plannerTrace = null;
+        agentTurnTrace = null;
         harnessFinalText = null;
-        plannerPromptPackage = this.contextBuilder.buildPlannerContext({
-          userPrompt: input.prompt,
+        const transcriptMessages = this.persistence.getTaskTranscriptMessages({
+          conversationId: input.conversationId,
+          taskId: input.taskId
+        });
+        agentTurnPromptPackage = this.contextBuilder.buildAgentTurnContext({
+          fallbackUserPrompt: input.prompt,
           workspaceRoot: input.workspaceRoot,
           iterationNo: iteration,
-          priorToolResults: completedToolRuns
+          transcriptMessages
         });
 
         let plannedToolCallId: string | null = null;
 
-        if (this.modelGateway.hasPlanner) {
+        if (this.modelGateway.hasAgentTurn) {
           try {
-            const plannerDecision = await this.modelGateway.planWithTools({
-              promptPackage: plannerPromptPackage,
+            const assistantTurnDecision = await this.modelGateway.runAgentTurn({
+              promptPackage: agentTurnPromptPackage,
               workspaceRoot: input.workspaceRoot
             });
 
-            if (plannerDecision) {
-              plannerTrace = plannerDecision.trace;
+            if (assistantTurnDecision) {
+              agentTurnTrace = assistantTurnDecision.trace;
 
-              if (plannerDecision.plan) {
-                toolPlan = plannerDecision.plan;
-                plannedToolCallId = plannerDecision.toolCallId;
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel}`;
-              } else if (plannerDecision.assistantText?.trim()) {
-                harnessFinalText = plannerDecision.assistantText.trim();
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned final text`;
+              if (assistantTurnDecision.plan) {
+                toolPlan = assistantTurnDecision.plan;
+                plannedToolCallId = assistantTurnDecision.toolCallId;
+                agentTurnStatusLine = `Assistant turn: ${assistantTurnDecision.turnLabel}`;
+              } else if (assistantTurnDecision.assistantText?.trim()) {
+                harnessFinalText = assistantTurnDecision.assistantText.trim();
+                agentTurnStatusLine = `Assistant turn: ${assistantTurnDecision.turnLabel} returned final text`;
               } else {
-                plannerStatusLine = `Planner: ${plannerDecision.plannerLabel} returned no tool call`;
+                agentTurnStatusLine =
+                  `Assistant turn: ${assistantTurnDecision.turnLabel} returned no tool call`;
               }
             }
           } catch (error) {
-            plannerStatusLine = `Planner: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
+            agentTurnStatusLine = `Assistant turn: LLM unavailable, fell back to local parser (${error instanceof Error ? error.message : "unknown error"})`;
           }
         }
 
@@ -167,11 +175,11 @@ export class LoopController {
         }
 
         if (!toolPlan) {
-          const completedPlanStep = this.persistence.updateStep(planStep.id, {
+          const completedAssistantTurnStep = this.persistence.updateStep(assistantTurnStep.id, {
             status: "succeeded",
             outputPreview: [
-              summarizePlannerPromptPackage(plannerPromptPackage),
-              plannerStatusLine,
+              summarizeAgentTurnPromptPackage(agentTurnPromptPackage),
+              agentTurnStatusLine,
               harnessFinalText
                 ? "Model returned final text. Stop the loop."
                 : completedToolRuns.length > 0
@@ -179,11 +187,11 @@ export class LoopController {
                   : "No tool call selected."
             ].join("\n"),
             outputData: {
-              planner_status: plannerStatusLine,
-              available_tools: plannerPromptPackage.availableToolNames,
+              agent_turn_status: agentTurnStatusLine,
+              available_tools: agentTurnPromptPackage.availableToolNames,
               selected_tool_name: null,
               selected_input_json: null,
-              planner_trace: plannerTrace,
+              agent_turn_trace: agentTurnTrace,
               final_text: harnessFinalText
             }
           });
@@ -191,7 +199,7 @@ export class LoopController {
           this.persistence.emitEvent({
             eventType: "task.step.updated",
             workspaceId: input.workspaceId,
-            payload: { step: completedPlanStep }
+            payload: { step: completedAssistantTurnStep }
           });
 
           if (completedToolRuns.length === 0 && !harnessFinalText) {
@@ -204,26 +212,26 @@ export class LoopController {
           break;
         }
 
-        const completedPlanStep = this.persistence.updateStep(planStep.id, {
+        const completedAssistantTurnStep = this.persistence.updateStep(assistantTurnStep.id, {
           status: "succeeded",
           outputPreview: [
-            summarizePlannerPromptPackage(plannerPromptPackage),
-            plannerStatusLine,
+            summarizeAgentTurnPromptPackage(agentTurnPromptPackage),
+            agentTurnStatusLine,
             `Planned ${toolPlan.toolName}: ${toolPlan.inputSummary}`
           ].join("\n"),
           outputData: {
-            planner_status: plannerStatusLine,
-            available_tools: plannerPromptPackage.availableToolNames,
+            agent_turn_status: agentTurnStatusLine,
+            available_tools: agentTurnPromptPackage.availableToolNames,
             selected_tool_name: toolPlan.toolName,
             selected_input_json: toolPlan.inputJson,
-            planner_trace: plannerTrace
+            agent_turn_trace: agentTurnTrace
           }
         });
 
         this.persistence.emitEvent({
           eventType: "task.step.updated",
           workspaceId: input.workspaceId,
-          payload: { step: completedPlanStep }
+          payload: { step: completedAssistantTurnStep }
         });
 
         this.commitPipeline.updateRunPhase(input.workspaceId, input.taskRun.id, "executing");
@@ -257,6 +265,23 @@ export class LoopController {
         });
         invocationId = invocation.id;
         toolUseId = invocation.toolUseId;
+
+        this.commitPipeline.publishConversationMessage({
+          workspaceId: input.workspaceId,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          role: "assistant",
+          messageType: "tool_use",
+          contentText: `Calling ${toolPlan.toolName}: ${toolPlan.inputSummary}`,
+          contentJson: {
+            toolCallId: plannedToolCallId ?? invocation.toolUseId,
+            toolName: toolPlan.toolName,
+            arguments: toolPlan.input,
+            inputSummary: toolPlan.inputSummary,
+            decisionSource: plannedToolCallId ? "model" : "local_fallback"
+          }
+        });
+
         this.logger.info(
           {
             taskId: input.taskId,
@@ -304,6 +329,21 @@ export class LoopController {
           payload: { step: completedToolStep }
         });
 
+        this.commitPipeline.publishConversationMessage({
+          workspaceId: input.workspaceId,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          role: "tool",
+          messageType: "tool_result",
+          contentText: toolResult.preview,
+          contentJson: {
+            toolCallId: plannedToolCallId ?? invocation.toolUseId,
+            toolName: toolPlan.toolName,
+            toolResult: toolResult.llmContent,
+            outputArtifactId: completedInvocation.invocation.outputArtifactId
+          }
+        });
+
         completedToolRuns.push({
           toolCallId: plannedToolCallId ?? invocation.toolUseId,
           toolName: toolPlan.toolName,
@@ -324,7 +364,7 @@ export class LoopController {
           "Tool execution completed"
         );
 
-        if (!this.modelGateway.hasPlanner) {
+        if (!this.modelGateway.hasAgentTurn) {
           break;
         }
       }
@@ -332,10 +372,10 @@ export class LoopController {
       throw new LoopControllerExecutionError(
         error instanceof Error ? error.message : "Tool execution failed.",
         {
-          planStepId,
-          plannerPromptPackage,
-          plannerTrace,
-          plannerStatusLine,
+          assistantTurnStepId,
+          agentTurnPromptPackage,
+          agentTurnTrace,
+          agentTurnStatusLine,
           toolPlan,
           toolStepId,
           invocationId,

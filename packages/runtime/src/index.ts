@@ -178,6 +178,7 @@ export class PaopaoRuntime {
     const persistenceAdapter: HarnessPersistenceAdapter = {
       getWorkspaceRoot: (workspaceId) => this.taskQueryStore.getWorkspaceRoot(workspaceId),
       getTaskExecutionRecord: (taskId) => this.taskQueryStore.getTaskExecutionRecord(taskId),
+      getTaskTranscriptMessages: (input) => this.taskQueryStore.getTaskTranscriptMessages(input),
       getNextStepIndex: (taskRunId) => this.taskQueryStore.getNextStepIndex(taskRunId),
       queueTask: (taskId, triggerSource) => this.taskCommandStore.queueTask(taskId, triggerSource),
       markTaskRunning: (taskId) => this.taskCommandStore.markTaskRunning(taskId),
@@ -267,9 +268,16 @@ export class PaopaoRuntime {
       throw new Error("Message content is required.");
     }
 
+    const queuedTask = this.taskCommandStore.createTask({
+      workspaceId: input.workspaceId,
+      conversationId: input.conversationId,
+      goal: content,
+      title: displayTitle(content)
+    });
+
     const userMessage = this.taskCommandStore.insertConversationMessage({
       conversationId: input.conversationId,
-      taskId: null,
+      taskId: queuedTask.id,
       role: "user",
       messageType: "text",
       contentText: content
@@ -278,6 +286,7 @@ export class PaopaoRuntime {
       {
         workspaceId: input.workspaceId,
         conversationId: input.conversationId,
+        taskId: queuedTask.id,
         content
       },
       "Received chat message"
@@ -289,13 +298,6 @@ export class PaopaoRuntime {
       payload: {
         message: userMessage
       }
-    });
-
-    const queuedTask = this.taskCommandStore.createTask({
-      workspaceId: input.workspaceId,
-      conversationId: input.conversationId,
-      goal: content,
-      title: displayTitle(content)
     });
 
     this.emitEvent({

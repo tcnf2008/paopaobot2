@@ -180,6 +180,34 @@ export class TaskQueryStore {
     return rows.map(mapMessage);
   }
 
+  getTaskTranscriptMessages(input: {
+    conversationId: string;
+    taskId: string;
+  }): ConversationMessageSnapshot[] {
+    const rows = this.db
+      .prepare(
+        `
+          SELECT
+            id,
+            conversation_id,
+            task_id,
+            sequence_no,
+            role,
+            message_type,
+            content_text,
+            content_json,
+            created_at
+          FROM conversation_messages
+          WHERE conversation_id = ?
+            AND task_id = ?
+          ORDER BY sequence_no ASC
+        `
+      )
+      .all(input.conversationId, input.taskId) as MessageRow[];
+
+    return rows.map(mapMessage);
+  }
+
   listTasks(input: TaskListInput): TaskSummary[] {
     const rows = this.db
       .prepare(

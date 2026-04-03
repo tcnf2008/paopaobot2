@@ -1,8 +1,8 @@
-import type { HarnessTranscriptMessage, PlannerPromptPackage } from "../planning/prompt.ts";
+import type { HarnessTranscriptMessage, AgentTurnPromptPackage } from "../planning/prompt.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
 import type { AssistantSummaryPromptPackage } from "../summary/prompt.ts";
 
-export type PlannerRequestSummary = {
+export type AgentTurnRequestSummary = {
   provider: string;
   model: string;
   baseUrl: string;
@@ -17,35 +17,35 @@ export type PlannerRequestSummary = {
   transcriptMessages: HarnessTranscriptMessage[];
 };
 
-export type PlannerResponseSummary = {
+export type AgentTurnResponseSummary = {
   finishReason: string | null;
   assistantText: string | null;
   selectedToolName: string | null;
   selectedArgumentsJson: string | null;
 };
 
-export type PlannerTrace = {
-  request: PlannerRequestSummary;
-  response: PlannerResponseSummary;
+export type AgentTurnTrace = {
+  request: AgentTurnRequestSummary;
+  response: AgentTurnResponseSummary;
 };
 
-export type PlannerDecision = {
+export type AgentTurnDecision = {
   plan: ToolCallPlan | null;
-  plannerLabel: string;
+  turnLabel: string;
   finishReason: string | null;
   assistantText: string | null;
   toolCallId: string | null;
-  trace: PlannerTrace;
+  trace: AgentTurnTrace;
 };
 
-export type PlannerProviderRequest = {
-  promptPackage: PlannerPromptPackage;
+export type AgentTurnProviderRequest = {
+  promptPackage: AgentTurnPromptPackage;
   workspaceRoot: string;
 };
 
-export interface PlannerProvider {
+export interface AgentTurnProvider {
   readonly label: string;
-  plan(input: PlannerProviderRequest): Promise<PlannerDecision>;
+  runTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision>;
 }
 
 export type SummaryRequestSummary = {

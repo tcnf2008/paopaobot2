@@ -194,7 +194,7 @@ export class CommitPipeline {
       conversationId: input.conversationId,
       taskId: input.taskId,
       role: "assistant",
-      messageType: "summary",
+      messageType: "text",
       contentText: input.summaryText
     });
   }
@@ -234,7 +234,7 @@ export class CommitPipeline {
       conversationId: input.conversationId,
       taskId: input.taskId,
       role: "assistant",
-      messageType: "summary",
+      messageType: "text",
       contentText: `Task failed.\n${input.errorText}`
     });
   }

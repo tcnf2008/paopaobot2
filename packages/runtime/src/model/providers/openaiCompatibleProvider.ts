@@ -1,9 +1,9 @@
 import type { ToolName } from "@paopao/shared";
 import type {
-  PlannerProvider,
-  PlannerDecision,
-  PlannerProviderRequest,
-  PlannerTrace,
+  AgentTurnProvider,
+  AgentTurnDecision,
+  AgentTurnProviderRequest,
+  AgentTurnTrace,
   SummaryDecision,
   SummaryProvider,
   SummaryProviderRequest,
@@ -12,7 +12,7 @@ import type {
 import { createToolPlanFromInput, getToolByName } from "../../tooling/registry.ts";
 import type { HarnessTranscriptMessage } from "../../planning/prompt.ts";
 
-export type OpenAICompatiblePlannerConfig = {
+export type OpenAICompatibleAgentTurnConfig = {
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -60,9 +60,9 @@ function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-export function readOpenAICompatiblePlannerConfig(
-  overrides: Partial<OpenAICompatiblePlannerConfig> = {}
-): OpenAICompatiblePlannerConfig | null {
+export function readOpenAICompatibleAgentTurnConfig(
+  overrides: Partial<OpenAICompatibleAgentTurnConfig> = {}
+): OpenAICompatibleAgentTurnConfig | null {
   const baseUrl = overrides.baseUrl ?? process.env.PAOPAO_LLM_BASE_URL ?? "";
   const apiKey = overrides.apiKey ?? process.env.PAOPAO_LLM_API_KEY ?? "";
   const model = overrides.model ?? process.env.PAOPAO_LLM_MODEL ?? "";
@@ -80,15 +80,15 @@ export function readOpenAICompatiblePlannerConfig(
   };
 }
 
-export class OpenAICompatiblePlannerProvider implements PlannerProvider, SummaryProvider {
-  private readonly config: OpenAICompatiblePlannerConfig;
+export class OpenAICompatibleAgentTurnProvider implements AgentTurnProvider, SummaryProvider {
+  private readonly config: OpenAICompatibleAgentTurnConfig;
 
-  constructor(config: OpenAICompatiblePlannerConfig) {
+  constructor(config: OpenAICompatibleAgentTurnConfig) {
     this.config = config;
   }
 
   get label(): string {
-    return `LLM planner (${this.config.model})`;
+    return `LLM assistant turn (${this.config.model})`;
   }
 
   private async createChatCompletion(
@@ -120,7 +120,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
     return parsed;
   }
 
-  async plan(input: PlannerProviderRequest): Promise<PlannerDecision> {
+  async runTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision> {
     const requestTraceBase = {
       provider: "openai-compatible",
       model: this.config.model,
@@ -146,8 +146,8 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
         {
           role: "user",
           content: [
-            `Planning iteration: ${input.promptPackage.iterationNo}`,
-            "Decide the next best tool call. If the current information is already sufficient to answer the user, return no tool call and answer directly."
+            `Assistant turn iteration: ${input.promptPackage.iterationNo}`,
+            "Decide the next best action. If the current information is already sufficient to answer the user, return no tool call and answer directly."
           ].join("\n")
         }
       ],
@@ -163,7 +163,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
 
     const firstChoice = payload.choices?.[0];
     const firstToolCall = firstChoice?.message?.tool_calls?.[0];
-    const trace: PlannerTrace = {
+    const trace: AgentTurnTrace = {
       request: { ...requestTraceBase },
       response: {
         finishReason: firstChoice?.finish_reason ?? null,
@@ -176,7 +176,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
     if (!firstToolCall?.function?.name) {
       return {
         plan: null,
-        plannerLabel: this.label,
+        turnLabel: this.label,
         finishReason: firstChoice?.finish_reason ?? null,
         assistantText: firstChoice?.message?.content ?? null,
         toolCallId: null,
@@ -193,7 +193,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
         parsedArguments = JSON.parse(firstToolCall.function.arguments) as Record<string, unknown>;
       } catch (error) {
         throw new Error(
-          `Planner returned invalid JSON arguments for ${toolName}: ${
+          `Assistant turn returned invalid JSON arguments for ${toolName}: ${
             error instanceof Error ? error.message : "unknown error"
           }`
         );
@@ -204,7 +204,7 @@ export class OpenAICompatiblePlannerProvider implements PlannerProvider, Summary
       plan: createToolPlanFromInput(toolName, parsedArguments, {
         workspaceRoot: input.workspaceRoot
       }),
-      plannerLabel: this.label,
+      turnLabel: this.label,
       finishReason: firstChoice?.finish_reason ?? null,
       assistantText: firstChoice?.message?.content ?? null,
       toolCallId: firstToolCall.id ?? null,

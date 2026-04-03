@@ -36,7 +36,7 @@ export function buildAssistantSummaryPromptPackage(input: {
       "You are the answering layer for paopaobot.",
       "Write the assistant's final reply to the user based only on the completed tool results.",
       "Be concise, factual, and directly answer the user's request.",
-      "Do not mention internal planner details unless they are directly relevant.",
+      "Do not mention internal harness or tool-selection details unless they are directly relevant.",
       "If the available tool results are partial or truncated, say so clearly.",
       "Synthesize across multiple tool results when needed.",
       "Do not invent information that is not supported by the tool results."

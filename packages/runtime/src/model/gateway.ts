@@ -1,42 +1,42 @@
 import type {
-  PlannerDecision,
-  PlannerProvider,
-  PlannerProviderRequest,
+  AgentTurnDecision,
+  AgentTurnProvider,
+  AgentTurnProviderRequest,
   SummaryDecision,
   SummaryProvider,
   SummaryProviderRequest
 } from "./types.ts";
 import {
-  OpenAICompatiblePlannerProvider,
-  readOpenAICompatiblePlannerConfig,
-  type OpenAICompatiblePlannerConfig
+  OpenAICompatibleAgentTurnProvider,
+  readOpenAICompatibleAgentTurnConfig,
+  type OpenAICompatibleAgentTurnConfig
 } from "./providers/openaiCompatibleProvider.ts";
 
 export type ModelGatewayOptions = {
-  llm?: Partial<OpenAICompatiblePlannerConfig>;
+  llm?: Partial<OpenAICompatibleAgentTurnConfig>;
 };
 
 export class ModelGateway {
-  private readonly plannerProvider: PlannerProvider | null;
+  private readonly agentTurnProvider: AgentTurnProvider | null;
   private readonly summaryProvider: SummaryProvider | null;
 
   constructor(options: ModelGatewayOptions = {}) {
-    const llmConfig = readOpenAICompatiblePlannerConfig(options.llm);
-    const provider = llmConfig ? new OpenAICompatiblePlannerProvider(llmConfig) : null;
-    this.plannerProvider = provider;
+    const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
+    const provider = llmConfig ? new OpenAICompatibleAgentTurnProvider(llmConfig) : null;
+    this.agentTurnProvider = provider;
     this.summaryProvider = provider;
   }
 
-  get hasPlanner(): boolean {
-    return this.plannerProvider !== null;
+  get hasAgentTurn(): boolean {
+    return this.agentTurnProvider !== null;
   }
 
-  async planWithTools(input: PlannerProviderRequest): Promise<PlannerDecision | null> {
-    if (!this.plannerProvider) {
+  async runAgentTurn(input: AgentTurnProviderRequest): Promise<AgentTurnDecision | null> {
+    if (!this.agentTurnProvider) {
       return null;
     }
 
-    return this.plannerProvider.plan(input);
+    return this.agentTurnProvider.runTurn(input);
   }
 
   async summarizeToolResult(input: SummaryProviderRequest): Promise<SummaryDecision | null> {

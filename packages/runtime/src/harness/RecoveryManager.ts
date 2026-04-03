@@ -55,9 +55,7 @@ export class RecoveryManager {
     }
 
     const trimmedUserInput = userInput?.trim();
-    const prompt = trimmedUserInput
-      ? `${checkpoint.prompt}\n\nAdditional user input:\n${trimmedUserInput}`
-      : checkpoint.prompt;
+    const prompt = checkpoint.prompt;
 
     this.logger.info(
       {

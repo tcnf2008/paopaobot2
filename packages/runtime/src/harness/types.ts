@@ -52,6 +52,10 @@ export type TaskExecutionRecord = {
 export interface HarnessPersistenceAdapter {
   getWorkspaceRoot(workspaceId: string): string;
   getTaskExecutionRecord(taskId: string): TaskExecutionRecord;
+  getTaskTranscriptMessages(input: {
+    conversationId: string;
+    taskId: string;
+  }): ConversationMessageSnapshot[];
   getNextStepIndex(taskRunId: string): number;
   queueTask(taskId: string, triggerSource?: TriggerSource): TaskSummary;
   markTaskRunning(taskId: string): TaskSummary;
