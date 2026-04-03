@@ -136,9 +136,8 @@ textarea {
 }
 
 .main-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(420px, 0.9fr);
-  gap: 16px;
+  display: flex;
+  flex: 1;
   padding: 16px;
   min-height: 0;
   height: 100vh;
@@ -156,7 +155,60 @@ textarea {
 }
 
 .panel-tasks {
-  grid-template-rows: auto minmax(0, 0.55fr) minmax(0, 0.45fr);
+  grid-template-rows: auto 1fr;
+}
+
+.resize-handle-horizontal,
+.resize-handle-vertical {
+  position: relative;
+  transition: background-color 0.2s ease;
+  z-index: 10;
+}
+
+.resize-handle-horizontal {
+  width: 16px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.resize-handle-vertical {
+  height: 16px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.resize-handle-horizontal::before {
+  content: "";
+  width: 2px;
+  height: 20%;
+  background-color: rgba(148, 163, 184, 0.2);
+  border-radius: 2px;
+  transition: all 0.2s ease;
+}
+
+.resize-handle-vertical::before {
+  content: "";
+  height: 2px;
+  width: 20%;
+  background-color: rgba(148, 163, 184, 0.2);
+  border-radius: 2px;
+  transition: all 0.2s ease;
+}
+
+.resize-handle-horizontal:hover::before,
+.resize-handle-horizontal[data-resize-handle-active]::before {
+  background-color: rgba(68, 199, 245, 0.6);
+  height: 40%;
+}
+
+.resize-handle-vertical:hover::before,
+.resize-handle-vertical[data-resize-handle-active]::before {
+  background-color: rgba(68, 199, 245, 0.6);
+  width: 40%;
 }
 
 .panel-header {
@@ -305,8 +357,9 @@ textarea {
 }
 
 .task-list {
-  padding: 16px;
+  padding: 0 16px 16px;
   display: flex;
+  height: 100%;
   flex-direction: column;
   gap: 12px;
 }
@@ -377,8 +430,9 @@ textarea {
 }
 
 .task-detail {
-  margin: 0 16px 16px;
+  margin: 0;
   padding: 16px;
+  height: 100%;
 }
 
 .task-goal,
