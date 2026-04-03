@@ -1,6 +1,23 @@
 import type { QueryProtocolMessage, QueryTurnPrompt } from "../planning/prompt.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
 
+export type QueryTurnStreamEvent =
+  | {
+      type: "text_delta";
+      textDelta: string;
+    }
+  | {
+      type: "tool_call_delta";
+      toolCallIndex: number;
+      toolCallId: string | null;
+      toolName: string | null;
+      argumentsDelta: string;
+    }
+  | {
+      type: "completed";
+      finishReason: string | null;
+    };
+
 export type QueryTurnRequestSummary = {
   provider: string;
   model: string;
@@ -21,6 +38,7 @@ export type QueryTurnResponseSummary = {
   assistantText: string | null;
   selectedToolName: string | null;
   selectedArgumentsJson: string | null;
+  streamed: boolean;
 };
 
 export type QueryTurnTrace = {
@@ -40,6 +58,7 @@ export type QueryTurnDecision = {
 export type QueryTurnProviderRequest = {
   prompt: QueryTurnPrompt;
   workspaceRoot: string;
+  onStreamEvent?: (event: QueryTurnStreamEvent) => void;
 };
 
 export interface QueryTurnProvider {
