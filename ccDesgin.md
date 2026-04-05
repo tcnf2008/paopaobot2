@@ -2,7 +2,7 @@
 
 ## 1. 这篇文档要回答什么
 
-本文基于 Claude Code 源码目录 `/Users/wanghaipeng/github_projects/claude_code_whp/src` 的阅读结果，聚焦回答四个核心问题：
+本文基于 Claude Code 源码的阅读结果，聚焦回答四个核心问题：
 
 - Claude Code 的 agent loop 是如何跑起来的
 - 它的核心执行引擎由哪些模块组成
@@ -16,9 +16,9 @@
 - MCP 生态本身
 - 各类业务性 feature gate
 
-可供参考的源码：
-
-- Claude Code 源码：`/Users/wanghaipeng/github_projects/claude_code_whp/src`
+### 可供参考的 Claude Code 源码位置：
+    macOs: `/Users/wanghaipeng/github_projects/claude_code_whp/src`
+    windows: `D:\githubProjects\claude-code-sourcemap\restored-src\src`
 
 ## 2. 先给结论
 

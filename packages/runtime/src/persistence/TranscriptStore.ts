@@ -8,6 +8,7 @@ import type {
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout, type SessionLocator } from "./storageLayout.ts";
+import { repairTranscriptForRuntime, getToolCallId } from "../session/transcriptProtocol.ts";
 
 type TranscriptStoreOptions = {
   createId: (prefix: string) => string;
@@ -195,10 +196,16 @@ export class TranscriptStore {
     rootPath: string,
     sessionId: string
   ): TranscriptSessionRecoverySnapshot | null {
-    const messages = this.listMessages(rootPath, sessionId);
-    if (messages.length === 0) {
+    const storedMessages = this.listMessages(rootPath, sessionId);
+    if (storedMessages.length === 0) {
       return null;
     }
+
+    const repaired = repairTranscriptForRuntime({
+      sessionId,
+      messages: storedMessages
+    });
+    const messages = repaired.runtimeMessages;
 
     const firstUserText = messages.find(
       (message) => message.role === "user" && message.kind === "text" && message.contentText.trim()
@@ -215,8 +222,7 @@ export class TranscriptStore {
     >();
 
     for (const message of messages) {
-      const toolCallId =
-        typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+      const toolCallId = getToolCallId(message);
       if (!toolCallId) {
         continue;
       }
@@ -254,16 +260,25 @@ export class TranscriptStore {
       lastMessageAt: lastMessage.createdAt,
       messageCount: lastMessage.sequenceNo,
       updatedAt: lastMessage.createdAt,
-      status: this.inferStatusFromMessages(messages, latestPendingToolEntry !== null)
+      status: this.inferStatusFromMessages(
+        messages,
+        latestPendingToolEntry !== null,
+        repaired.hadTrailingUserMessage
+      )
     };
   }
 
   private inferStatusFromMessages(
     messages: TranscriptMessageSnapshot[],
-    hasPendingToolCall: boolean
+    hasPendingToolCall: boolean,
+    hadTrailingUserMessage = false
   ): SessionSnapshot["status"] {
     if (messages.length === 0) {
       return "idle";
+    }
+
+    if (hadTrailingUserMessage) {
+      return "resuming";
     }
 
     if (hasPendingToolCall) {

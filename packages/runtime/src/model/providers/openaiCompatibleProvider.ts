@@ -409,6 +409,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     const streamed = await this.createStreamingChatCompletion(payload, input);
     const firstToolCall = streamed.toolCalls[0];
+    const toolCalls = streamed.toolCalls
+      .filter((toolCall) => Boolean(toolCall.function.name))
+      .map((toolCall) => ({
+        id: toolCall.id,
+        name: toolCall.function.name,
+        argumentsJson: toolCall.function.arguments
+      }));
     const trace: QueryTurnTrace = {
       request: { ...requestTraceBase },
       response: {
@@ -416,6 +423,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         assistantText: streamed.assistantText || null,
         selectedToolName: firstToolCall?.function.name || null,
         selectedArgumentsJson: firstToolCall?.function.arguments || null,
+        toolCalls,
         streamed: true
       }
     };

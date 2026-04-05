@@ -39,6 +39,17 @@ export type ToolExecutionContext = {
   transcriptMessages?: TranscriptMessageSnapshot[];
 };
 
+export type ToolValidationResult =
+  | {
+      result: true;
+    }
+  | {
+      result: false;
+      message: string;
+      code?: string;
+      llmContent?: Record<string, unknown>;
+    };
+
 export type PersistedToolResultRef = {
   artifactId: string;
   storageUri: string;
@@ -54,6 +65,16 @@ export type ToolExecutionOutput = {
   artifactKind?: ArtifactKind;
   llmContent: Record<string, unknown>;
   buildPersistedLlmContent?: (persisted: PersistedToolResultRef) => Record<string, unknown>;
+  newMessages?: Array<{
+    role: TranscriptMessageSnapshot["role"];
+    kind: TranscriptMessageSnapshot["kind"];
+    contentText: string;
+    contentJson?: Record<string, unknown>;
+  }>;
+  contextModifier?: {
+    requiresAction?: boolean;
+    latestSummary?: string | null;
+  };
 };
 
 export class ToolExecutionError extends Error {
@@ -80,6 +101,10 @@ export type RuntimeTool<Name extends ToolName, Input extends Record<string, unkn
   isConcurrencySafe: boolean;
   parseCommand: (argsText: string, context: ToolCommandParseContext) => Input | null;
   normalizeInput: (input: Record<string, unknown>, context: ToolCommandParseContext) => Input;
+  validateInput?: (
+    input: Input,
+    context: ToolExecutionContext
+  ) => Promise<ToolValidationResult | void> | ToolValidationResult | void;
   getInputSummary: (input: Input) => string;
   getStepTitle: (input: Input) => string;
   execute: (input: Input, context: ToolExecutionContext) => Promise<ToolExecutionOutput>;

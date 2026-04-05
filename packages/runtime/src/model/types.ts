@@ -38,6 +38,11 @@ export type QueryTurnResponseSummary = {
   assistantText: string | null;
   selectedToolName: string | null;
   selectedArgumentsJson: string | null;
+  toolCalls?: Array<{
+    id: string | null;
+    name: string;
+    argumentsJson: string;
+  }>;
   streamed: boolean;
 };
 
@@ -52,6 +57,11 @@ export type QueryTurnDecision = {
   finishReason: string | null;
   assistantText: string | null;
   toolCallId: string | null;
+  toolCalls?: Array<{
+    id: string | null;
+    name: string;
+    argumentsJson: string;
+  }>;
   trace: QueryTurnTrace;
 };
 

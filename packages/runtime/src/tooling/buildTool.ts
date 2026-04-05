@@ -12,6 +12,7 @@ type ToolDefinition<Name extends ToolName, Input extends Record<string, unknown>
   isConcurrencySafe?: boolean;
   parseCommand: RuntimeTool<Name, Input>["parseCommand"];
   normalizeInput?: RuntimeTool<Name, Input>["normalizeInput"];
+  validateInput?: RuntimeTool<Name, Input>["validateInput"];
   getInputSummary: RuntimeTool<Name, Input>["getInputSummary"];
   getStepTitle: RuntimeTool<Name, Input>["getStepTitle"];
   execute: RuntimeTool<Name, Input>["execute"];

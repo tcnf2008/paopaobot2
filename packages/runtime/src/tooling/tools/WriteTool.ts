@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
   coerceOptionalBoolean,
@@ -13,6 +14,68 @@ type WriteToolInput = {
   content: string;
   create_directories?: boolean;
 };
+
+type ReadFilePayload = {
+  file_path?: unknown;
+  start_line?: unknown;
+  num_lines?: unknown;
+  total_lines?: unknown;
+  read_mode?: unknown;
+  is_full_file?: unknown;
+};
+
+function findLatestFullRead(
+  messages: TranscriptMessageSnapshot[] | undefined,
+  filePath: string
+): boolean {
+  if (!messages) {
+    return false;
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message.role !== "tool" ||
+      message.kind !== "tool_result" ||
+      message.contentJson?.toolName !== "Read"
+    ) {
+      continue;
+    }
+
+    const llmContent =
+      message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
+        ? (message.contentJson.llmContent as Record<string, unknown>)
+        : null;
+    const readFile = llmContent?.file;
+    if (!readFile || typeof readFile !== "object") {
+      continue;
+    }
+
+    const fileRecord = readFile as ReadFilePayload;
+    if (fileRecord.file_path !== filePath) {
+      continue;
+    }
+
+    const startLine =
+      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
+    const numLines =
+      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
+    const totalLines =
+      typeof fileRecord.total_lines === "number"
+        ? fileRecord.total_lines
+        : Number(fileRecord.total_lines);
+
+    if (fileRecord.is_full_file === true || fileRecord.read_mode === "full_file") {
+      return true;
+    }
+
+    if (startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export const WriteTool = buildTool({
   name: "Write",
@@ -57,6 +120,26 @@ Usage:
       ),
       content: typeof input.content === "string" ? input.content : "",
       create_directories: coerceOptionalBoolean(input.create_directories, "create_directories")
+    };
+  },
+  validateInput(input, context) {
+    if (!fs.existsSync(input.file_path)) {
+      return { result: true };
+    }
+
+    if (findLatestFullRead(context.transcriptMessages, input.file_path)) {
+      return { result: true };
+    }
+
+    return {
+      result: false,
+      message:
+        "File already exists and has not been fully read in this session. Read it before overwriting it with Write.",
+      code: "write_requires_full_read",
+      llmContent: {
+        file_path: input.file_path,
+        requires_full_read: true
+      }
     };
   },
   getInputSummary(input): string {

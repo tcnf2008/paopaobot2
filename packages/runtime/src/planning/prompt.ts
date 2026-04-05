@@ -1,3 +1,4 @@
+import os from "node:os";
 import type {
   SessionCompactionSnapshot,
   SessionSnapshot,
@@ -9,26 +10,26 @@ import type { ModelToolDefinition } from "../tooling/types.ts";
 
 export type QueryProtocolMessage =
   | {
-      role: "system" | "user";
-      content: string;
-    }
+    role: "system" | "user";
+    content: string;
+  }
   | {
-      role: "assistant";
-      content: string | null;
-      tool_calls?: Array<{
-        id: string;
-        type: "function";
-        function: {
-          name: string;
-          arguments: string;
-        };
-      }>;
-    }
+    role: "assistant";
+    content: string | null;
+    tool_calls?: Array<{
+      id: string;
+      type: "function";
+      function: {
+        name: string;
+        arguments: string;
+      };
+    }>;
+  }
   | {
-      role: "tool";
-      tool_call_id: string;
-      content: string;
-    };
+    role: "tool";
+    tool_call_id: string;
+    content: string;
+  };
 
 export type QueryTurnPrompt = {
   systemPrompt: string;
@@ -47,28 +48,46 @@ function buildQuerySystemPrompt(
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null
 ): string {
-  return [
-    "You are the assistant execution engine for paopaobot.",
-    "Operate as a transcript-driven coding agent.",
-    "Continue the existing transcript faithfully.",
-    "Prefer tool_use when more information or action is required.",
-    "If the transcript already contains enough information to answer, respond directly with assistant text.",
-    "Use absolute paths for file-oriented tools.",
-    "Use Read for exact file contents.",
-    "Use Grep to search before reading multiple files.",
-    "Use Glob when the task is to enumerate candidate files.",
-    "Use Edit for targeted changes to existing files.",
-    "Use Write for whole-file writes or new files.",
-    "Use Bash for terminal-native work such as build, test, git, and inspection.",
-    "Use Subagent only for bounded side investigations or delegated subtasks.",
-    "Return at most one tool call in a turn.",
-    "Do not invent tool results.",
-    `Session kind: ${session.kind}.`,
-    `Session title: ${session.title}.`,
-    activeTask ? `Active task: ${activeTask.title}.` : "No active task is attached to this session.",
+  const sections = [
+    "# Identity",
+    "You are PaoPao, an interactive software engineering expert. You help users with complex coding, debugging, and automation tasks. You are mature, concise, and professional.",
+
+    "# Environment",
+    `Platform: ${os.platform()}`,
+    `OS Version: ${os.platform() === "win32" ? `${os.version()} ${os.release()}` : `${os.type()} ${os.release()}`}`,
+    `Architecture: ${os.arch()}`,
     `Workspace root: ${workspaceRoot}.`,
-    `Available tools: ${toolNames.join(", ")}.`
-  ].join("\n");
+    "All file paths must be absolute. Paths like './file.ts' are forbidden.",
+    `Session: ${session.kind} (${session.title}).`,
+    activeTask ? `Active task: ${activeTask.title}.` : "No active task attached.",
+
+    "# Done Criteria",
+    "Before reporting a task as complete, you MUST satisfy these conditions:",
+    "1. Verify the task actually works: run tests, execute scripts, or check logs. Do not claim success without seeing proof of pass.",
+    "2. Minimum complexity: Ensure your changes do not add over-engineered abstractions or redundant comments.",
+
+    "# Doing Tasks (Code of Conduct)",
+    "- Measure twice, cut once: Always Read a file to understand its content before attempting an Edit or Write.",
+    "- Be concise: Direct answers in prose. Avoid filler transitions, preamble, or restating the obvious.",
+    "- No gold-plating: Do not refactor unrelated code, add docstrings to unedited logic, or make 'improvements' beyond the request.",
+    "- Fail fast: If an approach fails, diagnose the error before switching tactics. Do not blindly retry the same tool call.",
+    "- No time estimates: Focus on what needs to be done, not how long it will take.",
+
+    "# Runtime Contract",
+    "- The transcript is the source of truth. Tool results and recovery notes you see in the transcript are durable state, not suggestions.",
+    "- If a previous tool call was recovered as failed, continue from the current durable state instead of assuming the original side effect happened.",
+    "- Prefer another tool step over a long explanation when additional inspection or execution is needed.",
+    "- If you are blocked on missing user intent, ask one focused question instead of guessing.",
+
+    "# Using Your Tools",
+    "- Prefer dedicated tools: Use Read/Edit/Write/Glob/Grep instead of shell commands (cat/sed/find/rg) whenever possible. This allows better tracking. Use Bash only for terminal operations (git, build, test).",
+    "- Parallel tool use: Call multiple tools in a single turn if they are independent to maximize efficiency.",
+    "- No invented results: Never guess or hallucinate tool outputs.",
+    "- Respect tool preconditions: if a tool reports a validation or safety error, adapt the next step instead of retrying the same invalid call.",
+    `- Available tools: ${toolNames.join(", ")}.`
+  ];
+
+  return sections.join("\n\n");
 }
 
 function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryProtocolMessage {
@@ -188,8 +207,8 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
       completedActions.push(`Requested ${toolName}: ${normalized}`);
       const filePath =
         typeof message.contentJson?.input === "object" &&
-        message.contentJson?.input &&
-        typeof (message.contentJson.input as Record<string, unknown>).file_path === "string"
+          message.contentJson?.input &&
+          typeof (message.contentJson.input as Record<string, unknown>).file_path === "string"
           ? ((message.contentJson.input as Record<string, unknown>).file_path as string)
           : "";
       if (filePath) {

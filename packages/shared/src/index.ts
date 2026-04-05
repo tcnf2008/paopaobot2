@@ -33,6 +33,7 @@ export type SessionStatus =
   | "querying_model"
   | "executing_tool"
   | "waiting_user"
+  | "requires_action"
   | "compacting"
   | "retrying"
   | "error";
@@ -78,7 +79,7 @@ export type SessionSnapshot = {
   updatedAt: string;
 };
 
-export type TranscriptMessageRole = "user" | "assistant" | "system" | "tool";
+export type TranscriptMessageRole = "user" | "assistant" | "system" | "tool" | "attachment";
 
 export type TranscriptMessageKind =
   | "text"
@@ -86,7 +87,10 @@ export type TranscriptMessageKind =
   | "tool_result"
   | "status"
   | "error"
-  | "summary";
+  | "summary"
+  | "progress"
+  | "attachment"
+  | "interrupted";
 
 export type TranscriptMessageSnapshot = {
   id: string;

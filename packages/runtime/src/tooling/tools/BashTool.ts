@@ -1,4 +1,4 @@
-import { exec } from "node:child_process";
+import { exec, execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
@@ -12,10 +12,64 @@ import {
 } from "../common.ts";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+let cachedWindowsShell: string | null | undefined;
+
+function findWindowsCommand(command: string): string | null {
+  const result = spawnSync("where.exe", [command], {
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8"
+  });
+
+  if (result.status !== 0) {
+    return null;
+  }
+
+  const firstMatch = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+
+  return firstMatch ?? null;
+}
+
+function resolveWindowsShell(): string {
+  if (cachedWindowsShell !== undefined) {
+    if (!cachedWindowsShell) {
+      throw new Error("PowerShell was not found on this Windows machine.");
+    }
+    return cachedWindowsShell;
+  }
+
+  const candidates = [
+    findWindowsCommand("pwsh.exe"),
+    findWindowsCommand("pwsh"),
+    (() => {
+      const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
+      const commonPwsh = `${programFiles}\\PowerShell\\7\\pwsh.exe`;
+      return existsSync(commonPwsh) ? commonPwsh : null;
+    })(),
+    (() => {
+      const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+      const windowsPowerShell = `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+      return existsSync(windowsPowerShell) ? windowsPowerShell : null;
+    })(),
+    findWindowsCommand("powershell.exe"),
+    findWindowsCommand("powershell")
+  ].filter((candidate): candidate is string => Boolean(candidate));
+
+  cachedWindowsShell = candidates[0] ?? null;
+  if (!cachedWindowsShell) {
+    throw new Error("PowerShell was not found on this Windows machine.");
+  }
+  return cachedWindowsShell;
+}
 
 function resolveShell(): string {
   if (process.platform === "win32") {
-    return process.env.ComSpec || "cmd.exe";
+    return resolveWindowsShell();
   }
 
   if (existsSync("/bin/zsh")) {
@@ -120,6 +174,25 @@ function assertSafeBashCommand(command: string): void {
   }
 }
 
+function buildWindowsPowerShellArgs(shellPath: string, command: string): string[] {
+  const utf8Prelude = [
+    "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    "try { chcp 65001 > $null } catch {}"
+  ].join("; ");
+  const commandText = `${utf8Prelude}; ${command}`;
+  const shellName = shellPath.toLowerCase();
+  const baseArgs = ["-NoLogo", "-NoProfile", "-NonInteractive"];
+
+  if (shellName.endsWith("powershell.exe")) {
+    baseArgs.push("-ExecutionPolicy", "Bypass");
+  }
+
+  baseArgs.push("-Command", commandText);
+  return baseArgs;
+}
+
 export const BashTool = buildTool({
   name: "Bash",
   description: BASH_TOOL_DESCRIPTION,
@@ -201,14 +274,36 @@ export const BashTool = buildTool({
       throw new Error("Background Bash execution is not implemented yet.");
     }
 
-    const result = await execAsync(input.command, {
-      cwd: context.workspaceRoot,
-      timeout: input.timeout ?? 15_000,
-      maxBuffer: 8 * 1024 * 1024,
-      shell: resolveShell()
-    });
+    let stdout = "";
+    let stderr = "";
 
-    const rawOutputText = [result.stdout.trimEnd(), result.stderr.trimEnd()].filter(Boolean).join("\n");
+    if (process.platform === "win32") {
+      const shellPath = resolveWindowsShell();
+      const result = await execFileAsync(
+        shellPath,
+        buildWindowsPowerShellArgs(shellPath, input.command),
+        {
+          cwd: context.workspaceRoot,
+          timeout: input.timeout ?? 15_000,
+          maxBuffer: 8 * 1024 * 1024,
+          encoding: "utf8",
+          windowsHide: true
+        }
+      );
+      stdout = result.stdout;
+      stderr = result.stderr;
+    } else {
+      const result = await execAsync(input.command, {
+        cwd: context.workspaceRoot,
+        timeout: input.timeout ?? 15_000,
+        maxBuffer: 8 * 1024 * 1024,
+        shell: resolveShell()
+      });
+      stdout = result.stdout;
+      stderr = result.stderr;
+    }
+
+    const rawOutputText = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
 
     return {
       rawOutputText,
@@ -216,8 +311,8 @@ export const BashTool = buildTool({
       mimeType: "text/plain",
       artifactKind: "log",
       llmContent: {
-        stdout: result.stdout.trimEnd(),
-        stderr: result.stderr.trimEnd(),
+        stdout: stdout.trimEnd(),
+        stderr: stderr.trimEnd(),
         interrupted: false,
         background_task_id: null,
         dangerously_disable_sandbox: input.dangerouslyDisableSandbox ?? false,

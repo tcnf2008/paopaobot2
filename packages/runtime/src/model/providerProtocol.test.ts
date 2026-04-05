@@ -78,3 +78,29 @@ test("buildQueryTurnDecisionFromToolCall rejects invalid tool argument JSON", ()
     /invalid JSON arguments/
   );
 });
+
+test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call markup", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: undefined,
+    assistantText: [
+      'Calling Read: inspect the file.',
+      '<tool_call>',
+      '<arg_key>Read<arg_key><arg_key>file_path</arg_key><arg_value>',
+      targetFile,
+      "</arg_value>",
+      "</tool_call>"
+    ].join(""),
+    finishReason: "stop",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan?.toolName, "Read");
+  assert.equal(decision.assistantText, null);
+  assert.deepEqual(decision.plan?.input, {
+    file_path: targetFile,
+    offset: undefined,
+    limit: undefined
+  });
+});

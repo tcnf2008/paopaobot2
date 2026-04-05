@@ -20,6 +20,7 @@ import { planToolPrompt } from "../tooling/registry.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
+import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type {
   EvaluateTurnInput,
   QueryLoopResumeReason,
@@ -97,12 +98,12 @@ export class QueryLoop {
       for (let iteration = 1; iteration <= QueryLoop.MAX_ITERATIONS; iteration += 1) {
         const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
         const repairedMessages = this.toolPipeline.repairTranscript(input.workspace, input.sessionId);
-        if (repairedMessages.length > 0) {
+        if (repairedMessages.appendedMessages.length > 0) {
           this.updateSession(input.workspace, session.id, {
             status: "retrying",
-            lastMessageAt: repairedMessages.at(-1)?.createdAt ?? session.lastMessageAt,
+            lastMessageAt: repairedMessages.appendedMessages.at(-1)?.createdAt ?? session.lastMessageAt,
             messageCount:
-              repairedMessages.at(-1)?.sequenceNo ??
+              repairedMessages.appendedMessages.at(-1)?.sequenceNo ??
               this.options.transcriptStore.listMessages(input.workspace.rootPath, input.sessionId).length
           });
         }
@@ -128,6 +129,13 @@ export class QueryLoop {
           input.sessionId,
           refreshedCompaction
         );
+        const visibleRepair = repairTranscriptForRuntime({
+          sessionId: input.sessionId,
+          messages: visibleMessages
+        });
+        const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+          issues: visibleRepair.issues
+        });
 
         this.updateSession(input.workspace, refreshedSession.id, {
           status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
@@ -141,9 +149,14 @@ export class QueryLoop {
           iterationNo: iteration,
           session: refreshedSession,
           activeTask,
-          transcriptMessages: normalizeTranscriptForModel(visibleMessages).messages,
+          transcriptMessages: normalizedTranscript.messages,
           compaction: refreshedCompaction,
-          contextNotes: this.buildContextNotes(refreshedSession, activeTask)
+          contextNotes: this.buildContextNotes(
+            refreshedSession,
+            activeTask,
+            normalizedTranscript,
+            visibleRepair.hadTrailingUserMessage
+          )
         });
 
         let decision = null;
@@ -399,7 +412,9 @@ export class QueryLoop {
 
   private buildContextNotes(
     session: SessionSnapshot,
-    activeTask: TaskSnapshot | null
+    activeTask: TaskSnapshot | null,
+    normalization: ReturnType<typeof normalizeTranscriptForModel>,
+    hadTrailingUserMessage: boolean
   ): string[] {
     const notes: string[] = [];
 
@@ -418,6 +433,36 @@ export class QueryLoop {
 
     if (session.kind === "sidechain" && session.parentSessionId) {
       notes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
+    }
+
+    if (hadTrailingUserMessage) {
+      notes.push(
+        "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
+      );
+    }
+
+    if (
+      normalization.droppedDuplicateToolUses > 0 ||
+      normalization.droppedOrphanToolResults > 0 ||
+      normalization.compactedToolResults > 0 ||
+      normalization.issues.length > 0
+    ) {
+      const protocolNotes = [
+        normalization.droppedDuplicateToolUses > 0
+          ? `${normalization.droppedDuplicateToolUses} duplicate tool calls were removed during normalization.`
+          : null,
+        normalization.droppedOrphanToolResults > 0
+          ? `${normalization.droppedOrphanToolResults} orphan tool results were dropped during normalization.`
+          : null,
+        normalization.compactedToolResults > 0
+          ? `${normalization.compactedToolResults} older tool results were compacted for model context.`
+          : null,
+        ...normalization.issues.map((issue) => `${issue.count}x ${issue.message}`)
+      ].filter(Boolean);
+
+      if (protocolNotes.length > 0) {
+        notes.push(`Transcript protocol notes: ${protocolNotes.join(" ")}`);
+      }
     }
 
     return notes;

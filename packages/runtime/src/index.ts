@@ -451,7 +451,7 @@ export class PaopaoRuntime {
   private shouldResumeSession(session: {
     status: string;
   }): boolean {
-    return !["idle", "waiting_user", "error"].includes(session.status);
+    return !["idle", "waiting_user", "requires_action", "error"].includes(session.status);
   }
 
   private inferLatestUserPrompt(workspaceRoot: string, sessionId: string): string {
