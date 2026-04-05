@@ -24,7 +24,7 @@
 - `pnpm 10.8.1`
 - macOS 开发机建议先装好 Xcode Command Line Tools
 
-快速启动：
+mac快速启动：
 
 ```bash
 corepack enable
@@ -34,6 +34,13 @@ pnpm install --frozen-lockfile
 pnpm dev
 
 pnpm start:app
+```
+
+windows快速启动：
+
+```bash
+node .\scripts\start-app.mjs
+
 ```
 
 更多说明见 [开发环境搭建](./docs/development-environment.md)。

@@ -1,4 +1,5 @@
 import { exec } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -11,6 +12,22 @@ import {
 } from "../common.ts";
 
 const execAsync = promisify(exec);
+
+function resolveShell(): string {
+  if (process.platform === "win32") {
+    return process.env.ComSpec || "cmd.exe";
+  }
+
+  if (existsSync("/bin/zsh")) {
+    return "/bin/zsh";
+  }
+
+  if (existsSync("/bin/bash")) {
+    return "/bin/bash";
+  }
+
+  return process.env.SHELL || "/bin/sh";
+}
 
 type BashToolInput = {
   command: string;
@@ -188,7 +205,7 @@ export const BashTool = buildTool({
       cwd: context.workspaceRoot,
       timeout: input.timeout ?? 15_000,
       maxBuffer: 8 * 1024 * 1024,
-      shell: "/bin/zsh"
+      shell: resolveShell()
     });
 
     const rawOutputText = [result.stdout.trimEnd(), result.stderr.trimEnd()].filter(Boolean).join("\n");

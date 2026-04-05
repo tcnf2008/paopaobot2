@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
@@ -9,6 +10,63 @@ import {
 } from "../common.ts";
 
 const execFileAsync = promisify(execFile);
+
+const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules"]);
+
+async function listFilesRecursively(root: string): Promise<string[]> {
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const filePaths: string[] = [];
+
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
+        continue;
+      }
+      filePaths.push(...(await listFilesRecursively(entryPath)));
+      continue;
+    }
+
+    if (entry.isFile()) {
+      filePaths.push(entryPath);
+    }
+  }
+
+  return filePaths;
+}
+
+function simpleGlobToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
+    .replace(/\*\*/g, "__DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/__DOUBLE_STAR__/g, ".*");
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchesGlobPattern(relativePath: string, pattern: string): boolean {
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  const normalizedPath = relativePath.replace(/\\/g, "/");
+  const basename = path.posix.basename(normalizedPath);
+  const matcher =
+    typeof path.matchesGlob === "function"
+      ? (value: string) => path.matchesGlob(value, normalizedPattern)
+      : (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
+
+  return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
+}
+
+async function listFilesWithFallback(root: string, pattern?: string): Promise<string[]> {
+  const allFiles = await listFilesRecursively(root);
+  return allFiles.filter((filePath) => {
+    if (!pattern) {
+      return true;
+    }
+
+    const relativePath = path.relative(root, filePath);
+    return matchesGlobPattern(relativePath, pattern);
+  });
+}
 
 type GlobToolInput = {
   pattern?: string;
@@ -83,16 +141,23 @@ Usage:
     }
 
     const root = input.path ?? context.workspaceRoot;
-    const result = await execFileAsync("rg", args, {
-      cwd: root,
-      maxBuffer: 8 * 1024 * 1024
-    });
+    let allLines: string[];
 
-    const allLines = result.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((relativePath) => path.resolve(root, relativePath));
+    try {
+      const result = await execFileAsync("rg", args, {
+        cwd: root,
+        maxBuffer: 8 * 1024 * 1024
+      });
+
+      allLines = result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((relativePath) => path.resolve(root, relativePath));
+    } catch {
+      allLines = await listFilesWithFallback(root, input.pattern);
+    }
+
     const offset = input.offset ?? 0;
     const headLimit = input.head_limit ?? 200;
     const filePaths = allLines.slice(offset, offset + headLimit);

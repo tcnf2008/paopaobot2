@@ -407,8 +407,6 @@ textarea {
   color: #e2e8f0;
 }
 
-.message-list {
-
 .message-turn {
   display: flex;
   flex-direction: column;

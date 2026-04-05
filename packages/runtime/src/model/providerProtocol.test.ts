@@ -1,14 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { buildQueryTurnDecisionFromToolCall } from "./providerProtocol.ts";
 import type { QueryTurnTrace } from "./types.ts";
+
+const workspaceRoot = path.resolve("/tmp/workspace");
+const targetFile = path.join(workspaceRoot, "src", "index.ts");
 
 const trace: QueryTurnTrace = {
   request: {
     provider: "test",
     model: "fake-model",
     baseUrl: "http://localhost",
-    workspaceRoot: "/tmp/workspace",
+    workspaceRoot,
     iterationNo: 1,
     systemPrompt: "system",
     availableToolNames: ["Read"],
@@ -22,20 +26,20 @@ const trace: QueryTurnTrace = {
     finishReason: "tool_calls",
     assistantText: "Using Read",
     selectedToolName: "Read",
-    selectedArgumentsJson: "{\"file_path\":\"/tmp/a.txt\"}",
+    selectedArgumentsJson: JSON.stringify({ file_path: path.resolve("/tmp/a.txt") }),
     streamed: true
   }
 };
 
 test("buildQueryTurnDecisionFromToolCall maps a parsed tool call into a tool plan", () => {
   const decision = buildQueryTurnDecisionFromToolCall({
-    workspaceRoot: "/tmp/workspace",
+    workspaceRoot,
     toolCall: {
       id: "tool_1",
       type: "function",
       function: {
         name: "Read",
-        arguments: "{\"file_path\":\"/tmp/workspace/src/index.ts\"}"
+        arguments: JSON.stringify({ file_path: targetFile })
       }
     },
     assistantText: "Using Read",
@@ -47,7 +51,7 @@ test("buildQueryTurnDecisionFromToolCall maps a parsed tool call into a tool pla
   assert.equal(decision.plan?.toolName, "Read");
   assert.equal(decision.toolCallId, "tool_1");
   assert.deepEqual(decision.plan?.input, {
-    file_path: "/tmp/workspace/src/index.ts",
+    file_path: targetFile,
     offset: undefined,
     limit: undefined
   });
@@ -57,7 +61,7 @@ test("buildQueryTurnDecisionFromToolCall rejects invalid tool argument JSON", ()
   assert.throws(
     () =>
       buildQueryTurnDecisionFromToolCall({
-        workspaceRoot: "/tmp/workspace",
+        workspaceRoot,
         toolCall: {
           id: "tool_1",
           type: "function",

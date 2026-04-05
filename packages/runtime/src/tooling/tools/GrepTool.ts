@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
@@ -15,6 +16,164 @@ import {
 } from "../common.ts";
 
 const execFileAsync = promisify(execFile);
+const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules"]);
+const TYPE_EXTENSION_MAP: Record<string, string[]> = {
+  ts: [".ts", ".tsx", ".cts", ".mts"],
+  js: [".js", ".jsx", ".cjs", ".mjs"],
+  json: [".json"],
+  md: [".md", ".mdx"],
+  css: [".css", ".scss", ".sass", ".less"],
+  html: [".html", ".htm"],
+  yaml: [".yaml", ".yml"]
+};
+
+async function listFilesRecursively(root: string): Promise<string[]> {
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const filePaths: string[] = [];
+
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
+        continue;
+      }
+      filePaths.push(...(await listFilesRecursively(entryPath)));
+      continue;
+    }
+
+    if (entry.isFile()) {
+      filePaths.push(entryPath);
+    }
+  }
+
+  return filePaths;
+}
+
+function simpleGlobToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
+    .replace(/\*\*/g, "__DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/__DOUBLE_STAR__/g, ".*");
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchesGlobPattern(relativePath: string, pattern: string): boolean {
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  const normalizedPath = relativePath.replace(/\\/g, "/");
+  const basename = path.posix.basename(normalizedPath);
+  const matcher =
+    typeof path.matchesGlob === "function"
+      ? (value: string) => path.matchesGlob(value, normalizedPattern)
+      : (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
+
+  return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
+}
+
+function matchesTypeFilter(filePath: string, type?: string): boolean {
+  if (!type) {
+    return true;
+  }
+
+  const extension = path.extname(filePath).toLowerCase();
+  const allowedExtensions = TYPE_EXTENSION_MAP[type] ?? [`.${type.toLowerCase()}`];
+  return allowedExtensions.includes(extension);
+}
+
+function buildSearchRegExp(pattern: string, ignoreCase: boolean, multiline: boolean): RegExp {
+  const flags = `g${ignoreCase ? "i" : ""}${multiline ? "s" : "m"}`;
+  return new RegExp(pattern, flags);
+}
+
+async function grepWithFallback(
+  input: GrepToolInput,
+  searchRoot: string
+): Promise<string> {
+  const candidateFiles = (await listFilesRecursively(searchRoot)).filter((filePath) => {
+    if (!matchesTypeFilter(filePath, input.type)) {
+      return false;
+    }
+
+    if (!input.glob) {
+      return true;
+    }
+
+    const relativePath = path.relative(searchRoot, filePath);
+    return matchesGlobPattern(relativePath, input.glob);
+  });
+
+  const matcher = buildSearchRegExp(input.pattern, input["-i"] ?? false, input.multiline ?? false);
+  const outputMode = input.output_mode ?? "content";
+  const contextLines = input.context ?? input["-C"] ?? 0;
+  const beforeContext = input["-B"] ?? contextLines;
+  const afterContext = input["-A"] ?? contextLines;
+  const outputLines: string[] = [];
+
+  for (const filePath of candidateFiles) {
+    const text = await fs.readFile(filePath, "utf8");
+
+    if (input.multiline) {
+      const matches = Array.from(text.matchAll(matcher));
+      if (matches.length === 0) {
+        continue;
+      }
+
+      if (outputMode === "files_with_matches") {
+        outputLines.push(filePath);
+        continue;
+      }
+
+      if (outputMode === "count") {
+        outputLines.push(`${filePath}:${matches.length}`);
+        continue;
+      }
+
+      const firstMatch = matches[0];
+      const preview = firstMatch[0].split(/\r?\n/)[0] ?? firstMatch[0];
+      outputLines.push(`${filePath}:1:${preview}`);
+      continue;
+    }
+
+    const lines = text.split(/\r?\n/);
+    const matchedLineIndexes = new Set<number>();
+
+    lines.forEach((line, index) => {
+      matcher.lastIndex = 0;
+      if (matcher.test(line)) {
+        matchedLineIndexes.add(index);
+      }
+    });
+
+    if (matchedLineIndexes.size === 0) {
+      continue;
+    }
+
+    if (outputMode === "files_with_matches") {
+      outputLines.push(filePath);
+      continue;
+    }
+
+    if (outputMode === "count") {
+      outputLines.push(`${filePath}:${matchedLineIndexes.size}`);
+      continue;
+    }
+
+    const emittedIndexes = new Set<number>();
+    for (const matchIndex of matchedLineIndexes) {
+      const start = Math.max(0, matchIndex - beforeContext);
+      const end = Math.min(lines.length - 1, matchIndex + afterContext);
+      for (let lineIndex = start; lineIndex <= end; lineIndex += 1) {
+        if (emittedIndexes.has(lineIndex)) {
+          continue;
+        }
+        emittedIndexes.add(lineIndex);
+        outputLines.push(`${filePath}:${lineIndex + 1}:${lines[lineIndex]}`);
+      }
+    }
+  }
+
+  return outputLines.join("\n");
+}
 
 type GrepOutputMode = "content" | "files_with_matches" | "count";
 
@@ -334,7 +493,7 @@ export const GrepTool = buildTool({
       if (failure.code === 1) {
         stdout = failure.stdout ?? "";
       } else {
-        throw new Error(failure.stderr?.trim() || "Grep execution failed.");
+        stdout = await grepWithFallback(input, searchRoot);
       }
     }
 
