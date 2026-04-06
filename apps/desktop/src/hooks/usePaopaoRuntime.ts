@@ -23,6 +23,27 @@ function upsertMessage(
   return items.map((item, index) => (index === existingIndex ? nextItem : item));
 }
 
+function applyBlockSnapshot(delta: Extract<RuntimeStreamDelta, { type: "block_snapshot" }>, input: {
+  setIsStreaming: (value: boolean) => void;
+  setStreamingText: (value: string) => void;
+  setStreamingToolName: (value: string | null) => void;
+  setStreamingToolArguments: (value: string) => void;
+}): void {
+  input.setIsStreaming(true);
+
+  const text = delta.blocks
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+  input.setStreamingText(text);
+
+  const latestToolCall = [...delta.blocks]
+    .reverse()
+    .find((block) => block.type === "tool_call");
+  input.setStreamingToolName(latestToolCall?.toolName ?? null);
+  input.setStreamingToolArguments(latestToolCall?.argumentsJson ?? "");
+}
+
 export function usePaopaoRuntime() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [session, setSession] = useState<SessionSnapshot | null>(null);
@@ -59,6 +80,16 @@ export function usePaopaoRuntime() {
   }
 
   function applyStreamDelta(delta: RuntimeStreamDelta): void {
+    if (delta.type === "block_snapshot") {
+      applyBlockSnapshot(delta, {
+        setIsStreaming,
+        setStreamingText,
+        setStreamingToolName,
+        setStreamingToolArguments
+      });
+      return;
+    }
+
     if (delta.type === "text_delta") {
       setIsStreaming(true);
       setStreamingText((current) => current + delta.textDelta);

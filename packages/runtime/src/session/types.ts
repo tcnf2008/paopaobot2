@@ -34,10 +34,21 @@ export type QueryLoopToolExecution = {
   trace: QueryTurnTrace | null;
 };
 
+export type QueryLoopTurnOperation =
+  | {
+      type: "assistant_text";
+      text: string;
+      trace: QueryTurnTrace | null;
+    }
+  | {
+      type: "tool_execution";
+      execution: QueryLoopToolExecution;
+    };
+
 export type QueryLoopTurnEvaluation =
   | {
       transition: "continue_with_tool";
-      execution: QueryLoopToolExecution;
+      operations: QueryLoopTurnOperation[];
     }
   | {
       transition: "respond_to_user";

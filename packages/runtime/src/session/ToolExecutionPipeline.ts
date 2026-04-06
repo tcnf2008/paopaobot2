@@ -71,12 +71,51 @@ export class ToolExecutionPipeline {
     return repaired;
   }
 
-  async execute(
+  async executeMany(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    executions: QueryLoopToolExecution[],
+    promptId: string | null
+  ): Promise<"success" | "requires_action" | "error"> {
+    for (const [index, execution] of executions.entries()) {
+      const preparedExecution =
+        index === 0 ? execution : { ...execution, assistantText: null };
+      await this.appendToolUse(
+        workspace,
+        session,
+        preparedExecution,
+        promptId
+      );
+      const outcome = await this.executePrepared(
+        workspace,
+        session,
+        preparedExecution,
+        promptId
+      );
+      if (outcome !== "success") {
+        const remainingExecutions = executions.slice(index + 1);
+        for (const skippedExecution of remainingExecutions) {
+          this.skipPreparedExecution(
+            workspace,
+            session,
+            { ...skippedExecution, assistantText: null },
+            promptId,
+            outcome
+          );
+        }
+        return outcome;
+      }
+    }
+
+    return "success";
+  }
+
+  appendToolUse(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     execution: QueryLoopToolExecution,
     promptId: string | null
-  ): Promise<void> {
+  ): TranscriptMessageSnapshot {
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
@@ -101,6 +140,25 @@ export class ToolExecutionPipeline {
       messageCount: toolUseMessage.sequenceNo
     });
 
+    return toolUseMessage;
+  }
+
+  async execute(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    promptId: string | null
+  ): Promise<"success" | "requires_action" | "error"> {
+    this.appendToolUse(workspace, session, execution, promptId);
+    return this.executePrepared(workspace, session, execution, promptId);
+  }
+
+  async executePrepared(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    promptId: string | null
+  ): Promise<"success" | "requires_action" | "error"> {
     try {
       const executionContext = {
         workspaceRoot: workspace.rootPath,
@@ -187,6 +245,8 @@ export class ToolExecutionPipeline {
         });
         this.options.onTaskUpdated(workspace.id, task);
       }
+
+      return result.contextModifier?.requiresAction ? "requires_action" : "success";
     } catch (error) {
       this.options.logger.warn(
         { err: error, sessionId: session.id, toolName: execution.plan.toolName },
@@ -213,7 +273,43 @@ export class ToolExecutionPipeline {
         status: "retrying",
         messageCount: errorMessage.sequenceNo
       });
+
+      return "error";
     }
+  }
+
+  skipPreparedExecution(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    promptId: string | null,
+    reason: "requires_action" | "error"
+  ): TranscriptMessageSnapshot {
+    const skippedMessage = this.appendMessage(workspace, session.id, {
+      role: "tool",
+      kind: "tool_result",
+      contentText:
+        reason === "requires_action"
+          ? `Skipped ${execution.plan.toolName} because a previous tool call requires user action.`
+          : `Skipped ${execution.plan.toolName} because a previous tool call in the same turn failed.`,
+      contentJson: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        skipped: true,
+        reason
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: skippedMessage.createdAt,
+      status: reason === "requires_action" ? "requires_action" : "retrying",
+      messageCount: skippedMessage.sequenceNo
+    });
+
+    return skippedMessage;
   }
 
   private async executeSubagentPlan(

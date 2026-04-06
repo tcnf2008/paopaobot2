@@ -1,6 +1,8 @@
 import type { ToolName } from "@paopao/shared";
 import type {
+  QueryTurnBlock,
   QueryTurnDecision,
+  QueryTurnProviderEvent,
   QueryTurnProvider,
   QueryTurnProviderRequest,
   QueryTurnStreamEvent,
@@ -8,7 +10,7 @@ import type {
 } from "../types.ts";
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
 import {
-  buildQueryTurnDecisionFromToolCall,
+  buildQueryTurnDecisionFromToolCalls,
   type AggregatedToolCall
 } from "../providerProtocol.ts";
 
@@ -83,6 +85,9 @@ type StreamAggregation = {
   assistantText: string;
   finishReason: string | null;
   toolCalls: AggregatedToolCall[];
+  blocks: QueryTurnBlock[];
+  completedToolCallIndex: number | null;
+  interruptedForToolCall: boolean;
 };
 
 function trimTrailingSlash(value: string): string {
@@ -154,7 +159,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     return {
       assistantText: "",
       finishReason: null,
-      toolCalls: []
+      toolCalls: [],
+      blocks: [],
+      completedToolCallIndex: null,
+      interruptedForToolCall: false
     };
   }
 
@@ -179,21 +187,36 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     return created;
   }
 
-  private emitStreamEvent(
-    input: QueryTurnProviderRequest,
-    event: QueryTurnStreamEvent
-  ): void {
-    input.onStreamEvent?.(event);
+  private ensureToolCallBlock(
+    aggregation: StreamAggregation,
+    toolCallIndex: number
+  ): Extract<QueryTurnBlock, { type: "tool_call" }> {
+    const existing = aggregation.blocks.find(
+      (block) => block.type === "tool_call" && block.toolCallIndex === toolCallIndex
+    );
+    if (existing && existing.type === "tool_call") {
+      return existing;
+    }
+
+    const created: Extract<QueryTurnBlock, { type: "tool_call" }> = {
+      type: "tool_call",
+      toolCallIndex,
+      toolCallId: null,
+      toolName: "",
+      argumentsJson: ""
+    };
+    aggregation.blocks.push(created);
+    return created;
   }
 
-  private applyChunkToAggregation(
+  private collectChunkEvents(
     aggregation: StreamAggregation,
-    chunk: OpenAICompatibleChatCompletionChunk,
-    input: QueryTurnProviderRequest
-  ): void {
+    chunk: OpenAICompatibleChatCompletionChunk
+  ): QueryTurnStreamEvent[] {
+    const events: QueryTurnStreamEvent[] = [];
     const choice = chunk.choices?.[0];
     if (!choice) {
-      return;
+      return events;
     }
 
     if (choice.finish_reason) {
@@ -202,12 +225,24 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     const delta = choice.delta;
     if (!delta) {
-      return;
+      return events;
     }
+
+    let mutatedBlocks = false;
 
     if (delta.content) {
       aggregation.assistantText += delta.content;
-      this.emitStreamEvent(input, {
+      const previousBlock = aggregation.blocks.at(-1);
+      if (previousBlock?.type === "text") {
+        previousBlock.text += delta.content;
+      } else {
+        aggregation.blocks.push({
+          type: "text",
+          text: delta.content
+        });
+      }
+      mutatedBlocks = true;
+      events.push({
         type: "text_delta",
         textDelta: delta.content
       });
@@ -216,21 +251,26 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     for (const toolCallDelta of delta.tool_calls ?? []) {
       const toolCallIndex = toolCallDelta.index ?? 0;
       const toolCall = this.ensureToolCallSlot(aggregation.toolCalls, toolCallIndex);
+      const toolCallBlock = this.ensureToolCallBlock(aggregation, toolCallIndex);
 
       if (toolCallDelta.id) {
         toolCall.id = toolCallDelta.id;
+        toolCallBlock.toolCallId = toolCallDelta.id;
       }
       if (toolCallDelta.type) {
         toolCall.type = toolCallDelta.type;
       }
       if (toolCallDelta.function?.name) {
         toolCall.function.name += toolCallDelta.function.name;
+        toolCallBlock.toolName += toolCallDelta.function.name;
       }
       if (toolCallDelta.function?.arguments) {
         toolCall.function.arguments += toolCallDelta.function.arguments;
+        toolCallBlock.argumentsJson += toolCallDelta.function.arguments;
       }
+      mutatedBlocks = true;
 
-      this.emitStreamEvent(input, {
+      events.push({
         type: "tool_call_delta",
         toolCallIndex,
         toolCallId: toolCall.id,
@@ -238,12 +278,82 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         argumentsDelta: toolCallDelta.function?.arguments ?? ""
       });
     }
+
+    if (mutatedBlocks) {
+      events.push({
+        type: "block_snapshot",
+        blocks: aggregation.blocks.map((block) => ({ ...block }))
+      });
+    }
+
+    return events;
   }
 
-  private async createStreamingChatCompletion(
+  private isToolCallBlockComplete(
+    block: Extract<QueryTurnBlock, { type: "tool_call" }>
+  ): boolean {
+    if (!block.toolName.trim() || !block.argumentsJson.trim()) {
+      return false;
+    }
+
+    try {
+      JSON.parse(block.argumentsJson);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private getLatestReadyToolCallIndex(aggregation: StreamAggregation): number | null {
+    const lastBlock = aggregation.blocks.at(-1);
+    if (!lastBlock || lastBlock.type !== "tool_call") {
+      return null;
+    }
+
+    return this.isToolCallBlockComplete(lastBlock) ? lastBlock.toolCallIndex : null;
+  }
+
+  private detectToolCallCompletionBoundary(
+    aggregation: StreamAggregation,
+    chunk: OpenAICompatibleChatCompletionChunk
+  ): number | null {
+    const readyToolCallIndex = this.getLatestReadyToolCallIndex(aggregation);
+    if (readyToolCallIndex === null) {
+      return null;
+    }
+
+    const choice = chunk.choices?.[0];
+    if (!choice) {
+      return null;
+    }
+
+    if (choice.finish_reason) {
+      return readyToolCallIndex;
+    }
+
+    const delta = choice.delta;
+    if (!delta) {
+      return null;
+    }
+
+    if (delta.content) {
+      return readyToolCallIndex;
+    }
+
+    const switchedToolCall = (delta.tool_calls ?? []).some(
+      (toolCallDelta) => (toolCallDelta.index ?? readyToolCallIndex) !== readyToolCallIndex
+    );
+    if (switchedToolCall) {
+      return readyToolCallIndex;
+    }
+
+    return null;
+  }
+
+  private async *streamChatCompletion(
     payload: ChatCompletionRequestPayload,
-    input: QueryTurnProviderRequest
-  ): Promise<StreamAggregation> {
+    aggregation: StreamAggregation
+  ): AsyncGenerator<QueryTurnStreamEvent, StreamAggregation, void> {
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -272,80 +382,146 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     }
 
     if (!response.body) {
-      return this.createAggregationFromNonStream(payload);
+      const fallbackAggregation = await this.createAggregationFromNonStream(payload);
+      for (const block of fallbackAggregation.blocks) {
+        aggregation.blocks.push({ ...block });
+      }
+      aggregation.assistantText = fallbackAggregation.assistantText;
+      aggregation.finishReason = fallbackAggregation.finishReason;
+      aggregation.toolCalls = fallbackAggregation.toolCalls.map((toolCall) => ({
+        id: toolCall.id,
+        type: toolCall.type,
+        function: {
+          name: toolCall.function.name,
+          arguments: toolCall.function.arguments
+        }
+      }));
+      if (aggregation.blocks.length > 0) {
+        yield {
+          type: "block_snapshot",
+          blocks: aggregation.blocks.map((block) => ({ ...block }))
+        };
+      }
+      yield {
+        type: "completed",
+        finishReason: aggregation.finishReason
+      };
+      return aggregation;
     }
 
-    const aggregation = this.createEmptyAggregation();
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamFinished = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-
+    try {
       while (true) {
-        const lineBreakIndex = buffer.indexOf("\n");
-        if (lineBreakIndex === -1) {
+        const { done, value } = await reader.read();
+        if (done) {
           break;
         }
 
-        const rawLine = buffer.slice(0, lineBreakIndex);
-        buffer = buffer.slice(lineBreakIndex + 1);
-        const line = rawLine.trim();
+        buffer += decoder.decode(value, { stream: true });
 
-        if (!line || !line.startsWith("data:")) {
-          continue;
-        }
+        while (true) {
+          const lineBreakIndex = buffer.indexOf("\n");
+          if (lineBreakIndex === -1) {
+            break;
+          }
 
-        const data = line.slice(5).trim();
-        if (!data) {
-          continue;
-        }
-        if (data === "[DONE]") {
-          this.emitStreamEvent(input, {
-            type: "completed",
-            finishReason: aggregation.finishReason
-          });
-          return aggregation;
-        }
+          const rawLine = buffer.slice(0, lineBreakIndex);
+          buffer = buffer.slice(lineBreakIndex + 1);
+          const line = rawLine.trim();
 
-        let parsedChunk: OpenAICompatibleChatCompletionChunk;
+          if (!line || !line.startsWith("data:")) {
+            continue;
+          }
+
+          const data = line.slice(5).trim();
+          if (!data) {
+            continue;
+          }
+          if (data === "[DONE]") {
+            const readyToolCallIndex = this.getLatestReadyToolCallIndex(aggregation);
+            if (readyToolCallIndex !== null) {
+              aggregation.completedToolCallIndex = readyToolCallIndex;
+              aggregation.interruptedForToolCall = true;
+              return aggregation;
+            }
+
+            streamFinished = true;
+            yield {
+              type: "completed",
+              finishReason: aggregation.finishReason
+            };
+            return aggregation;
+          }
+
+          let parsedChunk: OpenAICompatibleChatCompletionChunk;
+          try {
+            parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
+          } catch {
+            continue;
+          }
+
+          if (parsedChunk.error?.message) {
+            throw new Error(parsedChunk.error.message);
+          }
+
+          const completedToolCallIndex = this.detectToolCallCompletionBoundary(
+            aggregation,
+            parsedChunk
+          );
+          if (completedToolCallIndex !== null) {
+            aggregation.completedToolCallIndex = completedToolCallIndex;
+            aggregation.interruptedForToolCall = true;
+            return aggregation;
+          }
+
+          for (const event of this.collectChunkEvents(aggregation, parsedChunk)) {
+            yield event;
+          }
+        }
+      }
+
+      const trailing = buffer.trim();
+      if (trailing.startsWith("data:")) {
+        const data = trailing.slice(5).trim();
+        if (data && data !== "[DONE]") {
+          const parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
+          if (parsedChunk.error?.message) {
+            throw new Error(parsedChunk.error.message);
+          }
+          const completedToolCallIndex = this.detectToolCallCompletionBoundary(
+            aggregation,
+            parsedChunk
+          );
+          if (completedToolCallIndex !== null) {
+            aggregation.completedToolCallIndex = completedToolCallIndex;
+            aggregation.interruptedForToolCall = true;
+            return aggregation;
+          }
+          for (const event of this.collectChunkEvents(aggregation, parsedChunk)) {
+            yield event;
+          }
+        }
+      }
+
+      streamFinished = true;
+      yield {
+        type: "completed",
+        finishReason: aggregation.finishReason
+      };
+      return aggregation;
+    } finally {
+      if (!streamFinished) {
         try {
-          parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
+          await reader.cancel();
         } catch {
-          continue;
+          // Ignore reader cancellation errors during early turn truncation.
         }
-
-        if (parsedChunk.error?.message) {
-          throw new Error(parsedChunk.error.message);
-        }
-
-        this.applyChunkToAggregation(aggregation, parsedChunk, input);
       }
     }
-
-    const trailing = buffer.trim();
-    if (trailing.startsWith("data:")) {
-      const data = trailing.slice(5).trim();
-      if (data && data !== "[DONE]") {
-        const parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
-        if (parsedChunk.error?.message) {
-          throw new Error(parsedChunk.error.message);
-        }
-        this.applyChunkToAggregation(aggregation, parsedChunk, input);
-      }
-    }
-
-    this.emitStreamEvent(input, {
-      type: "completed",
-      finishReason: aggregation.finishReason
-    });
-    return aggregation;
   }
 
   private async createAggregationFromNonStream(
@@ -360,8 +536,14 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     aggregation.assistantText = firstChoice?.message?.content ?? "";
     aggregation.finishReason = firstChoice?.finish_reason ?? null;
+    if (aggregation.assistantText) {
+      aggregation.blocks.push({
+        type: "text",
+        text: aggregation.assistantText
+      });
+    }
 
-    for (const toolCall of firstChoice?.message?.tool_calls ?? []) {
+    for (const [toolCallIndex, toolCall] of (firstChoice?.message?.tool_calls ?? []).entries()) {
       aggregation.toolCalls.push({
         id: toolCall.id ?? null,
         type: toolCall.type ?? null,
@@ -370,12 +552,70 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
           arguments: toolCall.function?.arguments ?? ""
         }
       });
+      aggregation.blocks.push({
+        type: "tool_call",
+        toolCallIndex,
+        toolCallId: toolCall.id ?? null,
+        toolName: toolCall.function?.name ?? "",
+        argumentsJson: toolCall.function?.arguments ?? ""
+      });
     }
 
     return aggregation;
   }
 
-  async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
+  private buildDecision(
+    input: QueryTurnProviderRequest,
+    requestTraceBase: {
+      provider: "openai-compatible";
+      model: string;
+      baseUrl: string;
+      workspaceRoot: string;
+      iterationNo: number;
+      systemPrompt: string;
+      availableToolNames: string[];
+      toolDefinitionsJson: string;
+      transcriptDebugText: string;
+      transcriptMessageCount: number;
+      transcriptMessages: QueryProtocolMessage[];
+      compacted: boolean;
+    },
+    aggregation: StreamAggregation
+  ): QueryTurnDecision {
+    const toolCalls = aggregation.toolCalls
+      .filter((toolCall) => Boolean(toolCall.function.name))
+      .map((toolCall) => ({
+        id: toolCall.id,
+        name: toolCall.function.name,
+        argumentsJson: toolCall.function.arguments
+      }));
+    const trace: QueryTurnTrace = {
+      request: { ...requestTraceBase },
+      response: {
+        finishReason: aggregation.finishReason,
+        assistantText: aggregation.assistantText || null,
+        selectedToolName: aggregation.toolCalls[0]?.function.name || null,
+        selectedArgumentsJson: aggregation.toolCalls[0]?.function.arguments || null,
+        toolCalls,
+        blocks: aggregation.blocks,
+        streamed: true
+      }
+    };
+
+    return buildQueryTurnDecisionFromToolCalls({
+      workspaceRoot: input.workspaceRoot,
+      toolCalls: aggregation.toolCalls,
+      assistantText: aggregation.assistantText || null,
+      finishReason: aggregation.finishReason,
+      turnLabel: this.label,
+      trace,
+      blocks: aggregation.blocks
+    });
+  }
+
+  async *streamTurn(
+    input: QueryTurnProviderRequest
+  ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
     const requestTraceBase = {
       provider: "openai-compatible",
       model: this.config.model,
@@ -407,34 +647,42 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       }))
     };
 
-    const streamed = await this.createStreamingChatCompletion(payload, input);
-    const firstToolCall = streamed.toolCalls[0];
-    const toolCalls = streamed.toolCalls
-      .filter((toolCall) => Boolean(toolCall.function.name))
-      .map((toolCall) => ({
-        id: toolCall.id,
-        name: toolCall.function.name,
-        argumentsJson: toolCall.function.arguments
-      }));
-    const trace: QueryTurnTrace = {
-      request: { ...requestTraceBase },
-      response: {
-        finishReason: streamed.finishReason,
-        assistantText: streamed.assistantText || null,
-        selectedToolName: firstToolCall?.function.name || null,
-        selectedArgumentsJson: firstToolCall?.function.arguments || null,
-        toolCalls,
-        streamed: true
-      }
-    };
+    const aggregation = this.createEmptyAggregation();
+    for await (const event of this.streamChatCompletion(payload, aggregation)) {
+      yield {
+        type: "stream_event",
+        event
+      };
+    }
 
-    return buildQueryTurnDecisionFromToolCall({
-      workspaceRoot: input.workspaceRoot,
-      toolCall: firstToolCall,
-      assistantText: streamed.assistantText || null,
-      finishReason: streamed.finishReason,
-      turnLabel: this.label,
-      trace
-    });
+    if (aggregation.interruptedForToolCall && aggregation.completedToolCallIndex !== null) {
+      yield {
+        type: "tool_call_completed",
+        toolCallIndex: aggregation.completedToolCallIndex,
+        decision: this.buildDecision(input, requestTraceBase, aggregation)
+      };
+      return;
+    }
+
+    yield {
+      type: "decision",
+      decision: this.buildDecision(input, requestTraceBase, aggregation)
+    };
+  }
+
+  async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
+    let finalDecision: QueryTurnDecision | null = null;
+
+    for await (const event of this.streamTurn(input)) {
+      if (event.type === "decision" || event.type === "tool_call_completed") {
+        finalDecision = event.decision;
+      }
+    }
+
+    if (!finalDecision) {
+      throw new Error("Provider stream ended without a final turn decision.");
+    }
+
+    return finalDecision;
   }
 }

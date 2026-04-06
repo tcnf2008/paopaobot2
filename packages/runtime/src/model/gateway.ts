@@ -1,5 +1,6 @@
 import type {
   QueryTurnDecision,
+  QueryTurnProviderEvent,
   QueryTurnProvider,
   QueryTurnProviderRequest
 } from "./types.ts";
@@ -26,11 +27,45 @@ export class ModelGateway {
     return this.queryTurnProvider !== null;
   }
 
+  async *streamQueryTurn(
+    input: QueryTurnProviderRequest
+  ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
+    if (!this.hasQueryTurn) {
+      return;
+    }
+
+    if (this.queryTurnProvider?.streamTurn) {
+      yield* this.queryTurnProvider.streamTurn(input);
+      return;
+    }
+
+    const decision = await this.runQueryTurn(input);
+    if (decision) {
+      yield {
+        type: "decision",
+        decision
+      };
+    }
+  }
+
   async runQueryTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision | null> {
-    if (!this.queryTurnProvider) {
+    if (!this.hasQueryTurn) {
       return null;
     }
 
-    return this.queryTurnProvider.runTurn(input);
+    if (this.queryTurnProvider?.runTurn) {
+      return this.queryTurnProvider.runTurn(input);
+    }
+
+    let finalDecision: QueryTurnDecision | null = null;
+    if (this.queryTurnProvider?.streamTurn) {
+      for await (const event of this.queryTurnProvider.streamTurn(input)) {
+        if (event.type === "decision") {
+          finalDecision = event.decision;
+        }
+      }
+    }
+
+    return finalDecision;
   }
 }

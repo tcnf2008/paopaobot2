@@ -172,6 +172,19 @@ export type SelectSessionResult = {
   messages: TranscriptMessageSnapshot[];
 };
 
+export type RuntimeStreamBlock =
+  | {
+      type: "text";
+      text: string;
+    }
+  | {
+      type: "tool_call";
+      toolCallIndex: number;
+      toolCallId: string | null;
+      toolName: string;
+      argumentsJson: string;
+    };
+
 export type RuntimeStreamDelta =
   | {
       type: "text_delta";
@@ -183,6 +196,10 @@ export type RuntimeStreamDelta =
       toolCallId: string | null;
       toolName: string | null;
       argumentsDelta: string;
+    }
+  | {
+      type: "block_snapshot";
+      blocks: RuntimeStreamBlock[];
     }
   | {
       type: "completed";

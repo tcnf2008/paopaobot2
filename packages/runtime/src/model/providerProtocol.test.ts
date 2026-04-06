@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { buildQueryTurnDecisionFromToolCall } from "./providerProtocol.ts";
+import {
+  buildQueryTurnDecisionFromToolCall,
+  buildQueryTurnDecisionFromToolCalls
+} from "./providerProtocol.ts";
 import type { QueryTurnTrace } from "./types.ts";
 
 const workspaceRoot = path.resolve("/tmp/workspace");
@@ -103,4 +106,46 @@ test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call
     offset: undefined,
     limit: undefined
   });
+});
+
+test("buildQueryTurnDecisionFromToolCalls preserves multiple tool calls in order", () => {
+  const decision = buildQueryTurnDecisionFromToolCalls({
+    workspaceRoot,
+    toolCalls: [
+      {
+        id: "tool_1",
+        type: "function",
+        function: {
+          name: "Read",
+          arguments: JSON.stringify({ file_path: targetFile })
+        }
+      },
+      {
+        id: "tool_2",
+        type: "function",
+        function: {
+          name: "Glob",
+          arguments: JSON.stringify({ pattern: "src/*.ts" })
+        }
+      }
+    ],
+    assistantText: "Inspecting the target file, then listing matching sources.",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan?.toolName, "Read");
+  assert.deepEqual(
+    decision.plans?.map((plan) => plan.toolName),
+    ["Read", "Glob"]
+  );
+  assert.deepEqual(
+    decision.toolCalls?.map((toolCall) => toolCall.id),
+    ["tool_1", "tool_2"]
+  );
+  assert.deepEqual(
+    decision.blocks?.map((block) => block.type),
+    ["text", "tool_call", "tool_call"]
+  );
 });

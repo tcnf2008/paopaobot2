@@ -14,6 +14,10 @@ export type QueryTurnStreamEvent =
       argumentsDelta: string;
     }
   | {
+      type: "block_snapshot";
+      blocks: QueryTurnBlock[];
+    }
+  | {
       type: "completed";
       finishReason: string | null;
     };
@@ -43,8 +47,28 @@ export type QueryTurnResponseSummary = {
     name: string;
     argumentsJson: string;
   }>;
+  blocks?: QueryTurnBlock[];
   streamed: boolean;
 };
+
+export type QueryTurnToolCall = {
+  id: string | null;
+  name: string;
+  argumentsJson: string;
+};
+
+export type QueryTurnBlock =
+  | {
+      type: "text";
+      text: string;
+    }
+  | {
+      type: "tool_call";
+      toolCallIndex: number;
+      toolCallId: string | null;
+      toolName: string;
+      argumentsJson: string;
+    };
 
 export type QueryTurnTrace = {
   request: QueryTurnRequestSummary;
@@ -53,25 +77,38 @@ export type QueryTurnTrace = {
 
 export type QueryTurnDecision = {
   plan: ToolCallPlan | null;
+  plans?: ToolCallPlan[];
   turnLabel: string;
   finishReason: string | null;
   assistantText: string | null;
   toolCallId: string | null;
-  toolCalls?: Array<{
-    id: string | null;
-    name: string;
-    argumentsJson: string;
-  }>;
+  toolCalls?: QueryTurnToolCall[];
+  blocks?: QueryTurnBlock[];
   trace: QueryTurnTrace;
 };
+
+export type QueryTurnProviderEvent =
+  | {
+      type: "stream_event";
+      event: QueryTurnStreamEvent;
+    }
+  | {
+      type: "tool_call_completed";
+      toolCallIndex: number;
+      decision: QueryTurnDecision;
+    }
+  | {
+      type: "decision";
+      decision: QueryTurnDecision;
+    };
 
 export type QueryTurnProviderRequest = {
   prompt: QueryTurnPrompt;
   workspaceRoot: string;
-  onStreamEvent?: (event: QueryTurnStreamEvent) => void;
 };
 
 export interface QueryTurnProvider {
   readonly label: string;
-  runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision>;
+  streamTurn(input: QueryTurnProviderRequest): AsyncIterable<QueryTurnProviderEvent>;
+  runTurn?(input: QueryTurnProviderRequest): Promise<QueryTurnDecision>;
 }

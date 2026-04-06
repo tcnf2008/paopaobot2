@@ -23,6 +23,8 @@ import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type {
   EvaluateTurnInput,
+  QueryLoopTurnOperation,
+  QueryLoopToolExecution,
   QueryLoopResumeReason,
   QueryLoopTurnEvaluation
 } from "./types.ts";
@@ -162,13 +164,22 @@ export class QueryLoop {
         let decision = null;
         try {
           if (this.options.modelGateway.hasQueryTurn) {
-            decision = await this.options.modelGateway.runQueryTurn({
+            for await (const event of this.options.modelGateway.streamQueryTurn({
               prompt,
-              workspaceRoot: input.workspace.rootPath,
-              onStreamEvent: (event) => {
-                this.options.onStreamEvent(input.workspace.id, input.sessionId, event);
+              workspaceRoot: input.workspace.rootPath
+            })) {
+              if (event.type === "stream_event") {
+                this.options.onStreamEvent(input.workspace.id, input.sessionId, event.event);
+                continue;
               }
-            });
+
+              if (event.type === "tool_call_completed") {
+                decision = event.decision;
+                break;
+              }
+
+              decision = event.decision;
+            }
           }
           modelRetryCount = 0;
         } catch (error) {
@@ -200,12 +211,15 @@ export class QueryLoop {
         });
 
         if (evaluation.transition === "continue_with_tool") {
-          await this.toolPipeline.execute(
+          const toolOutcome = await this.executeTurnOperations(
             input.workspace,
             refreshedSession,
-            evaluation.execution,
+            evaluation.operations,
             input.promptId
           );
+          if (toolOutcome === "requires_action") {
+            return;
+          }
           continue;
         }
 
@@ -355,31 +369,32 @@ export class QueryLoop {
 
   private evaluateTurn(input: EvaluateTurnInput): QueryLoopTurnEvaluation {
     const trace = input.decision?.trace ?? null;
-    if (input.decision?.plan) {
+    const decisionOperations = this.buildTurnOperations(input);
+    if (decisionOperations.some((operation) => operation.type === "tool_execution")) {
       return {
         transition: "continue_with_tool",
-        execution: {
-          plan: input.decision.plan,
-          toolCallId: input.decision.toolCallId ?? `toolcall_${Date.now()}`,
-          assistantText: input.decision.assistantText?.trim() || null,
-          trace
-        }
+        operations: decisionOperations
       };
     }
 
     if (input.fallbackPlan) {
       return {
         transition: "continue_with_tool",
-        execution: {
-          plan: input.fallbackPlan,
-          toolCallId: `fallback_${Date.now()}`,
-          assistantText: null,
-          trace
-        }
+        operations: [
+          {
+            type: "tool_execution",
+            execution: {
+              plan: input.fallbackPlan,
+              toolCallId: `fallback_${Date.now()}`,
+              assistantText: null,
+              trace
+            }
+          }
+        ]
       };
     }
 
-    const assistantText = input.decision?.assistantText?.trim() || "";
+    const assistantText = this.buildAssistantResponseText(input);
     if (!assistantText) {
       return {
         transition: "await_user",
@@ -408,6 +423,155 @@ export class QueryLoop {
       assistantText,
       trace
     };
+  }
+
+  private buildTurnOperations(input: EvaluateTurnInput): QueryLoopTurnOperation[] {
+    const decision = input.decision;
+    if (!decision) {
+      return [];
+    }
+
+    if (decision.blocks && decision.blocks.length > 0) {
+      const operations: QueryLoopTurnOperation[] = [];
+      const toolCallIdSeed = Date.now();
+
+      for (const block of decision.blocks) {
+        if (block.type === "text") {
+          const text = block.text.trim();
+          if (!text) {
+            continue;
+          }
+
+          operations.push({
+            type: "assistant_text",
+            text,
+            trace: decision.trace
+          });
+          continue;
+        }
+
+        const plan =
+          decision.plans?.[block.toolCallIndex] ??
+          (block.toolCallIndex === 0 ? decision.plan : null);
+        if (!plan) {
+          continue;
+        }
+
+        operations.push({
+          type: "tool_execution",
+          execution: {
+            plan,
+            toolCallId:
+              block.toolCallId ??
+              decision.toolCalls?.[block.toolCallIndex]?.id ??
+              (block.toolCallIndex === 0 ? decision.toolCallId : null) ??
+              `toolcall_${toolCallIdSeed}_${block.toolCallIndex}`,
+            assistantText: null,
+            trace: decision.trace
+          }
+        });
+      }
+
+      return operations;
+    }
+
+    const plans =
+      decision.plans && decision.plans.length > 0
+        ? decision.plans
+        : decision.plan
+          ? [decision.plan]
+          : [];
+    if (plans.length === 0) {
+      return [];
+    }
+
+    const trimmedAssistantText = decision.assistantText?.trim() || null;
+    const toolCalls = decision.toolCalls ?? [];
+    const toolCallIdSeed = Date.now();
+
+    return plans.map((plan, index) => ({
+      type: "tool_execution",
+      execution: {
+        plan,
+        toolCallId:
+          toolCalls[index]?.id ??
+          (index === 0 && decision.toolCallId ? decision.toolCallId : null) ??
+          `toolcall_${toolCallIdSeed}_${index}`,
+        assistantText: index === 0 ? trimmedAssistantText : null,
+        trace: decision.trace
+      }
+    }));
+  }
+
+  private buildAssistantResponseText(input: EvaluateTurnInput): string {
+    const decision = input.decision;
+    if (!decision) {
+      return "";
+    }
+
+    const blockText = (decision.blocks ?? [])
+      .filter((block) => block.type === "text")
+      .map((block) => block.text.trim())
+      .filter(Boolean)
+      .join("\n\n");
+
+    return blockText || decision.assistantText?.trim() || "";
+  }
+
+  private async executeTurnOperations(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    operations: QueryLoopTurnOperation[],
+    promptId: string | null
+  ): Promise<"success" | "requires_action" | "error"> {
+    const pendingExecutions: QueryLoopToolExecution[] = [];
+
+    for (const operation of operations) {
+      if (operation.type === "assistant_text") {
+        const message = this.appendMessage(workspace, session.id, {
+          role: "assistant",
+          kind: "text",
+          contentText: operation.text,
+          contentJson: operation.trace ? { trace: operation.trace } : undefined,
+          isSidechain: session.kind === "sidechain",
+          taskId: session.taskId,
+          promptId
+        });
+        this.updateSession(workspace, session.id, {
+          status: "retrying",
+          lastMessageAt: message.createdAt,
+          messageCount: message.sequenceNo
+        });
+        continue;
+      }
+
+      this.toolPipeline.appendToolUse(workspace, session, operation.execution, promptId);
+      pendingExecutions.push(operation.execution);
+    }
+
+    for (const [index, execution] of pendingExecutions.entries()) {
+      const outcome = await this.toolPipeline.executePrepared(
+        workspace,
+        session,
+        execution,
+        promptId
+      );
+      if (outcome !== "success") {
+        const remainingExecutions = pendingExecutions.slice(index + 1);
+        for (const skippedExecution of remainingExecutions) {
+          this.toolPipeline.skipPreparedExecution(
+            workspace,
+            session,
+            skippedExecution,
+            promptId,
+            outcome
+          );
+        }
+        return outcome;
+      }
+    }
+
+    return "success";
   }
 
   private buildContextNotes(

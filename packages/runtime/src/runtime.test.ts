@@ -7,7 +7,11 @@ import { createHash } from "node:crypto";
 import { createPaopaoRuntime } from "./index.ts";
 import { ModelGateway } from "./model/gateway.ts";
 import { createToolPlanFromInput } from "./tooling/registry.ts";
-import type { QueryTurnDecision, QueryTurnProviderRequest } from "./model/types.ts";
+import type {
+  QueryTurnDecision,
+  QueryTurnProviderEvent,
+  QueryTurnProviderRequest
+} from "./model/types.ts";
 import type { QueryProtocolMessage } from "./planning/prompt.ts";
 
 function createTempDir(prefix: string): string {
@@ -77,6 +81,205 @@ class ScriptedGateway extends ModelGateway {
     return await this.responder(input);
   }
 }
+
+class ScriptedStreamGateway extends ModelGateway {
+  constructor(
+    private readonly responder: (
+      input: QueryTurnProviderRequest
+    ) => AsyncGenerator<QueryTurnProviderEvent, void, void>
+  ) {
+    super({});
+  }
+
+  override get hasQueryTurn(): boolean {
+    return true;
+  }
+
+  override async *streamQueryTurn(
+    input: QueryTurnProviderRequest
+  ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
+    yield* this.responder(input);
+  }
+}
+
+test("gateway streamQueryTurn falls back to the final decision path for scripted gateways", async () => {
+  const gateway = new ScriptedGateway(async () => ({
+    plan: null,
+    turnLabel: "scripted",
+    finishReason: "stop",
+    assistantText: "Scripted decision.",
+    toolCallId: null,
+    trace: {
+      request: {} as any,
+      response: {
+        finishReason: "stop",
+        assistantText: "Scripted decision.",
+        selectedToolName: null,
+        selectedArgumentsJson: null,
+        streamed: false
+      }
+    }
+  }));
+
+  const events: string[] = [];
+  for await (const event of gateway.streamQueryTurn({
+    workspaceRoot: path.resolve("/tmp/scripted"),
+    prompt: {
+      iterationNo: 1,
+      systemPrompt: "system",
+      availableToolNames: [],
+      toolDefinitionsJson: "[]",
+      transcriptDebugText: "1. user",
+      queryMessages: [],
+      compacted: false,
+      tools: []
+    }
+  })) {
+    events.push(event.type);
+    if (event.type === "decision") {
+      assert.equal(event.decision.assistantText, "Scripted decision.");
+    }
+  }
+
+  assert.deepEqual(events, ["decision"]);
+});
+
+test("query loop stops consuming the current turn after tool_call_completed", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "stream-cutoff.txt");
+  let consumedPastBoundary = false;
+
+  const gateway = new ScriptedStreamGateway(async function* (input) {
+    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+      const writePlan = createToolPlanFromInput(
+        "Write",
+        {
+          file_path: targetFile,
+          content: "cut over at boundary"
+        },
+        { workspaceRoot }
+      );
+
+      yield {
+        type: "tool_call_completed",
+        toolCallIndex: 0,
+        decision: {
+          plan: writePlan,
+          plans: [writePlan],
+          turnLabel: "stream-boundary",
+          finishReason: "tool_calls",
+          assistantText: "Writing the file now.",
+          toolCallId: "tool_stream_boundary",
+          toolCalls: [
+            {
+              id: "tool_stream_boundary",
+              name: "Write",
+              argumentsJson: JSON.stringify({
+                file_path: targetFile,
+                content: "cut over at boundary"
+              })
+            }
+          ],
+          blocks: [
+            {
+              type: "text",
+              text: "Writing the file now."
+            },
+            {
+              type: "tool_call",
+              toolCallIndex: 0,
+              toolCallId: "tool_stream_boundary",
+              toolName: "Write",
+              argumentsJson: JSON.stringify({
+                file_path: targetFile,
+                content: "cut over at boundary"
+              })
+            }
+          ],
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Writing the file now.",
+              selectedToolName: "Write",
+              selectedArgumentsJson: "{}",
+              streamed: true
+            }
+          }
+        }
+      };
+
+      consumedPastBoundary = true;
+      yield {
+        type: "decision",
+        decision: {
+          plan: null,
+          turnLabel: "should-not-be-consumed",
+          finishReason: "stop",
+          assistantText: "This should never be consumed in the same turn.",
+          toolCallId: null,
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "stop",
+              assistantText: "This should never be consumed in the same turn.",
+              selectedToolName: null,
+              selectedArgumentsJson: null,
+              streamed: true
+            }
+          }
+        }
+      };
+      return;
+    }
+
+    yield {
+      type: "decision",
+      decision: {
+        plan: null,
+        turnLabel: "after-boundary",
+        finishReason: "stop",
+        assistantText: "Boundary execution completed.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Boundary execution completed.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: true
+          }
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Write the file via a boundary-complete tool call."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  assert.equal(fs.readFileSync(targetFile, "utf8"), "cut over at boundary");
+  assert.equal(consumedPastBoundary, false);
+  assert.match(selected.messages.at(-1)?.contentText ?? "", /Boundary execution completed/);
+});
 
 test("runtime executes Write/Edit/Glob in transcript order", async () => {
   const dataRoot = createTempDir("paopao-data-");
@@ -248,6 +451,325 @@ test("runtime executes Write/Edit/Glob in transcript order", async () => {
       "assistant:text"
     ]
   );
+});
+
+test("runtime executes multiple tool calls from a single model turn in order", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "batched.txt");
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+      const writePlan = createToolPlanFromInput(
+        "Write",
+        {
+          file_path: targetFile,
+          content: "hello from batched tools"
+        },
+        { workspaceRoot }
+      );
+      const readPlan = createToolPlanFromInput(
+        "Read",
+        {
+          file_path: targetFile
+        },
+        { workspaceRoot }
+      );
+
+      return {
+        plan: writePlan,
+        plans: [writePlan, readPlan],
+        turnLabel: "batched-tools",
+        finishReason: "tool_calls",
+        assistantText: "Creating the file, then verifying its contents.",
+        toolCallId: "tool_write_batched",
+        toolCalls: [
+          {
+            id: "tool_write_batched",
+            name: "Write",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "hello from batched tools"
+            })
+          },
+          {
+            id: "tool_read_batched",
+            name: "Read",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile
+            })
+          }
+        ],
+        blocks: [
+          {
+            type: "text",
+            text: "Creating the file first."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 0,
+            toolCallId: "tool_write_batched",
+            toolName: "Write",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "hello from batched tools"
+            })
+          },
+          {
+            type: "text",
+            text: "Then verifying its contents."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 1,
+            toolCallId: "tool_read_batched",
+            toolName: "Read",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile
+            })
+          }
+        ],
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Creating the file, then verifying its contents.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: "{}",
+            toolCalls: [
+              {
+                id: "tool_write_batched",
+                name: "Write",
+                argumentsJson: JSON.stringify({
+                  file_path: targetFile,
+                  content: "hello from batched tools"
+                })
+              },
+              {
+                id: "tool_read_batched",
+                name: "Read",
+                argumentsJson: JSON.stringify({
+                  file_path: targetFile
+                })
+              }
+            ],
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "batched-final",
+      finishReason: "stop",
+      assistantText: "Both tool calls completed in sequence.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Both tool calls completed in sequence.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Create and verify a file in one turn."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  assert.equal(fs.readFileSync(targetFile, "utf8"), "hello from batched tools");
+  assert.deepEqual(
+    selected.messages.map((message) => `${message.role}:${message.kind}`),
+    [
+      "user:text",
+      "assistant:text",
+      "assistant:tool_use",
+      "assistant:text",
+      "assistant:tool_use",
+      "tool:tool_result",
+      "tool:tool_result",
+      "assistant:text"
+    ]
+  );
+  assert.equal(selected.messages[1]?.contentText, "Creating the file first.");
+  assert.equal(selected.messages[3]?.contentText, "Then verifying its contents.");
+  const readResult = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      message.contentJson?.toolName === "Read"
+  );
+  assert.match(readResult?.contentText ?? "", /hello from batched tools/);
+});
+
+test("runtime closes skipped tool calls after an earlier block-native tool failure", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "needs-read.txt");
+  fs.writeFileSync(targetFile, "hello", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Edit")) {
+      const editPlan = createToolPlanFromInput(
+        "Edit",
+        {
+          file_path: targetFile,
+          old_string: "hello",
+          new_string: "hello world"
+        },
+        { workspaceRoot }
+      );
+      const globPlan = createToolPlanFromInput(
+        "Glob",
+        {
+          pattern: "*.txt"
+        },
+        { workspaceRoot }
+      );
+
+      return {
+        plan: editPlan,
+        plans: [editPlan, globPlan],
+        turnLabel: "block-native-failure",
+        finishReason: "tool_calls",
+        assistantText: "Trying an edit first, then listing files.",
+        toolCallId: "tool_edit_block_native",
+        toolCalls: [
+          {
+            id: "tool_edit_block_native",
+            name: "Edit",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              old_string: "hello",
+              new_string: "hello world"
+            })
+          },
+          {
+            id: "tool_glob_block_native",
+            name: "Glob",
+            argumentsJson: JSON.stringify({
+              pattern: "*.txt"
+            })
+          }
+        ],
+        blocks: [
+          {
+            type: "text",
+            text: "Trying the edit first."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 0,
+            toolCallId: "tool_edit_block_native",
+            toolName: "Edit",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              old_string: "hello",
+              new_string: "hello world"
+            })
+          },
+          {
+            type: "text",
+            text: "Then listing text files."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 1,
+            toolCallId: "tool_glob_block_native",
+            toolName: "Glob",
+            argumentsJson: JSON.stringify({
+              pattern: "*.txt"
+            })
+          }
+        ],
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Trying an edit first, then listing files.",
+            selectedToolName: "Edit",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "block-native-failure-final",
+      finishReason: "stop",
+      assistantText: "The edit failed before the follow-up glob could run.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "The edit failed before the follow-up glob could run.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Try the edit, then list files."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  assert.deepEqual(
+    selected.messages.map((message) => `${message.role}:${message.kind}`),
+    [
+      "user:text",
+      "assistant:text",
+      "assistant:tool_use",
+      "assistant:text",
+      "assistant:tool_use",
+      "tool:error",
+      "tool:tool_result",
+      "assistant:text"
+    ]
+  );
+  assert.equal(selected.messages[6]?.contentJson?.skipped, true);
+  assert.equal(selected.messages[6]?.contentJson?.toolCallId, "tool_glob_block_native");
+  assert.match(selected.messages[6]?.contentText ?? "", /Skipped Glob/);
 });
 
 test("Edit fails when the file has not been fully read in the session", async () => {
