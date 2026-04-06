@@ -15,6 +15,37 @@ type LoggerOptions = {
 let rootLogger: Logger | null = null;
 let rootLoggerKey: string | null = null;
 
+export type ProcessRuntimeInfo = {
+  pid: number;
+  processStartAt: string;
+  entryPath: string | null;
+  entryLastModifiedAt: string | null;
+  buildId: string | null;
+  nodeEnv: string | null;
+  viteDevServerUrl: string | null;
+};
+
+export function resolveProcessRuntimeInfo(entryPathCandidate?: string | null): ProcessRuntimeInfo {
+  const entryPath = entryPathCandidate ? path.resolve(entryPathCandidate) : null;
+  const processStartAt = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
+  const entryLastModifiedAt =
+    entryPath && fs.existsSync(entryPath) ? fs.statSync(entryPath).mtime.toISOString() : null;
+  const buildId =
+    entryPath && entryLastModifiedAt
+      ? `${path.basename(entryPath)}@${entryLastModifiedAt}`
+      : null;
+
+  return {
+    pid: process.pid,
+    processStartAt,
+    entryPath,
+    entryLastModifiedAt,
+    buildId,
+    nodeEnv: process.env.NODE_ENV ?? null,
+    viteDevServerUrl: process.env.VITE_DEV_SERVER_URL ?? null
+  };
+}
+
 export function resolveDataRoot(dataRoot?: string): string {
   return path.resolve(dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
 }

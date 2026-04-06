@@ -1,8 +1,9 @@
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
-import { createPaopaoRuntime } from "../../../packages/runtime/src/index";
+import { createPaopaoRuntime } from "@paopao/runtime";
 import {
   createAppLogger,
+  resolveProcessRuntimeInfo,
   resolveLogFilePath,
   setupProcessLogging
 } from "../../../packages/runtime/src/logging/logger";
@@ -11,7 +12,7 @@ import type {
   CreateSessionInput,
   SelectSessionInput,
   SendMessageInput
-} from "../../../packages/shared/src/index";
+} from "@paopao/shared";
 
 const repoRoot = path.resolve(__dirname, "../../..");
 const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
@@ -103,7 +104,15 @@ async function createMainWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
-  logger.info({ logFile: resolveLogFilePath(), repoRoot }, "Electron app ready");
+  logger.info(
+    {
+      logFile: resolveLogFilePath(),
+      repoRoot,
+      runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
+      maxToolIterationsEnv: process.env.PAOPAO_MAX_TOOL_ITERATIONS ?? null
+    },
+    "Electron app ready"
+  );
   broadcastRuntimeEvent();
 
   handleIpc("paopao:workspace-open", async (rootPath?: string) => {

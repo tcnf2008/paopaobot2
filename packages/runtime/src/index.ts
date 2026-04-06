@@ -18,9 +18,13 @@ import type {
   TaskSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
-import { createAppLogger } from "./logging/logger.ts";
+import { createAppLogger, resolveProcessRuntimeInfo } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
 import { QueryLoop } from "./session/QueryLoop.ts";
+import {
+  readQueryLoopSettings,
+  type QueryLoopSettingsOverrides
+} from "./session/queryLoopConfig.ts";
 import { ArtifactStore } from "./persistence/ArtifactStore.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
 import { TaskStore } from "./persistence/TaskStore.ts";
@@ -33,6 +37,7 @@ type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
   llm?: ModelGatewayOptions["llm"];
+  queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
 };
 
@@ -98,6 +103,7 @@ export class PaopaoRuntime {
     }).child({ scope: "runtime" });
 
     const modelGateway = options.modelGateway ?? new ModelGateway({ llm: options.llm });
+    const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
       workspaceIdFromRoot
@@ -247,10 +253,19 @@ export class PaopaoRuntime {
           taskId: task.id,
           summary
         };
-      }
+      },
+      settings: queryLoopSettings
     });
 
-    this.logger.info({ dataRoot: this.dataRoot }, "Runtime initialized");
+    this.logger.info(
+      {
+        dataRoot: this.dataRoot,
+        repoRoot: options.repoRoot ? path.resolve(options.repoRoot) : null,
+        runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
+        queryLoop: queryLoopSettings
+      },
+      "Runtime initialized"
+    );
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {

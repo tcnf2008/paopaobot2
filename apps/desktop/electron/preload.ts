@@ -6,7 +6,7 @@ import type {
   RuntimeEvent,
   SelectSessionInput,
   SendMessageInput
-} from "../../../packages/shared/src/index";
+} from "@paopao/shared";
 
 const api: DesktopApi = {
   openWorkspace(rootPath?: string) {

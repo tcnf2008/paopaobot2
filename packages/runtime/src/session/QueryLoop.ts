@@ -24,6 +24,7 @@ import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
+import type { QueryLoopSettings } from "./queryLoopConfig.ts";
 import { estimateQueryProtocolMessagesTokens } from "./tokenBudget.ts";
 import type {
   EvaluateTurnInput,
@@ -62,6 +63,7 @@ type QueryLoopOptions = {
     taskId: string;
     summary: string;
   }>;
+  settings: QueryLoopSettings;
 };
 
 type RunInput = {
@@ -73,8 +75,6 @@ type RunInput = {
 };
 
 export class QueryLoop {
-  private static readonly MAX_ITERATIONS = 24;
-
   private static readonly COMPACTION_RETAIN_RECENT = 12;
 
   private static readonly MODEL_RETRY_LIMIT = 2;
@@ -99,7 +99,7 @@ export class QueryLoop {
     let modelRetryCount = 0;
 
     try {
-      for (let iteration = 1; iteration <= QueryLoop.MAX_ITERATIONS; iteration += 1) {
+      for (let iteration = 1; iteration <= this.options.settings.maxIterations; iteration += 1) {
         const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
         const repairedMessages = this.toolPipeline.repairTranscript(input.workspace, input.sessionId);
         if (repairedMessages.appendedMessages.length > 0) {
@@ -205,8 +205,8 @@ export class QueryLoop {
           fallbackPlan:
             iteration === 1
               ? planToolPrompt(input.initialUserPrompt, {
-                  workspaceRoot: input.workspace.rootPath
-                })
+                workspaceRoot: input.workspace.rootPath
+              })
               : null,
           lastUserPrompt: input.initialUserPrompt,
           iterationNo: iteration
@@ -350,21 +350,21 @@ export class QueryLoop {
       summaryVersion: 3,
       structuredSummary: existingCompaction
         ? {
-            facts: [...existingCompaction.structuredSummary.facts, ...structuredSummary.facts].slice(-12),
-            completedActions: [
-              ...existingCompaction.structuredSummary.completedActions,
-              ...structuredSummary.completedActions
-            ].slice(-12),
-            openQuestions: [
-              ...existingCompaction.structuredSummary.openQuestions,
-              ...structuredSummary.openQuestions
-            ].slice(-12),
-            filesTouched: [
-              ...existingCompaction.structuredSummary.filesTouched,
-              ...structuredSummary.filesTouched
-            ].slice(-12),
-            taskState: [...existingCompaction.structuredSummary.taskState, ...structuredSummary.taskState].slice(-12)
-          }
+          facts: [...existingCompaction.structuredSummary.facts, ...structuredSummary.facts].slice(-12),
+          completedActions: [
+            ...existingCompaction.structuredSummary.completedActions,
+            ...structuredSummary.completedActions
+          ].slice(-12),
+          openQuestions: [
+            ...existingCompaction.structuredSummary.openQuestions,
+            ...structuredSummary.openQuestions
+          ].slice(-12),
+          filesTouched: [
+            ...existingCompaction.structuredSummary.filesTouched,
+            ...structuredSummary.filesTouched
+          ].slice(-12),
+          taskState: [...existingCompaction.structuredSummary.taskState, ...structuredSummary.taskState].slice(-12)
+        }
         : structuredSummary,
       createdAt: new Date().toISOString()
     };
