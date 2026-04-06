@@ -9,18 +9,30 @@ import {
   readOpenAICompatibleAgentTurnConfig,
   type OpenAICompatibleAgentTurnConfig
 } from "./providers/openaiCompatibleProvider.ts";
+import type { QueryProtocolMessage } from "../planning/prompt.ts";
+import {
+  readContextBudgetSettings,
+  type ContextBudgetSettings
+} from "../session/tokenBudget.ts";
 
 export type ModelGatewayOptions = {
   llm?: Partial<OpenAICompatibleAgentTurnConfig>;
+  contextBudget?: Partial<ContextBudgetSettings>;
 };
 
 export class ModelGateway {
   private readonly queryTurnProvider: QueryTurnProvider | null;
 
+  private readonly textProvider: OpenAICompatibleAgentTurnProvider | null;
+
+  private readonly contextBudget: ContextBudgetSettings;
+
   constructor(options: ModelGatewayOptions = {}) {
     const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
     const provider = llmConfig ? new OpenAICompatibleAgentTurnProvider(llmConfig) : null;
     this.queryTurnProvider = provider;
+    this.textProvider = provider;
+    this.contextBudget = readContextBudgetSettings(options.contextBudget);
   }
 
   get hasQueryTurn(): boolean {
@@ -67,5 +79,21 @@ export class ModelGateway {
     }
 
     return finalDecision;
+  }
+
+  getContextBudget(): ContextBudgetSettings {
+    return this.contextBudget;
+  }
+
+  async generateText(input: {
+    workspaceRoot: string;
+    messages: QueryProtocolMessage[];
+    maxOutputTokens?: number;
+  }): Promise<string | null> {
+    if (!this.textProvider) {
+      return null;
+    }
+
+    return this.textProvider.generateText(input);
   }
 }

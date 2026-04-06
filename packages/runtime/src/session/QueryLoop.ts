@@ -9,9 +9,12 @@ import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
 import {
   buildQueryTurnPrompt,
-  deriveCompactionSummary,
   deriveStructuredCompaction
 } from "../planning/prompt.ts";
+import {
+  buildCompactSummaryPrompt,
+  deriveFallbackCompactionSummary
+} from "../planning/compactPrompt.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TaskStore } from "../persistence/TaskStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
@@ -21,6 +24,7 @@ import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
+import { estimateQueryProtocolMessagesTokens } from "./tokenBudget.ts";
 import type {
   EvaluateTurnInput,
   QueryLoopTurnOperation,
@@ -70,8 +74,6 @@ type RunInput = {
 
 export class QueryLoop {
   private static readonly MAX_ITERATIONS = 24;
-
-  private static readonly COMPACTION_THRESHOLD = 24;
 
   private static readonly COMPACTION_RETAIN_RECENT = 12;
 
@@ -298,10 +300,27 @@ export class QueryLoop {
     messages: TranscriptMessageSnapshot[],
     existingCompaction: SessionCompactionSnapshot | null
   ): Promise<void> {
+    const visibleMessages = existingCompaction
+      ? messages.filter((message) => message.sequenceNo > existingCompaction.upToSequenceNo)
+      : messages;
+    const visibleRepair = repairTranscriptForRuntime({
+      sessionId: session.id,
+      messages: visibleMessages
+    });
+    const normalizedVisible = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+      issues: visibleRepair.issues
+    });
+    const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedVisible.messages);
+    const contextBudget = this.options.modelGateway.getContextBudget();
+
+    if (visibleTokenCount <= contextBudget.compactionTriggerTokens) {
+      return;
+    }
+
     const uncompactedMessages = messages.filter(
       (message) => message.sequenceNo > (existingCompaction?.upToSequenceNo ?? 0)
     );
-    if (uncompactedMessages.length <= QueryLoop.COMPACTION_THRESHOLD) {
+    if (uncompactedMessages.length <= QueryLoop.COMPACTION_RETAIN_RECENT) {
       return;
     }
 
@@ -315,15 +334,20 @@ export class QueryLoop {
       return;
     }
 
-    const summaryText = deriveCompactionSummary(messagesToCompact);
     const structuredSummary = deriveStructuredCompaction(messagesToCompact);
+    const summaryText = await this.generateCompactionSummary(
+      workspace.rootPath,
+      messagesToCompact,
+      structuredSummary,
+      existingCompaction
+    );
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
       summaryText: existingCompaction
         ? `${existingCompaction.summaryText}\n\n${summaryText}`
         : summaryText,
-      summaryVersion: 2,
+      summaryVersion: 3,
       structuredSummary: existingCompaction
         ? {
             facts: [...existingCompaction.structuredSummary.facts, ...structuredSummary.facts].slice(-12),
@@ -365,6 +389,43 @@ export class QueryLoop {
       compactedMessageCount: compaction.upToSequenceNo,
       messageCount: messages.length + 1
     });
+  }
+
+  private async generateCompactionSummary(
+    workspaceRoot: string,
+    messagesToCompact: TranscriptMessageSnapshot[],
+    structuredSummary: SessionCompactionSnapshot["structuredSummary"],
+    existingCompaction: SessionCompactionSnapshot | null
+  ): Promise<string> {
+    const repaired = repairTranscriptForRuntime({
+      sessionId: existingCompaction?.sessionId ?? messagesToCompact[0]?.sessionId ?? "session",
+      messages: messagesToCompact
+    });
+    const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
+      issues: repaired.issues
+    });
+
+    try {
+      const generatedSummary = await this.options.modelGateway.generateText({
+        workspaceRoot,
+        messages: buildCompactSummaryPrompt({
+          messages: normalized.messages,
+          structuredSummary,
+          existingCompaction
+        }),
+        maxOutputTokens: this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
+      });
+      if (generatedSummary?.trim()) {
+        return generatedSummary.trim();
+      }
+    } catch (error) {
+      this.options.logger.warn(
+        { err: error, sessionId: existingCompaction?.sessionId ?? messagesToCompact[0]?.sessionId ?? null },
+        "Compaction summarizer failed; falling back to local summary"
+      );
+    }
+
+    return deriveFallbackCompactionSummary(messagesToCompact);
   }
 
   private evaluateTurn(input: EvaluateTurnInput): QueryLoopTurnEvaluation {

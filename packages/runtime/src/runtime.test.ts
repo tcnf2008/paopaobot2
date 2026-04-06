@@ -13,6 +13,7 @@ import type {
   QueryTurnProviderRequest
 } from "./model/types.ts";
 import type { QueryProtocolMessage } from "./planning/prompt.ts";
+import type { ContextBudgetSettings } from "./session/tokenBudget.ts";
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -68,9 +69,17 @@ class ScriptedGateway extends ModelGateway {
   constructor(
     private readonly responder: (
       input: QueryTurnProviderRequest
-    ) => Promise<QueryTurnDecision> | QueryTurnDecision
+    ) => Promise<QueryTurnDecision> | QueryTurnDecision,
+    private readonly options?: {
+      textResponder?: (input: {
+        workspaceRoot: string;
+        messages: QueryProtocolMessage[];
+        maxOutputTokens?: number;
+      }) => Promise<string | null> | string | null;
+      contextBudget?: Partial<ContextBudgetSettings>;
+    }
   ) {
-    super({});
+    super({ contextBudget: options?.contextBudget });
   }
 
   override get hasQueryTurn(): boolean {
@@ -79,6 +88,18 @@ class ScriptedGateway extends ModelGateway {
 
   override async runQueryTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
     return await this.responder(input);
+  }
+
+  override async generateText(input: {
+    workspaceRoot: string;
+    messages: QueryProtocolMessage[];
+    maxOutputTokens?: number;
+  }): Promise<string | null> {
+    if (!this.options?.textResponder) {
+      return null;
+    }
+
+    return await this.options.textResponder(input);
   }
 }
 
@@ -1463,7 +1484,7 @@ test("runtime prefers transcript-derived recovery metadata over stale session si
   assert.match(selected.messages.at(-1)?.contentText ?? "", /Resumed using transcript metadata/);
 });
 
-test("runtime compacts old transcript context into a structured summary", async () => {
+test("runtime compacts long transcript context using a model-generated summary", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
   const workspaceId = workspaceIdFromRoot(workspaceRoot);
@@ -1530,23 +1551,36 @@ test("runtime compacts old transcript context into a structured summary", async 
   }
   fs.writeFileSync(path.join(workspaceDir, "transcripts", `${sessionId}.jsonl`), `${transcriptLines.join("\n")}\n`);
 
-  const gateway = new ScriptedGateway(() => ({
-    plan: null,
-    turnLabel: "compact",
-    finishReason: "stop",
-    assistantText: "Compaction complete.",
-    toolCallId: null,
-    trace: {
-      request: {} as any,
-      response: {
-        finishReason: "stop",
-        assistantText: "Compaction complete.",
-        selectedToolName: null,
-        selectedArgumentsJson: null,
-        streamed: false
+  const gateway = new ScriptedGateway(
+    () => ({
+      plan: null,
+      turnLabel: "compact",
+      finishReason: "stop",
+      assistantText: "Compaction complete.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Compaction complete.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    }),
+    {
+      textResponder: () =>
+        "Model summary: completed earlier requests, touched example files, and is ready to continue.",
+      contextBudget: {
+        contextWindowTokens: 2_048,
+        reservedOutputTokens: 256,
+        compactionBufferTokens: 256,
+        compactionTriggerTokens: 320,
+        compactSummaryMaxTokens: 256
       }
     }
-  }));
+  );
 
   const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
   const opened = runtime.openWorkspace(workspaceRoot);
@@ -1565,7 +1599,8 @@ test("runtime compacts old transcript context into a structured summary", async 
       "utf8"
     )
   );
-  assert.equal(compaction.summaryVersion, 2);
+  assert.equal(compaction.summaryVersion, 3);
+  assert.match(compaction.summaryText, /Model summary:/);
   assert.ok(compaction.structuredSummary.facts.length > 0);
   assert.ok(compaction.structuredSummary.completedActions.length >= 0);
   const selected = runtime.selectSession({
@@ -1892,4 +1927,326 @@ test("runtime persists oversized tool results and keeps a preview in transcript"
     payload?.artifact?.path
   );
   assert.match(toolResult?.contentText ?? "", /^x+/);
+});
+
+test("runtime microcompacts older long tool outputs before the next model turn", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const observedToolContents: string[] = [];
+
+  const gateway = new ScriptedGateway((input) => {
+    const toolMessages = input.prompt.queryMessages.filter((message) => message.role === "tool");
+
+    if (toolMessages.length >= 5) {
+      observedToolContents.push(
+        ...toolMessages.map((message) =>
+          message.role === "tool" ? message.content : ""
+        )
+      );
+      return {
+        plan: null,
+        turnLabel: "final",
+        finishReason: "stop",
+        assistantText: "Microcompact complete.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Microcompact complete.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    const step = toolMessages.length + 1;
+    return {
+      plan: createToolPlanFromInput(
+        "Bash",
+        {
+          command: `node -e "process.stdout.write('step-${step}:' + 'x'.repeat(25050))"`,
+          description: `Emit large stdout payload ${step}`
+        },
+        { workspaceRoot }
+      ),
+      turnLabel: `bash-${step}`,
+      finishReason: "tool_calls",
+      assistantText: `Running bash payload ${step}.`,
+      toolCallId: `tool_bash_${step}`,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "tool_calls",
+          assistantText: `Running bash payload ${step}.`,
+          selectedToolName: "Bash",
+          selectedArgumentsJson: "{}",
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Run several large bash commands and then stop."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  }, 10_000);
+
+  assert.equal(observedToolContents.length, 5);
+  assert.match(observedToolContents[0] ?? "", /Older Bash result compacted for model context/);
+  assert.match(observedToolContents[0] ?? "", /Full output stored at/);
+  assert.match(observedToolContents.at(-1) ?? "", /^step-5:/);
+});
+
+test("runtime resumes from compacted context and continues after workspace reopen", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const workspaceId = workspaceIdFromRoot(workspaceRoot);
+  const sessionId = "session_compacted_resume";
+  const legacyWorkspaceDir = path.join(dataRoot, "workspaces", workspaceId);
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const sessionOtherDir = path.join(projectDir, sessionId, "other");
+  let sawCompactionPrelude = false;
+  let sawCompactedPrompt = false;
+
+  fs.mkdirSync(path.join(legacyWorkspaceDir, "sessions"), { recursive: true });
+  fs.mkdirSync(sessionOtherDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(legacyWorkspaceDir, "workspace.json"),
+    JSON.stringify({
+      workspace: {
+        id: workspaceId,
+        name: path.basename(workspaceRoot),
+        rootPath: workspaceRoot,
+        lastOpenedAt: "2025-01-01T00:00:00.000Z"
+      },
+      currentSessionId: sessionId,
+      sessionIds: [sessionId]
+    })
+  );
+  fs.writeFileSync(
+    path.join(legacyWorkspaceDir, "sessions", `${sessionId}.json`),
+    JSON.stringify(
+      {
+        id: sessionId,
+        workspaceId,
+        title: "Compacted Resume",
+        kind: "primary",
+        status: "retrying",
+        parentSessionId: null,
+        taskId: null,
+        latestUserPrompt: "Continue from the compacted context and finish the task.",
+        latestPromptId: "prompt_resume_compacted",
+        latestToolCallId: null,
+        latestToolName: null,
+        lastMessageAt: "2025-01-01T00:00:10.000Z",
+        messageCount: 10,
+        compactedMessageCount: 8,
+        createdAt: "2025-01-01T00:00:00.000Z",
+        updatedAt: "2025-01-01T00:00:10.000Z"
+      },
+      null,
+      2
+    )
+  );
+
+  const transcriptLines = [
+    {
+      id: "msg1",
+      sessionId,
+      sequenceNo: 1,
+      role: "user",
+      kind: "text",
+      contentText: "Earlier user request 1",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:01.000Z"
+    },
+    {
+      id: "msg2",
+      sessionId,
+      sequenceNo: 2,
+      role: "assistant",
+      kind: "text",
+      contentText: "Earlier assistant step 2",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:02.000Z"
+    },
+    {
+      id: "msg3",
+      sessionId,
+      sequenceNo: 3,
+      role: "user",
+      kind: "text",
+      contentText: "Earlier user request 3",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:03.000Z"
+    },
+    {
+      id: "msg4",
+      sessionId,
+      sequenceNo: 4,
+      role: "assistant",
+      kind: "text",
+      contentText: "Earlier assistant step 4",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:04.000Z"
+    },
+    {
+      id: "msg5",
+      sessionId,
+      sequenceNo: 5,
+      role: "user",
+      kind: "text",
+      contentText: "Earlier user request 5",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:05.000Z"
+    },
+    {
+      id: "msg6",
+      sessionId,
+      sequenceNo: 6,
+      role: "assistant",
+      kind: "text",
+      contentText: "Earlier assistant step 6",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:06.000Z"
+    },
+    {
+      id: "msg7",
+      sessionId,
+      sequenceNo: 7,
+      role: "user",
+      kind: "text",
+      contentText: "Earlier user request 7",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:07.000Z"
+    },
+    {
+      id: "msg8",
+      sessionId,
+      sequenceNo: 8,
+      role: "assistant",
+      kind: "text",
+      contentText: "Earlier assistant step 8",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:08.000Z"
+    },
+    {
+      id: "msg9",
+      sessionId,
+      sequenceNo: 9,
+      role: "system",
+      kind: "summary",
+      contentText: "Transcript compacted for model context.",
+      contentJson: {
+        upToSequenceNo: 8,
+        summaryVersion: 3,
+        structuredSummary: {
+          facts: ["Earlier user goals were captured."],
+          completedActions: ["Earlier assistant steps were completed."],
+          openQuestions: [],
+          filesTouched: ["D:/githubProjects/paopaobot2/example.ts"],
+          taskState: ["Ready to continue."]
+        }
+      },
+      createdAt: "2025-01-01T00:00:09.000Z"
+    },
+    {
+      id: "msg10",
+      sessionId,
+      sequenceNo: 10,
+      role: "user",
+      kind: "text",
+      promptId: "prompt_resume_compacted",
+      contentText: "Continue from the compacted context and finish the task.",
+      contentJson: null,
+      createdAt: "2025-01-01T00:00:10.000Z"
+    }
+  ];
+  fs.writeFileSync(
+    path.join(projectDir, `${sessionId}-session.jsonl`),
+    `${transcriptLines.map((line) => JSON.stringify(line)).join("\n")}\n`
+  );
+  fs.writeFileSync(
+    path.join(sessionOtherDir, "compaction.json"),
+    JSON.stringify(
+      {
+        sessionId,
+        upToSequenceNo: 8,
+        summaryText: "Compacted summary from earlier work.",
+        summaryVersion: 3,
+        structuredSummary: {
+          facts: ["Earlier user goals were captured."],
+          completedActions: ["Earlier assistant steps were completed."],
+          openQuestions: [],
+          filesTouched: ["D:/githubProjects/paopaobot2/example.ts"],
+          taskState: ["Ready to continue."]
+        },
+        createdAt: "2025-01-01T00:00:09.000Z"
+      },
+      null,
+      2
+    )
+  );
+
+  const gateway = new ScriptedGateway((input) => {
+    sawCompactedPrompt = input.prompt.compacted;
+    sawCompactionPrelude = input.prompt.queryMessages.some(
+      (message) =>
+        message.role === "system" &&
+        typeof message.content === "string" &&
+        message.content.includes("Compacted transcript summary.")
+    );
+
+    return {
+      plan: null,
+      turnLabel: "resume-compacted",
+      finishReason: "stop",
+      assistantText: "Resumed successfully from compacted context.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Resumed successfully from compacted context.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId
+  });
+  assert.equal(sawCompactedPrompt, true);
+  assert.equal(sawCompactionPrelude, true);
+  assert.match(selected.messages.at(-1)?.contentText ?? "", /Resumed successfully from compacted context/);
 });

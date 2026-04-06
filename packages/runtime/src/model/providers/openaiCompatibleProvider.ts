@@ -69,6 +69,7 @@ type ChatCompletionRequestPayload = {
   temperature: number;
   messages: QueryProtocolMessage[];
   stream?: boolean;
+  max_tokens?: number;
   parallel_tool_calls?: boolean;
   tool_choice?: string;
   tools?: Array<{
@@ -124,6 +125,21 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
   get label(): string {
     return `LLM query turn (${this.config.model})`;
+  }
+
+  async generateText(input: {
+    workspaceRoot: string;
+    messages: QueryProtocolMessage[];
+    maxOutputTokens?: number;
+  }): Promise<string | null> {
+    const response = await this.createChatCompletion({
+      model: this.config.model,
+      temperature: 0,
+      messages: input.messages,
+      max_tokens: input.maxOutputTokens
+    });
+
+    return response.choices?.[0]?.message?.content?.trim() || null;
   }
 
   private async createChatCompletion(

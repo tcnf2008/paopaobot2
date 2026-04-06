@@ -1,13 +1,12 @@
 # paopaobot
 
-我想参考claude code 的agent能力，做一款数字助理agent系统。
+我想参考claude code 的agent能力，做一款功能强大的智能数字助理agent系统，能处理复杂的任务，比如：代码编写，各类自动化任务。
 
 目标是：
 1. 能达到claude code 的编码能力。
 2. 通过逐步扩展，后续能控制浏览器浏览网页，能处理复杂的任务，比如：各类自动化任务。
 
 ## 架构文档
-
 
 
 ## 可供参考的claude code 源码
