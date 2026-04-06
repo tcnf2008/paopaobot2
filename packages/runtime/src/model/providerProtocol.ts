@@ -1,11 +1,15 @@
-import type { ToolName } from "@paopao/shared";
+import {
+  parseTextualToolCallMarkup,
+  sanitizeAssistantTextForDisplay,
+  type ToolName
+} from "@paopao/shared";
 import type {
   QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnToolCall,
   QueryTurnTrace
 } from "./types.ts";
-import { createToolPlanFromInput, getRuntimeTools, getToolByName } from "../tooling/registry.ts";
+import { createToolPlanFromInput, getToolByName } from "../tooling/registry.ts";
 
 export type AggregatedToolCall = {
   id: string | null;
@@ -16,70 +20,11 @@ export type AggregatedToolCall = {
   };
 };
 
-const KNOWN_TOOL_NAMES = new Set(getRuntimeTools().map((tool) => tool.name));
-
-function parseToolNameFromText(text: string): string | null {
-  const explicitNamePatterns = [
-    /<tool_name>\s*([A-Za-z][A-Za-z0-9_]*)\s*<\/tool_name>/i,
-    /\bCalling\s+([A-Za-z][A-Za-z0-9_]*)\b/i,
-    /<arg_key>\s*([A-Za-z][A-Za-z0-9_]*)\s*<\/arg_key>/i,
-    /<arg_key>\s*([A-Za-z][A-Za-z0-9_]*)\s*<arg_key>/i
-  ];
-
-  for (const pattern of explicitNamePatterns) {
-    const matched = pattern.exec(text);
-    const candidate = matched?.[1] ?? null;
-    if (candidate && KNOWN_TOOL_NAMES.has(candidate as ToolName)) {
-      return candidate;
-    }
-  }
-
-  return null;
-}
-
-function parseToolArgumentsFromText(text: string): Record<string, unknown> | null {
-  const args: Record<string, unknown> = {};
-  const pairPattern =
-    /<arg_key>\s*([^<\r\n]+?)\s*<\/arg_key>\s*<arg_value>\s*([\s\S]*?)\s*<\/arg_value>/gi;
-  let matched = false;
-
-  for (const pair of text.matchAll(pairPattern)) {
-    matched = true;
-    const key = pair[1]?.trim();
-    const value = pair[2]?.trim() ?? "";
-    if (!key) {
-      continue;
-    }
-    args[key] = value;
-  }
-
-  if (matched) {
-    return args;
-  }
-
-  const jsonBlockMatch = /<tool_call>\s*(\{[\s\S]*\})\s*<\/tool_call>/i.exec(text);
-  if (!jsonBlockMatch) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(jsonBlockMatch[1]) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
 function parseTextualToolCalls(
   text: string | null
 ): { toolCalls: AggregatedToolCall[]; blocks: QueryTurnBlock[] } {
-  const trimmed = text?.trim();
-  if (!trimmed || (!trimmed.includes("<arg_key>") && !trimmed.includes("<tool_call>"))) {
-    return { toolCalls: [], blocks: [] };
-  }
-
-  const toolName = parseToolNameFromText(trimmed);
-  const parsedArguments = parseToolArgumentsFromText(trimmed);
-  if (!toolName || !parsedArguments) {
+  const parsedToolCall = parseTextualToolCallMarkup(text);
+  if (!parsedToolCall) {
     return { toolCalls: [], blocks: [] };
   }
 
@@ -89,8 +34,8 @@ function parseTextualToolCalls(
         id: null,
         type: "function",
         function: {
-          name: toolName,
-          arguments: JSON.stringify(parsedArguments)
+          name: parsedToolCall.toolName,
+          arguments: JSON.stringify(parsedToolCall.arguments)
         }
       }
     ],
@@ -99,24 +44,11 @@ function parseTextualToolCalls(
         type: "tool_call",
         toolCallIndex: 0,
         toolCallId: null,
-        toolName,
-        argumentsJson: JSON.stringify(parsedArguments)
+        toolName: parsedToolCall.toolName,
+        argumentsJson: JSON.stringify(parsedToolCall.arguments)
       }
     ]
   };
-}
-
-function sanitizeAssistantText(text: string | null, hasToolCalls: boolean): string | null {
-  const trimmed = text?.trim() ?? "";
-  if (!trimmed) {
-    return null;
-  }
-
-  if (hasToolCalls && /<arg_key>|<arg_value>|<tool_call>/i.test(trimmed)) {
-    return null;
-  }
-
-  return trimmed;
 }
 
 function mapQueryTurnToolCalls(toolCalls: AggregatedToolCall[]): QueryTurnToolCall[] {
@@ -127,6 +59,49 @@ function mapQueryTurnToolCalls(toolCalls: AggregatedToolCall[]): QueryTurnToolCa
       name: toolCall.function.name,
       argumentsJson: toolCall.function.arguments
     }));
+}
+
+function buildDecisionBlocks(
+  assistantText: string | null,
+  toolCalls: QueryTurnToolCall[]
+): QueryTurnBlock[] {
+  return [
+    ...(assistantText ? ([{ type: "text", text: assistantText }] as QueryTurnBlock[]) : []),
+    ...toolCalls.map(
+      (toolCall, index) =>
+        ({
+          type: "tool_call",
+          toolCallIndex: index,
+          toolCallId: toolCall.id,
+          toolName: toolCall.name,
+          argumentsJson: toolCall.argumentsJson
+        }) satisfies QueryTurnBlock
+    )
+  ];
+}
+
+function shouldRebuildBlocks(
+  providedBlocks: QueryTurnBlock[] | undefined,
+  toolCalls: QueryTurnToolCall[]
+): boolean {
+  if (!providedBlocks || providedBlocks.length === 0) {
+    return true;
+  }
+
+  if (toolCalls.length === 0) {
+    return false;
+  }
+
+  const containsRawToolMarkup = providedBlocks.some(
+    (block) =>
+      block.type === "text" && /<arg_key>|<arg_value>|<tool_call>/i.test(block.text)
+  );
+  if (containsRawToolMarkup) {
+    return true;
+  }
+
+  const hasToolCallBlock = providedBlocks.some((block) => block.type === "tool_call");
+  return !hasToolCallBlock;
 }
 
 function parseToolPlans(
@@ -185,32 +160,14 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   blocks?: QueryTurnBlock[];
 }): QueryTurnDecision {
   const structuredToolCalls = input.toolCalls?.filter((toolCall) => Boolean(toolCall.function.name)) ?? [];
-  const textualFallback =
-    structuredToolCalls.length === 0 ? parseTextualToolCalls(input.assistantText) : null;
+  const textualFallback = parseTextualToolCalls(input.assistantText);
   const effectiveToolCalls =
     structuredToolCalls.length > 0 ? structuredToolCalls : textualFallback?.toolCalls ?? [];
   const toolCalls = mapQueryTurnToolCalls(effectiveToolCalls);
-  const assistantText = sanitizeAssistantText(input.assistantText, toolCalls.length > 0);
-  const blocks =
-    input.blocks && input.blocks.length > 0
-      ? input.blocks
-      : [
-          ...(assistantText ? ([{ type: "text", text: assistantText }] as QueryTurnBlock[]) : []),
-          ...toolCalls.map(
-            (toolCall, index) =>
-              ({
-                type: "tool_call",
-                toolCallIndex: index,
-                toolCallId: toolCall.id,
-                toolName: toolCall.name,
-                argumentsJson: toolCall.argumentsJson
-              }) satisfies QueryTurnBlock
-          )
-        ];
-  const finalBlocks =
-    blocks.length > 0 || !textualFallback?.blocks?.length
-      ? blocks
-      : textualFallback.blocks;
+  const assistantText = sanitizeAssistantTextForDisplay(input.assistantText, toolCalls.length > 0);
+  const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
+    ? buildDecisionBlocks(assistantText, toolCalls)
+    : input.blocks ?? [];
   const plans = parseToolPlans(input.workspaceRoot, toolCalls);
   const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks);
 

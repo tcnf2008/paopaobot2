@@ -106,6 +106,52 @@ test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call
     offset: undefined,
     limit: undefined
   });
+  assert.deepEqual(
+    decision.blocks?.map((block) => block.type),
+    ["tool_call"]
+  );
+});
+
+test("buildQueryTurnDecisionFromToolCalls rebuilds streamed raw text blocks into tool call blocks", () => {
+  const decision = buildQueryTurnDecisionFromToolCalls({
+    workspaceRoot,
+    toolCalls: [],
+    assistantText: [
+      "Calling Read: inspect the file.",
+      "<tool_call>",
+      "<arg_key>Read<arg_key><arg_key>file_path</arg_key><arg_value>",
+      targetFile,
+      "</arg_value>",
+      "</tool_call>"
+    ].join(""),
+    finishReason: "stop",
+    turnLabel: "provider",
+    trace,
+    blocks: [
+      {
+        type: "text",
+        text: [
+          "Calling Read: inspect the file.",
+          "<tool_call>",
+          "<arg_key>Read<arg_key><arg_key>file_path</arg_key><arg_value>",
+          targetFile,
+          "</arg_value>",
+          "</tool_call>"
+        ].join("")
+      }
+    ]
+  });
+
+  assert.equal(decision.assistantText, null);
+  assert.deepEqual(
+    decision.blocks?.map((block) => block.type),
+    ["tool_call"]
+  );
+  assert.equal(decision.blocks?.[0]?.type, "tool_call");
+  if (decision.blocks?.[0]?.type !== "tool_call") {
+    throw new Error("Expected tool_call block.");
+  }
+  assert.equal(decision.blocks[0].toolName, "Read");
 });
 
 test("buildQueryTurnDecisionFromToolCalls preserves multiple tool calls in order", () => {

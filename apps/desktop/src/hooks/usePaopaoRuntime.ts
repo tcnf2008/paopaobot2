@@ -1,14 +1,98 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type {
-  OpenWorkspaceResult,
-  RuntimeEvent,
-  RuntimeStreamDelta,
-  SessionSnapshot,
-  TaskSnapshot,
-  TranscriptMessageSnapshot,
-  WorkspaceSnapshot
+import {
+  containsToolCallMarkup,
+  parseTextualToolCallMarkup,
+  parseToolArgumentsFromText,
+  parseToolNameFromText,
+  sanitizeAssistantTextForDisplay,
+  type OpenWorkspaceResult,
+  type RuntimeEvent,
+  type RuntimeStreamDelta,
+  type SessionSnapshot,
+  type TaskSnapshot,
+  type TranscriptMessageSnapshot,
+  type WorkspaceSnapshot
 } from "@paopao/shared";
+
+type StreamingPreviewState = {
+  isStreaming: boolean;
+  text: string;
+  toolName: string | null;
+  toolArguments: string;
+};
+
+function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {
+  const parsedToolCall = parseTextualToolCallMarkup(state.text);
+  const parsedToolName = parseToolNameFromText(state.text);
+  const parsedArguments = parseToolArgumentsFromText(state.text);
+  const hasToolCallMarkup = containsToolCallMarkup(state.text);
+  const toolName = state.toolName ?? parsedToolCall?.toolName ?? parsedToolName;
+  const toolArguments = parsedToolCall
+    ? JSON.stringify(parsedToolCall.arguments)
+    : parsedArguments
+      ? JSON.stringify(parsedArguments)
+      : state.toolArguments;
+  const text =
+    sanitizeAssistantTextForDisplay(state.text, Boolean(toolName) || hasToolCallMarkup) ?? "";
+
+  return {
+    isStreaming: state.isStreaming,
+    text,
+    toolName,
+    toolArguments
+  };
+}
+
+function applyBlockSnapshot(delta: Extract<RuntimeStreamDelta, { type: "block_snapshot" }>): StreamingPreviewState {
+  const text = delta.blocks
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+  const latestToolCall = [...delta.blocks]
+    .reverse()
+    .find((block) => block.type === "tool_call");
+
+  return normalizeStreamingPreview({
+    isStreaming: true,
+    text,
+    toolName: latestToolCall?.toolName ?? null,
+    toolArguments: latestToolCall?.argumentsJson ?? ""
+  });
+}
+
+function applyStreamDeltaToState(
+  current: StreamingPreviewState,
+  delta: RuntimeStreamDelta
+): StreamingPreviewState {
+  if (delta.type === "block_snapshot") {
+    return applyBlockSnapshot(delta);
+  }
+
+  if (delta.type === "text_delta") {
+    return normalizeStreamingPreview({
+      ...current,
+      isStreaming: true,
+      text: current.text + delta.textDelta
+    });
+  }
+
+  if (delta.type === "tool_call_delta") {
+    return normalizeStreamingPreview({
+      ...current,
+      isStreaming: true,
+      toolName: delta.toolName ?? current.toolName,
+      toolArguments: delta.argumentsDelta
+        ? current.toolArguments + delta.argumentsDelta
+        : current.toolArguments
+    });
+  }
+
+  return {
+    ...current,
+    isStreaming: false
+  };
+}
 
 function upsertMessage(
   items: TranscriptMessageSnapshot[],
@@ -23,27 +107,6 @@ function upsertMessage(
   return items.map((item, index) => (index === existingIndex ? nextItem : item));
 }
 
-function applyBlockSnapshot(delta: Extract<RuntimeStreamDelta, { type: "block_snapshot" }>, input: {
-  setIsStreaming: (value: boolean) => void;
-  setStreamingText: (value: string) => void;
-  setStreamingToolName: (value: string | null) => void;
-  setStreamingToolArguments: (value: string) => void;
-}): void {
-  input.setIsStreaming(true);
-
-  const text = delta.blocks
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("");
-  input.setStreamingText(text);
-
-  const latestToolCall = [...delta.blocks]
-    .reverse()
-    .find((block) => block.type === "tool_call");
-  input.setStreamingToolName(latestToolCall?.toolName ?? null);
-  input.setStreamingToolArguments(latestToolCall?.argumentsJson ?? "");
-}
-
 export function usePaopaoRuntime() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [session, setSession] = useState<SessionSnapshot | null>(null);
@@ -56,12 +119,25 @@ export function usePaopaoRuntime() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const streamingPreviewRef = useRef<StreamingPreviewState>({
+    isStreaming: false,
+    text: "",
+    toolName: null,
+    toolArguments: ""
+  });
 
   function resetStreamingState(): void {
-    setStreamingText("");
-    setStreamingToolName(null);
-    setStreamingToolArguments("");
-    setIsStreaming(false);
+    const nextState: StreamingPreviewState = {
+      isStreaming: false,
+      text: "",
+      toolName: null,
+      toolArguments: ""
+    };
+    streamingPreviewRef.current = nextState;
+    setStreamingText(nextState.text);
+    setStreamingToolName(nextState.toolName);
+    setStreamingToolArguments(nextState.toolArguments);
+    setIsStreaming(nextState.isStreaming);
   }
 
   useEffect(() => {
@@ -80,36 +156,12 @@ export function usePaopaoRuntime() {
   }
 
   function applyStreamDelta(delta: RuntimeStreamDelta): void {
-    if (delta.type === "block_snapshot") {
-      applyBlockSnapshot(delta, {
-        setIsStreaming,
-        setStreamingText,
-        setStreamingToolName,
-        setStreamingToolArguments
-      });
-      return;
-    }
-
-    if (delta.type === "text_delta") {
-      setIsStreaming(true);
-      setStreamingText((current) => current + delta.textDelta);
-      return;
-    }
-
-    if (delta.type === "tool_call_delta") {
-      setIsStreaming(true);
-      if (delta.toolName) {
-        setStreamingToolName(delta.toolName);
-      }
-      if (delta.argumentsDelta) {
-        setStreamingToolArguments((current) => current + delta.argumentsDelta);
-      }
-      return;
-    }
-
-    if (delta.type === "completed") {
-      setIsStreaming(false);
-    }
+    const nextState = applyStreamDeltaToState(streamingPreviewRef.current, delta);
+    streamingPreviewRef.current = nextState;
+    setStreamingText(nextState.text);
+    setStreamingToolName(nextState.toolName);
+    setStreamingToolArguments(nextState.toolArguments);
+    setIsStreaming(nextState.isStreaming);
   }
 
   useEffect(() => {

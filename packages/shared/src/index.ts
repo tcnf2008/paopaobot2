@@ -9,6 +9,18 @@ export type ToolName =
   | "WebFetch"
   | "WebSearch";
 
+export const KNOWN_TOOL_NAMES: ToolName[] = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash",
+  "Grep",
+  "Glob",
+  "Subagent",
+  "WebFetch",
+  "WebSearch"
+];
+
 export type ArtifactKind =
   | "diff"
   | "file"
@@ -286,4 +298,103 @@ export interface DesktopApi {
   createSession(input: CreateSessionInput): Promise<CreateSessionResult>;
   selectSession(input: SelectSessionInput): Promise<SelectSessionResult>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
+}
+
+export function containsToolCallMarkup(text: string | null | undefined): boolean {
+  const value = text?.trim() ?? "";
+  return /<arg_key>|<arg_value>|<tool_call>/i.test(value);
+}
+
+export function parseToolNameFromText(text: string | null | undefined): ToolName | null {
+  const value = text?.trim() ?? "";
+  if (!value) {
+    return null;
+  }
+
+  const explicitNamePatterns = [
+    /<tool_name>\s*([A-Za-z][A-Za-z0-9_]*)\s*<\/tool_name>/i,
+    /\bCalling\s+([A-Za-z][A-Za-z0-9_]*)\b/i,
+    /<arg_key>\s*([A-Za-z][A-Za-z0-9_]*)\s*<\/arg_key>/i,
+    /<arg_key>\s*([A-Za-z][A-Za-z0-9_]*)\s*<arg_key>/i
+  ];
+
+  for (const pattern of explicitNamePatterns) {
+    const matched = pattern.exec(value);
+    const candidate = matched?.[1] ?? null;
+    if (candidate && KNOWN_TOOL_NAMES.includes(candidate as ToolName)) {
+      return candidate as ToolName;
+    }
+  }
+
+  return null;
+}
+
+export function parseToolArgumentsFromText(
+  text: string | null | undefined
+): Record<string, unknown> | null {
+  const value = text?.trim() ?? "";
+  if (!value) {
+    return null;
+  }
+
+  const args: Record<string, unknown> = {};
+  const pairPattern =
+    /<arg_key>\s*([^<\r\n]+?)\s*<\/arg_key>\s*<arg_value>\s*([\s\S]*?)\s*<\/arg_value>/gi;
+  let matched = false;
+
+  for (const pair of value.matchAll(pairPattern)) {
+    matched = true;
+    const key = pair[1]?.trim();
+    const argValue = pair[2]?.trim() ?? "";
+    if (!key) {
+      continue;
+    }
+    args[key] = argValue;
+  }
+
+  if (matched) {
+    return args;
+  }
+
+  const jsonBlockMatch = /<tool_call>\s*(\{[\s\S]*\})\s*<\/tool_call>/i.exec(value);
+  if (!jsonBlockMatch) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(jsonBlockMatch[1]) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export function parseTextualToolCallMarkup(
+  text: string | null | undefined
+): { toolName: ToolName; arguments: Record<string, unknown> } | null {
+  const toolName = parseToolNameFromText(text);
+  const argumentsObject = parseToolArgumentsFromText(text);
+  if (!toolName || !argumentsObject) {
+    return null;
+  }
+
+  return {
+    toolName,
+    arguments: argumentsObject
+  };
+}
+
+export function sanitizeAssistantTextForDisplay(
+  text: string | null | undefined,
+  hasToolCalls: boolean
+): string | null {
+  const trimmed = text?.trim() ?? "";
+  if (!trimmed) {
+    return null;
+  }
+
+  if (hasToolCalls && containsToolCallMarkup(trimmed)) {
+    return null;
+  }
+
+  return trimmed;
 }
