@@ -10,6 +10,8 @@ import { SessionStore } from "../persistence/SessionStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
+import { SubagentStore } from "../persistence/SubagentStore.ts";
+import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
 import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
 import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
@@ -22,6 +24,7 @@ type ToolExecutionPipelineOptions = {
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   memoryStore: MemoryStore;
+  subagentStore: SubagentStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
     workspaceId: string,
@@ -34,6 +37,7 @@ type ToolExecutionPipelineOptions = {
     parentSession: SessionSnapshot;
     taskPrompt: string;
     title?: string;
+    agentType: string;
   }) => Promise<{
     childSessionId: string;
     taskId: string;
@@ -162,10 +166,27 @@ export class ToolExecutionPipeline {
     promptId: string | null
   ): Promise<"success" | "requires_action" | "error"> {
     try {
+      const agentType = this.resolveSessionAgentType(workspace, session);
+      if (session.kind === "sidechain") {
+        const allowedTools = getAllowedToolsForAgent(agentType);
+        if (!allowedTools.has(execution.plan.toolName)) {
+          throw new ToolExecutionError(
+            `Tool ${execution.plan.toolName} is not available to ${agentType} agents.`,
+            {
+              code: "tool_not_allowed",
+              llmContent: {
+                agent_type: agentType,
+                allowed_tools: [...allowedTools]
+              }
+            }
+          );
+        }
+      }
+
       const executionContext = {
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
-        agentType: session.kind === "sidechain" ? "subagent" : "primary",
+        agentType,
         memoryStore: this.options.memoryStore,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
@@ -325,11 +346,17 @@ export class ToolExecutionPipeline {
       typeof execution.plan.input.prompt === "string" ? execution.plan.input.prompt : "";
     const title =
       typeof execution.plan.input.title === "string" ? execution.plan.input.title : undefined;
+    const agentType = getAgentDefinition(
+      typeof execution.plan.input.agent_type === "string"
+        ? execution.plan.input.agent_type
+        : null
+    ).agentType;
     const sidechain = await this.options.spawnSubagent({
       workspace,
       parentSession: session,
       taskPrompt: prompt,
-      title
+      title,
+      agentType
     });
     const task = this.options.taskStore.getTask(workspace.rootPath, sidechain.taskId);
     if (task) {
@@ -346,10 +373,22 @@ export class ToolExecutionPipeline {
       },
       llmContent: {
         child_session_id: sidechain.childSessionId,
+        agent_type: agentType,
         task_id: sidechain.taskId,
         summary: sidechain.summary
       }
     };
+  }
+
+  private resolveSessionAgentType(workspace: WorkspaceSnapshot, session: SessionSnapshot): string {
+    if (session.kind !== "sidechain") {
+      return "primary";
+    }
+
+    const metadata = session.parentSessionId
+      ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
+      : null;
+    return getAgentDefinition(metadata?.agentType).agentType;
   }
 
   private appendMessage(

@@ -112,6 +112,55 @@ test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call
   );
 });
 
+test("buildQueryTurnDecisionFromToolCall parses truncated Calling Read text", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: undefined,
+    assistantText: "Calling Read: src/index.ts</arg_value>",
+    finishReason: "stop",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan?.toolName, "Read");
+  assert.equal(decision.assistantText, null);
+  assert.equal(decision.plan?.input.file_path, targetFile);
+  assert.deepEqual(
+    decision.blocks?.map((block) => block.type),
+    ["tool_call"]
+  );
+});
+
+test("buildQueryTurnDecisionFromToolCall resolves display-relative Read paths from cwd", () => {
+  const previousCwd = process.cwd();
+  const repoWorkspaceRoot = previousCwd;
+  const repoTargetFile = path.join(
+    repoWorkspaceRoot,
+    "packages",
+    "runtime",
+    "src",
+    "tooling",
+    "registry.ts"
+  );
+
+  try {
+    process.chdir(path.join(repoWorkspaceRoot, "apps", "desktop"));
+    const decision = buildQueryTurnDecisionFromToolCall({
+      workspaceRoot: repoWorkspaceRoot,
+      toolCall: undefined,
+      assistantText: `Calling Read: ${path.relative(process.cwd(), repoTargetFile)}</arg_value>`,
+      finishReason: "stop",
+      turnLabel: "provider",
+      trace
+    });
+
+    assert.equal(decision.plan?.toolName, "Read");
+    assert.equal(decision.plan?.input.file_path, repoTargetFile);
+  } finally {
+    process.chdir(previousCwd);
+  }
+});
+
 test("buildQueryTurnDecisionFromToolCalls rebuilds streamed raw text blocks into tool call blocks", () => {
   const decision = buildQueryTurnDecisionFromToolCalls({
     workspaceRoot,

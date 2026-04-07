@@ -2146,12 +2146,199 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   assert.ok(fs.existsSync(subagentTranscriptPath));
   assert.ok(fs.existsSync(subagentMetadataPath));
   const subagentMetadata = JSON.parse(fs.readFileSync(subagentMetadataPath, "utf8"));
-  assert.equal(subagentMetadata.agentType, "subagent");
+  assert.equal(subagentMetadata.agentType, "general-purpose");
   assert.equal(subagentMetadata.description, "Inspect the module and summarize the result.");
   assert.ok(sidechainSelected.messages.every((message) => message.isSidechain === true));
   const sidechainPromptIds = new Set(sidechainSelected.messages.map((message) => message.promptId));
   assert.equal(sidechainPromptIds.size, 1);
   assert.ok(sidechainSelected.messages.every((message) => message.taskId === task.id));
+});
+
+test("runtime applies subagent agent type prompt, memory scope, and tool filtering", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const forbiddenFile = path.join(workspaceRoot, "explorer-should-not-write.txt");
+  let sawExplorerPrompt = false;
+
+  const gateway = new ScriptedGateway((input) => {
+    const assistantText = getAssistantText(input.prompt.queryMessages);
+    const isExplorerSidechain = input.prompt.systemPrompt.includes("Agent type: explorer.");
+
+    if (isExplorerSidechain) {
+      sawExplorerPrompt =
+        input.prompt.systemPrompt.includes("read-only codebase exploration agent") &&
+        input.prompt.availableToolNames.includes("Read") &&
+        !input.prompt.availableToolNames.includes("Write") &&
+        input.prompt.queryMessages.some(
+          (message) =>
+            message.role === "system" &&
+            typeof message.content === "string" &&
+            message.content.includes("agent:explorer") &&
+            message.content.includes("Explorer agents prefer grep before broad reads.")
+        );
+
+      if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+        return {
+          plan: createToolPlanFromInput(
+            "Write",
+            {
+              file_path: forbiddenFile,
+              content: "should not be written"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "explorer-forbidden-write",
+          finishReason: "tool_calls",
+          assistantText: "Trying a forbidden write.",
+          toolCallId: "tool_explorer_write",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Trying a forbidden write.",
+              selectedToolName: "Write",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      return {
+        plan: null,
+        turnLabel: "explorer-final",
+        finishReason: "stop",
+        assistantText: "Explorer reported findings without writing.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Explorer reported findings without writing.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!assistantText.includes("Delegating to explorer.")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Subagent",
+          {
+            title: "Explore module",
+            prompt: "Explore the module and summarize findings.",
+            agent_type: "explorer"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "spawn-explorer",
+        finishReason: "tool_calls",
+        assistantText: "Delegating to explorer.",
+        toolCallId: "tool_explorer_subagent",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Delegating to explorer.",
+            selectedToolName: "Subagent",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "primary-after-explorer",
+      finishReason: "stop",
+      assistantText: "Primary received the explorer findings.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Primary received the explorer findings.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const explorerMemoryDir = path.join(projectDir, "agent-memory", "explorer");
+  fs.mkdirSync(explorerMemoryDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(explorerMemoryDir, "search-style.md"),
+    [
+      "---",
+      'title: "Explorer Search Style"',
+      'description: "Explorer search guidance."',
+      "type: project",
+      "updatedAt: 2026-04-07T00:00:00.000Z",
+      "---",
+      "",
+      "Explorer agents prefer grep before broad reads.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(explorerMemoryDir, "MEMORY.md"),
+    "# Agent Memory Index: explorer\n\n- [Explorer Search Style](search-style.md) - Explorer search guidance.\n",
+    "utf8"
+  );
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Use an explorer subagent to inspect the module."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  }, 10_000);
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const sidechainSession = selected.sessions.find(
+    (session) => session.parentSessionId === opened.currentSession.id && session.kind === "sidechain"
+  );
+  assert.ok(sidechainSession);
+  assert.equal(sawExplorerPrompt, true);
+  assert.equal(fs.existsSync(forbiddenFile), false);
+
+  const subagentMetadataPath = path.join(
+    projectDir,
+    opened.currentSession.id,
+    "subagents",
+    `agent-${sidechainSession!.id}.meta.json`
+  );
+  const subagentMetadata = JSON.parse(fs.readFileSync(subagentMetadataPath, "utf8"));
+  assert.equal(subagentMetadata.agentType, "explorer");
+
+  const sidechainSelected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: sidechainSession!.id
+  });
+  const toolError = sidechainSelected.messages.find(
+    (message) => message.role === "tool" && message.kind === "error"
+  );
+  assert.equal(toolError?.contentJson?.code, "tool_not_allowed");
+  assert.match(toolError?.contentText ?? "", /not available to explorer agents/);
 });
 
 test("runtime propagates prompt metadata across a single user turn", async () => {

@@ -34,6 +34,7 @@ import { SubagentStore } from "./persistence/SubagentStore.ts";
 import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
+import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -164,6 +165,7 @@ export class PaopaoRuntime {
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,
+      subagentStore: this.subagentStore,
       logger: this.logger.child({ component: "query-loop" }),
       onSessionUpdated: (workspaceId, session) => {
         this.emitEvent({
@@ -193,25 +195,26 @@ export class PaopaoRuntime {
           payload: { task }
         });
       },
-      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title }) => {
+      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType }) => {
+        const agentDefinition = getAgentDefinition(agentType);
         const task = this.taskStore.createTask(workspace.rootPath, {
           workspaceId: workspace.id,
           sessionId: parentSession.id,
           parentTaskId: parentSession.taskId,
           kind: "subagent",
-          title: title?.trim() || "Subagent task",
+          title: title?.trim() || `${agentDefinition.agentType} task`,
           input: taskPrompt
         });
         this.emitTaskUpdated(workspace.id, task);
 
         const childSession = this.sessionStore.createSession(workspace, {
-          title: title?.trim() || `${parentSession.title} / subagent`,
+          title: title?.trim() || `${parentSession.title} / ${agentDefinition.agentType}`,
           parentSessionId: parentSession.id,
           kind: "sidechain",
           taskId: task.id
         });
         this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
-          agentType: "subagent",
+          agentType: agentDefinition.agentType,
           description: taskPrompt
         });
 

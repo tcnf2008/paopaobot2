@@ -7,6 +7,7 @@ import type {
 } from "@paopao/shared";
 import { getModelToolDefinitions } from "../tooling/registry.ts";
 import type { ModelToolDefinition } from "../tooling/types.ts";
+import type { AgentDefinition } from "../agents/AgentRegistry.ts";
 
 export type QueryProtocolMessage =
   | {
@@ -99,17 +100,19 @@ function buildRuntimeContractOverlay(input: {
 
 function buildSessionTaskOverlay(
   session: Pick<SessionSnapshot, "kind" | "title">,
-  activeTask: TaskSnapshot | null
+  activeTask: TaskSnapshot | null,
+  agentDefinition: AgentDefinition | null
 ): string {
   const sections = [
     "# Session Overlay",
     `Session kind: ${session.kind}.`,
     `Session title: ${session.title}.`,
+    agentDefinition ? `Agent type: ${agentDefinition.agentType}.` : null,
     activeTask ? `Active task: ${activeTask.title}.` : "Active task: none.",
     session.kind === "sidechain"
       ? "This is a delegated sidechain. Stay tightly scoped to the delegated task and return a useful result for the parent flow."
       : "This is the primary session. Drive the task forward until it is complete or genuinely blocked."
-  ];
+  ].filter(Boolean);
 
   return sections.join("\n\n");
 }
@@ -118,16 +121,26 @@ function buildQuerySystemPrompt(
   toolNames: string[],
   workspaceRoot: string,
   session: Pick<SessionSnapshot, "kind" | "title">,
-  activeTask: TaskSnapshot | null
+  activeTask: TaskSnapshot | null,
+  agentDefinition: AgentDefinition | null
 ): string {
-  return [
+  const sections = [
     buildBaseSystemPrompt(),
     buildRuntimeContractOverlay({
       toolNames,
       workspaceRoot
     }),
-    buildSessionTaskOverlay(session, activeTask)
-  ].join("\n\n");
+    buildSessionTaskOverlay(session, activeTask, agentDefinition)
+  ];
+  if (session.kind === "sidechain" && agentDefinition) {
+    sections.push([
+      "# Delegated Agent Instructions",
+      agentDefinition.systemPrompt,
+      `When to use this agent: ${agentDefinition.whenToUse}`
+    ].join("\n\n"));
+  }
+
+  return sections.join("\n\n");
 }
 
 function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryProtocolMessage {
@@ -154,14 +167,20 @@ export function buildQueryTurnPrompt(input: {
   transcriptMessages: QueryProtocolMessage[];
   compaction: SessionCompactionSnapshot | null;
   contextNotes?: string[];
+  agentDefinition?: AgentDefinition | null;
 }): QueryTurnPrompt {
-  const tools = getModelToolDefinitions();
+  const allowedToolNames =
+    input.session.kind === "sidechain" && input.agentDefinition
+      ? new Set(input.agentDefinition.tools)
+      : undefined;
+  const tools = getModelToolDefinitions(allowedToolNames);
   const availableToolNames = tools.map((tool) => tool.name);
   const systemPrompt = buildQuerySystemPrompt(
     availableToolNames,
     input.workspaceRoot,
     input.session,
-    input.activeTask
+    input.activeTask,
+    input.agentDefinition ?? null
   );
   const queryMessages: QueryProtocolMessage[] = [
     {

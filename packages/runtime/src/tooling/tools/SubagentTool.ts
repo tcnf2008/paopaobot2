@@ -1,9 +1,11 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalString, coerceRequiredString } from "../common.ts";
+import { listAgentTypes, parseAgentType, type AgentType } from "../../agents/AgentRegistry.ts";
 
 type SubagentToolInput = {
   prompt: string;
   title?: string;
+  agent_type: AgentType;
 };
 
 export const SubagentTool = buildTool({
@@ -25,6 +27,12 @@ Usage:
       title: {
         type: "string",
         description: "Optional short title for the subagent session."
+      },
+      agent_type: {
+        type: "string",
+        enum: listAgentTypes(),
+        description:
+          "Agent type to spawn. Use explorer for read-only investigation, worker for bounded implementation, general-purpose for mixed tasks."
       }
     },
     required: ["prompt"]
@@ -37,13 +45,16 @@ Usage:
     return null;
   },
   normalizeInput(input): SubagentToolInput {
+    const agentType = coerceOptionalString(input.agent_type, "agent_type") ?? "general-purpose";
     return {
       prompt: coerceRequiredString(input.prompt, "prompt"),
-      title: coerceOptionalString(input.title, "title")
+      title: coerceOptionalString(input.title, "title"),
+      agent_type: parseAgentType(agentType)
     };
   },
   getInputSummary(input): string {
-    return input.title ? `${input.title}: ${input.prompt}` : input.prompt;
+    const title = input.title ? `${input.title}: ` : "";
+    return `${title}${input.agent_type}: ${input.prompt}`;
   },
   getStepTitle(input): string {
     return input.title ? `Spawn subagent ${input.title}` : "Spawn subagent";

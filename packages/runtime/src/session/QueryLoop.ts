@@ -30,6 +30,8 @@ import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryTopic } from "../memory/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
+import { SubagentStore } from "../persistence/SubagentStore.ts";
+import { getAgentDefinition, type AgentDefinition } from "../agents/AgentRegistry.ts";
 import { planToolPrompt } from "../tooling/registry.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
@@ -54,6 +56,7 @@ type QueryLoopOptions = {
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
+  subagentStore: SubagentStore;
   logger: Logger;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -72,6 +75,7 @@ type QueryLoopOptions = {
     parentSession: SessionSnapshot;
     taskPrompt: string;
     title?: string;
+    agentType: string;
   }) => Promise<{
     childSessionId: string;
     taskId: string;
@@ -109,6 +113,7 @@ export class QueryLoop {
       taskStore: options.taskStore,
       artifactStore: options.artifactStore,
       memoryStore: options.memoryStore,
+      subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
@@ -169,10 +174,17 @@ export class QueryLoop {
         const activeTask = refreshedSession.taskId
           ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
           : null;
+        const agentDefinition = this.getSessionAgentDefinition(
+          input.workspace.rootPath,
+          refreshedSession
+        );
+        const agentType = refreshedSession.kind === "sidechain"
+          ? agentDefinition?.agentType ?? "general-purpose"
+          : "primary";
         const relevantMemories = this.getRelevantMemories(
           input.workspace.rootPath,
           input.initialUserPrompt,
-          refreshedSession
+          agentType
         );
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
@@ -181,6 +193,7 @@ export class QueryLoop {
           activeTask,
           transcriptMessages: normalizedTranscript.messages,
           compaction: refreshedCompaction,
+          agentDefinition,
           contextNotes: this.buildContextNotes(
             refreshedSession,
             activeTask,
@@ -871,20 +884,32 @@ export class QueryLoop {
   private getRelevantMemories(
     workspaceRoot: string,
     query: string,
-    session: SessionSnapshot
+    agentType: string
   ): MemoryTopic[] {
     const projectMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
       scope: "project",
       limit: 5
     });
 
-    const agentType = session.kind === "sidechain" ? "subagent" : "primary";
     const agentMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
       scope: "agent",
       agentType,
       limit: 3
     });
     return [...projectMemories, ...agentMemories].slice(0, 6);
+  }
+
+  private getSessionAgentDefinition(
+    rootPath: string,
+    session: SessionSnapshot
+  ): AgentDefinition | null {
+    if (session.kind !== "sidechain") {
+      return null;
+    }
+    const agentType = session.parentSessionId
+      ? this.options.subagentStore.readMetadata(rootPath, session.parentSessionId, session.id)?.agentType
+      : null;
+    return getAgentDefinition(agentType);
   }
 
   private buildMemoryContextNote(memories: MemoryTopic[]): string {

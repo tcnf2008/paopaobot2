@@ -42,12 +42,14 @@ export function getRuntimeTools(): RuntimeToolAny[] {
   return runtimeTools;
 }
 
-export function getModelToolDefinitions(): ModelToolDefinition[] {
-  return runtimeTools.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: tool.inputSchema
-  }));
+export function getModelToolDefinitions(allowedToolNames?: ReadonlySet<ToolName>): ModelToolDefinition[] {
+  return runtimeTools
+    .filter((tool) => !allowedToolNames || allowedToolNames.has(tool.name))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.inputSchema
+    }));
 }
 
 export function getToolByName(toolName: ToolName): RuntimeToolAny {
