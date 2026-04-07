@@ -11,6 +11,7 @@ import { TranscriptStore } from "../persistence/TranscriptStore.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
+import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
 import type {
   SubagentContextMode,
@@ -29,6 +30,7 @@ type ToolExecutionPipelineOptions = {
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   memoryStore: MemoryStore;
+  memoryConsolidationPipeline: MemoryConsolidationPipeline;
   subagentStore: SubagentStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -37,6 +39,11 @@ type ToolExecutionPipelineOptions = {
     message: TranscriptMessageSnapshot
   ) => void;
   onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
+  cancelTask: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    reason?: string;
+  }) => TaskSnapshot;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -49,7 +56,7 @@ type ToolExecutionPipelineOptions = {
     childSessionId: string;
     taskId: string;
     summary: string;
-    status: "running" | "completed" | "failed";
+    status: "running" | "completed" | "failed" | "cancelled";
     handoff?: SubagentHandoff;
   }>;
 };
@@ -197,8 +204,10 @@ export class ToolExecutionPipeline {
         sessionId: session.id,
         agentType,
         memoryStore: this.options.memoryStore,
+        memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
         taskStore: this.options.taskStore,
         subagentStore: this.options.subagentStore,
+        cancelTask: this.options.cancelTask,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
           session.id

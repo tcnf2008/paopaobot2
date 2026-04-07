@@ -8,7 +8,12 @@ import type {
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
 
-export type SubagentLifecycleStatus = "running" | "completed" | "failed" | "killed";
+export type SubagentLifecycleStatus =
+  | "running"
+  | "completed"
+  | "failed"
+  | "killed"
+  | "abandoned";
 
 export type SubagentMetadata = {
   agentType: string;

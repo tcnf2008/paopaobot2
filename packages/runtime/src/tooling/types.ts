@@ -3,6 +3,8 @@ import type { ArtifactKind, ToolName } from "@paopao/shared";
 import type { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
+import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { TaskSnapshot } from "@paopao/shared";
 
 export type JsonSchema =
   | {
@@ -41,9 +43,15 @@ export type ToolExecutionContext = {
   sessionId?: string;
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
+  memoryConsolidationPipeline?: MemoryConsolidationPipeline;
   taskStore?: TaskStore;
   subagentStore?: SubagentStore;
   agentType?: string | null;
+  cancelTask?: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    reason?: string;
+  }) => TaskSnapshot;
 };
 
 export type ToolValidationResult =

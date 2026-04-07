@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { StorageLayout } from "./storageLayout.ts";
-import type { MemoryLocation, MemoryProposal, MemoryTopic, MemoryType } from "../memory/types.ts";
+import type {
+  MemoryConsolidationProposal,
+  MemoryLocation,
+  MemoryProposal,
+  MemoryTopic,
+  MemoryType
+} from "../memory/types.ts";
 
 const INDEX_NAME = "MEMORY.md";
 const MEMORY_TYPES = new Set<MemoryType>(["project", "user", "feedback", "reference"]);
@@ -85,6 +91,10 @@ function scoreMemory(query: string, topic: MemoryTopic): number {
 export class MemoryStore {
   constructor(private readonly options: MemoryStoreOptions) {}
 
+  private getTrashDir(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
+    return path.join(this.getDir(rootPath, location), ".trash");
+  }
+
   private getDir(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
     if (location.scope === "agent") {
       return this.options.storageLayout.getAgentMemoryDir(rootPath, validateAgentType(location.agentType));
@@ -98,7 +108,7 @@ export class MemoryStore {
     return this.options.storageLayout.getMemoryDir(rootPath);
   }
 
-  private getIndexPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
+  getIndexPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
     if (location.scope === "agent") {
       return this.options.storageLayout.getAgentMemoryIndexPath(rootPath, validateAgentType(location.agentType));
     }
@@ -128,7 +138,7 @@ export class MemoryStore {
     return this.options.storageLayout.getMemoryTopicPath(rootPath, slug);
   }
 
-  private getConsolidationLogPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
+  getConsolidationLogPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
     return path.join(this.getDir(rootPath, location), "CONSOLIDATION_LOG.jsonl");
   }
 
@@ -145,7 +155,7 @@ export class MemoryStore {
     return "# Memory Index";
   }
 
-  private writeConsolidationLog(
+  recordConsolidationEvent(
     rootPath: string,
     location: MemoryLocation,
     entry: Record<string, unknown>
@@ -162,6 +172,78 @@ export class MemoryStore {
       })}\n`,
       "utf8"
     );
+  }
+
+  readConsolidationEvents(
+    rootPath: string,
+    location: MemoryLocation = { scope: "project" }
+  ): Record<string, unknown>[] {
+    const logPath = this.getConsolidationLogPath(rootPath, location);
+    if (!fs.existsSync(logPath)) {
+      return [];
+    }
+
+    return fs
+      .readFileSync(logPath, "utf8")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .filter((entry): entry is Record<string, unknown> => Boolean(entry));
+  }
+
+  private writeMemoryFile(
+    rootPath: string,
+    location: MemoryLocation,
+    input: {
+      slug: string;
+      title: string;
+      description: string;
+      type: MemoryType;
+      content: string;
+    }
+  ): MemoryTopic {
+    const updatedAt = this.options.nowIso();
+    const filePath = this.getTopicPath(rootPath, input.slug, location);
+    this.options.storageLayout.ensureDir(filePath);
+    fs.writeFileSync(
+      `${filePath}.tmp`,
+      buildTopicFile({
+        title: input.title,
+        description: input.description,
+        type: input.type,
+        updatedAt,
+        content: input.content.slice(0, MAX_TOPIC_CONTENT_CHARS)
+      }),
+      "utf8"
+    );
+    fs.renameSync(`${filePath}.tmp`, filePath);
+    return this.readMemory(rootPath, input.slug, location)!;
+  }
+
+  private moveMemoryToTrash(
+    rootPath: string,
+    slug: string,
+    location: MemoryLocation = { scope: "project" }
+  ): string | null {
+    const memory = this.readMemory(rootPath, slug, location);
+    if (!memory) {
+      return null;
+    }
+    const trashDir = this.getTrashDir(rootPath, location);
+    fs.mkdirSync(trashDir, { recursive: true });
+    const trashPath = path.join(
+      trashDir,
+      `${this.options.nowIso().replace(/[:.]/g, "-")}-${memory.slug}.md`
+    );
+    fs.renameSync(memory.filePath, trashPath);
+    return trashPath;
   }
 
   ensureIndex(rootPath: string, location: MemoryLocation = { scope: "project" }): void {
@@ -269,7 +351,7 @@ export class MemoryStore {
       "utf8"
     );
     fs.renameSync(`${filePath}.tmp`, filePath);
-    this.writeConsolidationLog(rootPath, location, {
+    this.recordConsolidationEvent(rootPath, location, {
       action: proposal.action,
       slug,
       title: proposal.title.trim() || existing?.title || slug
@@ -293,6 +375,79 @@ export class MemoryStore {
     return written;
   }
 
+  applyConsolidationProposals(
+    rootPath: string,
+    proposals: MemoryConsolidationProposal[],
+    location: MemoryLocation = { scope: "project" }
+  ): void {
+    for (const proposal of proposals) {
+      if (proposal.action === "keep") {
+        this.recordConsolidationEvent(rootPath, location, {
+          action: "semantic_keep",
+          slug: proposal.slug,
+          reason: proposal.reason ?? null
+        });
+        continue;
+      }
+
+      if (proposal.action === "delete") {
+        const trashPath = this.moveMemoryToTrash(rootPath, proposal.slug, location);
+        this.recordConsolidationEvent(rootPath, location, {
+          action: "semantic_delete",
+          slug: proposal.slug,
+          trashPath,
+          reason: proposal.reason ?? null
+        });
+        continue;
+      }
+
+      if (proposal.action === "rewrite") {
+        const existing = this.readMemory(rootPath, proposal.slug, location);
+        const rewritten = this.writeMemoryFile(rootPath, location, {
+          slug: normalizeSlug(proposal.slug),
+          title: proposal.title.trim() || existing?.title || proposal.slug,
+          description: proposal.description.trim() || existing?.description || "",
+          type: existing?.type ?? "project",
+          content: proposal.content.trim()
+        });
+        this.recordConsolidationEvent(rootPath, location, {
+          action: "semantic_rewrite",
+          slug: rewritten.slug,
+          title: rewritten.title,
+          reason: proposal.reason ?? null
+        });
+        continue;
+      }
+
+      const normalizedTargetSlug = normalizeSlug(proposal.targetSlug || proposal.title);
+      const targetExisting = this.readMemory(rootPath, normalizedTargetSlug, location);
+      const sourceTopics = proposal.sourceSlugs
+        .map((slug) => this.readMemory(rootPath, slug, location))
+        .filter((memory): memory is MemoryTopic => Boolean(memory));
+      const inferredType = targetExisting?.type ?? sourceTopics[0]?.type ?? "project";
+      const merged = this.writeMemoryFile(rootPath, location, {
+        slug: normalizedTargetSlug,
+        title: proposal.title.trim() || targetExisting?.title || normalizedTargetSlug,
+        description: proposal.description.trim() || targetExisting?.description || "",
+        type: inferredType,
+        content: proposal.content.trim()
+      });
+      const trashed = proposal.sourceSlugs
+        .map((slug) => normalizeSlug(slug))
+        .filter((slug) => slug && slug !== merged.slug)
+        .map((slug) => ({ slug, trashPath: this.moveMemoryToTrash(rootPath, slug, location) }));
+      this.recordConsolidationEvent(rootPath, location, {
+        action: "semantic_merge",
+        targetSlug: merged.slug,
+        sourceSlugs: trashed.map((entry) => entry.slug),
+        trashed,
+        reason: proposal.reason ?? null
+      });
+    }
+
+    this.consolidateIndex(rootPath, location);
+  }
+
   consolidateIndex(rootPath: string, location: MemoryLocation = { scope: "project" }): void {
     const memories = this.listMemories(rootPath, location);
     const indexPath = this.getIndexPath(rootPath, location);
@@ -310,7 +465,7 @@ export class MemoryStore {
     const content = [header, "", ...body, ""].join("\n").slice(0, MAX_INDEX_CHARS);
     fs.writeFileSync(`${indexPath}.tmp`, content, "utf8");
     fs.renameSync(`${indexPath}.tmp`, indexPath);
-    this.writeConsolidationLog(rootPath, location, {
+    this.recordConsolidationEvent(rootPath, location, {
       action: "rebuild_index",
       memoryCount: memories.length,
       indexPath

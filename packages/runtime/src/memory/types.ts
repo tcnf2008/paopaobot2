@@ -30,3 +30,32 @@ export type MemoryProposal = {
   scope?: MemoryScope;
   agentType?: string;
 };
+
+export type MemoryConsolidationProposal =
+  | {
+      action: "merge";
+      sourceSlugs: string[];
+      targetSlug: string;
+      title: string;
+      description: string;
+      content: string;
+      reason?: string;
+    }
+  | {
+      action: "rewrite";
+      slug: string;
+      title: string;
+      description: string;
+      content: string;
+      reason?: string;
+    }
+  | {
+      action: "delete";
+      slug: string;
+      reason?: string;
+    }
+  | {
+      action: "keep";
+      slug: string;
+      reason?: string;
+    };

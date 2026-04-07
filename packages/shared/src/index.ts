@@ -8,8 +8,10 @@ export type ToolName =
   | "MemoryRead"
   | "MemorySearch"
   | "MemoryWrite"
+  | "MemoryConsolidate"
   | "Subagent"
   | "TaskRead"
+  | "TaskCancel"
   | "WebFetch"
   | "WebSearch";
 
@@ -23,8 +25,10 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemoryRead",
   "MemorySearch",
   "MemoryWrite",
+  "MemoryConsolidate",
   "Subagent",
   "TaskRead",
+  "TaskCancel",
   "WebFetch",
   "WebSearch"
 ];
@@ -60,7 +64,13 @@ export type SessionStatus =
 
 export type SessionKind = "primary" | "sidechain";
 
-export type TaskStatus = "pending" | "running" | "completed" | "failed";
+export type TaskStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "abandoned";
 
 export type TaskKind = "user_request" | "subagent";
 

@@ -28,6 +28,7 @@ import {
 } from "../persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
+import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { MemoryTopic } from "../memory/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
@@ -58,6 +59,7 @@ type QueryLoopOptions = {
   transcriptStore: TranscriptStore;
   sessionMemoryStore: SessionMemoryStore;
   memoryStore: MemoryStore;
+  memoryConsolidationPipeline: MemoryConsolidationPipeline;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
@@ -75,6 +77,12 @@ type QueryLoopOptions = {
     event: QueryTurnStreamEvent
   ) => void;
   onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
+  cancelTask: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    reason?: string;
+  }) => TaskSnapshot;
+  consumeCancellationRequest: (sessionId: string) => string | null;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -87,7 +95,7 @@ type QueryLoopOptions = {
     childSessionId: string;
     taskId: string;
     summary: string;
-    status: "running" | "completed" | "failed";
+    status: "running" | "completed" | "failed" | "cancelled";
     handoff?: SubagentHandoff;
   }>;
   settings: QueryLoopSettings;
@@ -122,10 +130,12 @@ export class QueryLoop {
       taskStore: options.taskStore,
       artifactStore: options.artifactStore,
       memoryStore: options.memoryStore,
+      memoryConsolidationPipeline: options.memoryConsolidationPipeline,
       subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
+      cancelTask: options.cancelTask,
       spawnSubagent: options.spawnSubagent
     });
   }
@@ -136,6 +146,9 @@ export class QueryLoop {
     try {
       for (let iteration = 1; iteration <= this.options.settings.maxIterations; iteration += 1) {
         const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
+        if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
+          return;
+        }
         const repairedMessages = this.toolPipeline.repairTranscript(input.workspace, input.sessionId);
         if (repairedMessages.appendedMessages.length > 0) {
           this.updateSession(input.workspace, session.id, {
@@ -254,6 +267,10 @@ export class QueryLoop {
           }
 
           throw error;
+        }
+
+        if (this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
+          return;
         }
 
         const evaluation = this.evaluateTurn({
@@ -1007,6 +1024,28 @@ export class QueryLoop {
     return nextSession;
   }
 
+  private finishSessionIfCancelled(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    promptId: string | null
+  ): boolean {
+    const cancellationReason = this.options.consumeCancellationRequest(session.id);
+    if (!cancellationReason) {
+      return false;
+    }
+
+    const cancelledMessage = this.appendMessage(workspace, session.id, {
+      role: "assistant",
+      kind: "status",
+      contentText: cancellationReason,
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
+    });
+    this.finishSession(workspace, session, cancelledMessage.createdAt, "idle");
+    return true;
+  }
+
   private finishSession(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
@@ -1023,8 +1062,12 @@ export class QueryLoop {
       messageCount: finalMessages.length
     });
 
-    if (updatedSession.taskId) {
-      const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId, {
+    const linkedTask = updatedSession.taskId
+      ? this.options.taskStore.getTask(workspace.rootPath, updatedSession.taskId)
+      : null;
+
+    if (linkedTask && !["cancelled", "abandoned"].includes(linkedTask.status)) {
+      const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId!, {
         latestSummary: finalAssistant?.contentText ?? null,
         status: status === "error" ? "failed" : status === "idle" ? "completed" : "running",
         errorText: status === "error" ? finalAssistant?.contentText ?? "Task failed." : null
@@ -1038,13 +1081,15 @@ export class QueryLoop {
         "Session memory background update failed"
       );
     });
-    void this.options.memoryExtractionPipeline.extractFromSession({
-      workspace,
-      session: updatedSession,
-      messages: finalMessages,
-      agentType: updatedSession.kind === "sidechain"
-        ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
-        : null
-    });
+    if (!linkedTask || !["cancelled", "abandoned"].includes(linkedTask.status)) {
+      void this.options.memoryExtractionPipeline.extractFromSession({
+        workspace,
+        session: updatedSession,
+        messages: finalMessages,
+        agentType: updatedSession.kind === "sidechain"
+          ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+          : null
+      });
+    }
   }
 }

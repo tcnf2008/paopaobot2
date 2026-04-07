@@ -8,7 +8,7 @@ export type SubagentRiskLevel = "low" | "medium" | "high";
 
 export type SubagentHandoff = {
   summary: string;
-  status: "completed" | "failed" | "requires_action";
+  status: "completed" | "failed" | "requires_action" | "cancelled";
   agentType: string;
   childSessionId: string;
   taskId: string;

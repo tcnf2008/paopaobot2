@@ -8,11 +8,13 @@ import { repairTranscriptForRuntime } from "../session/transcriptProtocol.ts";
 import { buildMemoryExtractionPrompt, parseMemoryProposals } from "../planning/memoryExtractionPrompt.ts";
 import { StorageLayout } from "../persistence/storageLayout.ts";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
+import type { MemoryConsolidationPipeline } from "./MemoryConsolidationPipeline.ts";
 import type { MemoryLocation } from "./types.ts";
 
 type MemoryExtractionPipelineOptions = {
   modelGateway: ModelGateway;
   memoryStore: MemoryStore;
+  memoryConsolidationPipeline: MemoryConsolidationPipeline;
   storageLayout: StorageLayout;
   logger: Logger;
 };
@@ -85,6 +87,7 @@ export class MemoryExtractionPipeline {
       }
       this.options.memoryStore.applyProposals(workspace.rootPath, proposals, location);
       this.options.memoryStore.consolidateIndex(workspace.rootPath, location);
+      await this.options.memoryConsolidationPipeline.consolidateLocation(workspace.rootPath, location);
     } catch (error) {
       this.options.logger.warn(
         { err: error, sessionId: session.id, memoryScope: location.scope },

@@ -47,6 +47,7 @@ export function buildSubagentHandoff(input: {
   messages: TranscriptMessageSnapshot[];
   failed: boolean;
   requiresAction: boolean;
+  cancelled?: boolean;
 }): SubagentHandoff {
   const toolUseMessages = input.messages.filter(
     (message) => message.role === "assistant" && message.kind === "tool_use"
@@ -85,6 +86,8 @@ export function buildSubagentHandoff(input: {
     .filter(Boolean);
   const status: SubagentHandoff["status"] = input.failed
     ? "failed"
+    : input.cancelled
+      ? "cancelled"
     : input.requiresAction
       ? "requires_action"
       : "completed";

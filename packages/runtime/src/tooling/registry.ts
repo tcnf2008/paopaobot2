@@ -4,9 +4,15 @@ import { BashTool } from "./tools/BashTool.ts";
 import { EditTool } from "./tools/EditTool.ts";
 import { GrepTool } from "./tools/GrepTool.ts";
 import { GlobTool } from "./tools/GlobTool.ts";
-import { MemoryReadTool, MemorySearchTool, MemoryWriteTool } from "./tools/MemoryTools.ts";
+import {
+  MemoryConsolidateTool,
+  MemoryReadTool,
+  MemorySearchTool,
+  MemoryWriteTool
+} from "./tools/MemoryTools.ts";
 import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
+import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
 import type {
@@ -25,11 +31,13 @@ const runtimeTools = [
   MemorySearchTool,
   MemoryReadTool,
   MemoryWriteTool,
+  MemoryConsolidateTool,
   EditTool,
   WriteTool,
   BashTool,
   SubagentTool,
-  TaskReadTool
+  TaskReadTool,
+  TaskCancelTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(

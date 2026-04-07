@@ -28,6 +28,12 @@ type MemoryWriteInput = {
   agent_type?: string;
 };
 
+type MemoryConsolidateInput = {
+  scope?: MemoryToolScope;
+  agent_type?: string;
+  force?: boolean;
+};
+
 function coerceScope(value: unknown): MemoryToolScope | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
@@ -258,6 +264,7 @@ Usage:
     if (input.scope === "global") {
       throw new Error("MemoryWrite cannot write global memory by default.");
     }
+    const location = resolveLocation(input, context.agentType);
     const memory = memoryStore.upsertMemory(
       context.workspaceRoot,
       {
@@ -270,8 +277,11 @@ Usage:
         scope: input.scope,
         agentType: input.agent_type
       },
-      resolveLocation(input, context.agentType)
+      location
     );
+    if (context.memoryConsolidationPipeline) {
+      void context.memoryConsolidationPipeline.consolidateLocation(context.workspaceRoot, location);
+    }
     const rawOutputText = memory
       ? `Wrote memory ${memory.slug} at ${memory.filePath}`
       : "No memory was written.";
@@ -288,6 +298,67 @@ Usage:
             type: memory.type
           }
         : {}
+    };
+  }
+});
+
+export const MemoryConsolidateTool = buildTool({
+  name: "MemoryConsolidate",
+  description: "Run semantic consolidation for a memory scope, merging, rewriting, or deleting overlapping durable memories when useful.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      scope: scopeProperty,
+      agent_type: agentTypeProperty,
+      force: {
+        type: "boolean",
+        description: "Force a semantic consolidation pass even if the normal threshold has not been reached."
+      }
+    }
+  },
+  maxResultSizeChars: 8_000,
+  isReadOnly: false,
+  isDestructive: false,
+  isConcurrencySafe: false,
+  parseCommand() {
+    return null;
+  },
+  normalizeInput(input): MemoryConsolidateInput {
+    return {
+      scope: coerceScope(input.scope),
+      agent_type: coerceOptionalString(input.agent_type, "agent_type"),
+      force: input.force === true
+    };
+  },
+  getInputSummary(input) {
+    return `${input.scope ?? "project"}${input.agent_type ? `:${input.agent_type}` : ""}`;
+  },
+  getStepTitle() {
+    return "Consolidate memory";
+  },
+  async execute(input, context) {
+    if (!context.memoryConsolidationPipeline) {
+      throw new Error("Memory consolidation pipeline is not available in this runtime.");
+    }
+    const location = resolveLocation(input, context.agentType);
+    const result = await context.memoryConsolidationPipeline.consolidateLocation(
+      context.workspaceRoot,
+      location,
+      { force: input.force === true }
+    );
+    const rawOutputText = `Memory consolidation ${result.status} for ${location.scope}${location.scope === "agent" ? `:${location.agentType}` : ""}. proposals=${result.proposalCount}`;
+    return {
+      rawOutputText,
+      preview: rawOutputText,
+      mimeType: "text/plain",
+      artifactKind: "report" as const,
+      llmContent: {
+        scope: location.scope,
+        agent_type: location.agentType ?? null,
+        status: result.status,
+        proposal_count: result.proposalCount
+      }
     };
   }
 });
