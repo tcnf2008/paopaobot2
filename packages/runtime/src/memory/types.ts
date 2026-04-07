@@ -1,6 +1,6 @@
 export type MemoryType = "project" | "user" | "feedback" | "reference";
 
-export type MemoryScope = "project" | "agent";
+export type MemoryScope = "project" | "agent" | "user" | "global";
 
 export type MemoryLocation = {
   scope: MemoryScope;

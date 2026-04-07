@@ -35,6 +35,8 @@ import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
+import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
+import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -195,8 +197,10 @@ export class PaopaoRuntime {
           payload: { task }
         });
       },
-      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType }) => {
+      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType, contextMode, executionMode }) => {
         const agentDefinition = getAgentDefinition(agentType);
+        const startedAt = nowIso();
+        const promptId = createId("prompt");
         const task = this.taskStore.createTask(workspace.rootPath, {
           workspaceId: workspace.id,
           sessionId: parentSession.id,
@@ -215,7 +219,12 @@ export class PaopaoRuntime {
         });
         this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
           agentType: agentDefinition.agentType,
-          description: taskPrompt
+          description: taskPrompt,
+          status: "running",
+          allowedTools: agentDefinition.tools,
+          startedAt,
+          contextMode,
+          executionMode
         });
 
         const linkedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
@@ -224,13 +233,38 @@ export class PaopaoRuntime {
         });
         this.emitTaskUpdated(workspace.id, linkedTask);
 
+        const contextMessage = buildSubagentContextMessage({
+          workspace,
+          parentSession,
+          contextMode,
+          transcriptStore: this.transcriptStore,
+          sessionMemoryStore: this.sessionMemoryStore,
+          taskStore: this.taskStore
+        });
+        if (contextMessage) {
+          const appendedContextMessage = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
+            ...contextMessage,
+            isSidechain: true,
+            taskId: task.id,
+            promptId
+          });
+          this.emitEvent({
+            eventType: "session.message.created",
+            workspaceId: workspace.id,
+            payload: {
+              sessionId: childSession.id,
+              message: appendedContextMessage
+            }
+          });
+        }
+
         const message = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
           role: "user",
           kind: "text",
           contentText: taskPrompt,
           isSidechain: true,
           taskId: task.id,
-          promptId: createId("prompt")
+          promptId
         });
         const updatedChildSession = this.sessionStore.updateSession(workspace.rootPath, childSession.id, {
           latestUserPrompt: taskPrompt,
@@ -256,32 +290,89 @@ export class PaopaoRuntime {
           }
         });
 
-        await this.runSession({
-          workspace,
-          sessionId: childSession.id,
-          initialUserPrompt: taskPrompt,
-          promptId: message.promptId ?? createId("prompt"),
-          resumeReason: "subagent_completion"
-        });
+        const runToCompletion = async () => {
+          try {
+            await this.runSession({
+              workspace,
+              sessionId: childSession.id,
+              initialUserPrompt: taskPrompt,
+              promptId: message.promptId ?? promptId,
+              resumeReason: "subagent_completion"
+            });
+          } catch (error) {
+            const errorText = error instanceof Error ? error.message : "Subagent failed unexpectedly.";
+            this.subagentStore.updateMetadata(workspace.rootPath, parentSession.id, childSession.id, {
+              status: "failed",
+              completedAt: nowIso(),
+              errorText
+            });
+            const failedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+              latestSummary: errorText,
+              status: "failed",
+              errorText
+            });
+            this.emitTaskUpdated(workspace.id, failedTask);
+            throw error;
+          }
 
-        const childMessages = this.transcriptStore.listMessages(workspace.rootPath, childSession.id);
-        const summary =
-          [...childMessages]
-            .reverse()
-            .find((entry) => entry.role === "assistant" && entry.kind === "text")?.contentText ??
-          "Subagent completed without a final text summary.";
+          const childMessages = this.transcriptStore.listMessages(workspace.rootPath, childSession.id);
+          const summary =
+            [...childMessages]
+              .reverse()
+              .find((entry) => entry.role === "assistant" && ["text", "status", "error"].includes(entry.kind))?.contentText ??
+            "Subagent completed without a final text summary.";
+          const completedChildSession = this.sessionStore.getSession(workspace.rootPath, childSession.id);
+          const failed = completedChildSession?.status === "error";
+          const requiresAction = completedChildSession?.status === "requires_action" ||
+            completedChildSession?.status === "waiting_user";
+          const handoff = buildSubagentHandoff({
+            summary,
+            agentType: agentDefinition.agentType,
+            childSessionId: childSession.id,
+            taskId: task.id,
+            messages: childMessages,
+            failed,
+            requiresAction
+          });
+          this.subagentStore.updateMetadata(workspace.rootPath, parentSession.id, childSession.id, {
+            status: failed ? "failed" : "completed",
+            completedAt: nowIso(),
+            summary,
+            errorText: failed ? summary : undefined,
+            handoff
+          });
 
-        const completedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
-          latestSummary: summary,
-          status: "completed"
-        });
-        this.emitTaskUpdated(workspace.id, completedTask);
-
-        return {
-          childSessionId: childSession.id,
-          taskId: task.id,
-          summary
+          const completedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+            latestSummary: summary,
+            status: failed ? "failed" : "completed",
+            errorText: failed ? summary : null
+          });
+          this.emitTaskUpdated(workspace.id, completedTask);
+          return {
+            childSessionId: childSession.id,
+            taskId: task.id,
+            summary,
+            status: (failed ? "failed" : "completed") as "failed" | "completed",
+            handoff
+          };
         };
+
+        if (executionMode === "background") {
+          void runToCompletion().catch((error) => {
+            this.logger.warn(
+              { err: error, childSessionId: childSession.id, taskId: task.id },
+              "Background subagent failed"
+            );
+          });
+          return {
+            childSessionId: childSession.id,
+            taskId: task.id,
+            summary: `Started ${agentDefinition.agentType} background task.`,
+            status: "running" as const
+          };
+        }
+
+        return runToCompletion();
       },
       settings: queryLoopSettings
     });

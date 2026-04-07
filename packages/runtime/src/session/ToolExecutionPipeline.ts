@@ -12,6 +12,11 @@ import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
 import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
+import type {
+  SubagentContextMode,
+  SubagentExecutionMode,
+  SubagentHandoff
+} from "../agents/SubagentTypes.ts";
 import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
 import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
@@ -38,10 +43,14 @@ type ToolExecutionPipelineOptions = {
     taskPrompt: string;
     title?: string;
     agentType: string;
+    contextMode: SubagentContextMode;
+    executionMode: SubagentExecutionMode;
   }) => Promise<{
     childSessionId: string;
     taskId: string;
     summary: string;
+    status: "running" | "completed" | "failed";
+    handoff?: SubagentHandoff;
   }>;
 };
 
@@ -188,6 +197,8 @@ export class ToolExecutionPipeline {
         sessionId: session.id,
         agentType,
         memoryStore: this.options.memoryStore,
+        taskStore: this.options.taskStore,
+        subagentStore: this.options.subagentStore,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
           session.id
@@ -351,16 +362,44 @@ export class ToolExecutionPipeline {
         ? execution.plan.input.agent_type
         : null
     ).agentType;
+    const contextMode = typeof execution.plan.input.context_mode === "string"
+      ? execution.plan.input.context_mode as SubagentContextMode
+      : "summary";
+    const executionMode = typeof execution.plan.input.execution_mode === "string"
+      ? execution.plan.input.execution_mode as SubagentExecutionMode
+      : "sync";
     const sidechain = await this.options.spawnSubagent({
       workspace,
       parentSession: session,
       taskPrompt: prompt,
       title,
-      agentType
+      agentType,
+      contextMode,
+      executionMode
     });
     const task = this.options.taskStore.getTask(workspace.rootPath, sidechain.taskId);
     if (task) {
       this.options.onTaskUpdated(workspace.id, task);
+    }
+
+    if (sidechain.status === "running") {
+      const preview = `Started ${agentType} background task ${sidechain.taskId}. Use TaskRead to check status.`;
+      return {
+        rawOutputText: preview,
+        preview,
+        mimeType: "application/json",
+        artifactKind: "task" as const,
+        contextModifier: {
+          latestSummary: preview
+        },
+        llmContent: {
+          status: sidechain.status,
+          child_session_id: sidechain.childSessionId,
+          agent_type: agentType,
+          task_id: sidechain.taskId,
+          summary: sidechain.summary
+        }
+      };
     }
 
     return {
@@ -375,7 +414,8 @@ export class ToolExecutionPipeline {
         child_session_id: sidechain.childSessionId,
         agent_type: agentType,
         task_id: sidechain.taskId,
-        summary: sidechain.summary
+        summary: sidechain.summary,
+        handoff: sidechain.handoff ?? null
       }
     };
   }

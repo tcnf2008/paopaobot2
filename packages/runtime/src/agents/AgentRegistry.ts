@@ -16,7 +16,8 @@ const READ_ONLY_TOOLS: ToolName[] = [
   "Grep",
   "Glob",
   "MemorySearch",
-  "MemoryRead"
+  "MemoryRead",
+  "TaskRead"
 ];
 
 const EDITING_TOOLS: ToolName[] = [
@@ -28,7 +29,8 @@ const EDITING_TOOLS: ToolName[] = [
   "Glob",
   "MemorySearch",
   "MemoryRead",
-  "MemoryWrite"
+  "MemoryWrite",
+  "TaskRead"
 ];
 
 const AGENTS: Record<AgentType, AgentDefinition> = {

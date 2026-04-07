@@ -120,6 +120,30 @@ export class StorageLayout {
     return path.join(this.getAgentMemoryDir(rootPath, agentType), `${slug}.md`);
   }
 
+  getUserMemoryDir(): string {
+    return path.join(this.options.dataRoot, "memory", "user");
+  }
+
+  getUserMemoryIndexPath(): string {
+    return path.join(this.getUserMemoryDir(), "MEMORY.md");
+  }
+
+  getUserMemoryTopicPath(slug: string): string {
+    return path.join(this.getUserMemoryDir(), `${slug}.md`);
+  }
+
+  getGlobalMemoryDir(): string {
+    return path.join(this.options.dataRoot, "memory", "global");
+  }
+
+  getGlobalMemoryIndexPath(): string {
+    return path.join(this.getGlobalMemoryDir(), "MEMORY.md");
+  }
+
+  getGlobalMemoryTopicPath(slug: string): string {
+    return path.join(this.getGlobalMemoryDir(), `${slug}.md`);
+  }
+
   getLegacyCompactionPath(rootPath: string, sessionId: string): string {
     return path.join(this.getLegacyWorkspaceDir(rootPath), "compactions", `${sessionId}.json`);
   }

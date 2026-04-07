@@ -7,6 +7,8 @@ import { normalizeTranscriptForModel } from "../session/messageProtocol.ts";
 import { repairTranscriptForRuntime } from "../session/transcriptProtocol.ts";
 import { buildMemoryExtractionPrompt, parseMemoryProposals } from "../planning/memoryExtractionPrompt.ts";
 import { StorageLayout } from "../persistence/storageLayout.ts";
+import { getAgentDefinition } from "../agents/AgentRegistry.ts";
+import type { MemoryLocation } from "./types.ts";
 
 type MemoryExtractionPipelineOptions = {
   modelGateway: ModelGateway;
@@ -22,8 +24,10 @@ export class MemoryExtractionPipeline {
     workspace: WorkspaceSnapshot;
     session: SessionSnapshot;
     messages: TranscriptMessageSnapshot[];
+    agentType?: string | null;
   }): Promise<void> {
-    if (input.session.kind !== "primary" || input.messages.length < 4) {
+    const minMessages = input.session.kind === "sidechain" ? 2 : 4;
+    if (input.messages.length < minMessages) {
       return;
     }
 
@@ -36,15 +40,42 @@ export class MemoryExtractionPipeline {
       recentToolResultCount: 2,
       toolResultCharBudget: 800
     });
-    const manifestPath = this.options.storageLayout.getMemoryIndexPath(input.workspace.rootPath);
+
+    const locations = this.resolveLocations(input.session, input.agentType);
+    for (const location of locations) {
+      await this.extractToLocation(input.workspace, input.session, normalized.messages, location);
+    }
+  }
+
+  private async extractToLocation(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    messages: ReturnType<typeof normalizeTranscriptForModel>["messages"],
+    location: MemoryLocation
+  ): Promise<void> {
+    const targetAgentType = location.scope === "agent" ? location.agentType : null;
+    if (location.scope === "agent" && !targetAgentType) {
+      return;
+    }
+    const manifestPath = this.getManifestPath(workspace.rootPath, location, targetAgentType);
     const existingManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf8") : "";
 
     try {
+      const agentDefinition = targetAgentType
+        ? getAgentDefinition(targetAgentType)
+        : null;
       const raw = await this.options.modelGateway.generateText({
-        workspaceRoot: input.workspace.rootPath,
+        workspaceRoot: workspace.rootPath,
         messages: buildMemoryExtractionPrompt({
-          messages: normalized.messages,
-          existingManifest
+          messages,
+          existingManifest,
+          target: targetAgentType
+            ? {
+                scope: "agent",
+                agentType: agentDefinition?.agentType ?? targetAgentType,
+                whenToUse: agentDefinition?.whenToUse
+              }
+            : this.getNonAgentTarget(location)
         }),
         maxOutputTokens: 2_048
       });
@@ -52,13 +83,60 @@ export class MemoryExtractionPipeline {
       if (proposals.length === 0) {
         return;
       }
-      this.options.memoryStore.applyProposals(input.workspace.rootPath, proposals, { scope: "project" });
-      this.options.memoryStore.consolidateIndex(input.workspace.rootPath, { scope: "project" });
+      this.options.memoryStore.applyProposals(workspace.rootPath, proposals, location);
+      this.options.memoryStore.consolidateIndex(workspace.rootPath, location);
     } catch (error) {
       this.options.logger.warn(
-        { err: error, sessionId: input.session.id },
+        { err: error, sessionId: session.id, memoryScope: location.scope },
         "Memory extraction failed"
       );
     }
+  }
+
+  private resolveLocations(
+    session: SessionSnapshot,
+    agentType: string | null | undefined
+  ): MemoryLocation[] {
+    if (session.kind === "primary") {
+      return [{ scope: "project" }, { scope: "user" }];
+    }
+    if (!agentType) {
+      return [];
+    }
+
+    return [{
+      scope: "agent",
+      agentType: getAgentDefinition(agentType).agentType
+    }];
+  }
+
+  private getManifestPath(
+    rootPath: string,
+    location: MemoryLocation,
+    targetAgentType: string | undefined | null
+  ): string {
+    if (targetAgentType) {
+      return this.options.storageLayout.getAgentMemoryIndexPath(rootPath, targetAgentType);
+    }
+    if (location.scope === "user") {
+      return this.options.storageLayout.getUserMemoryIndexPath();
+    }
+    if (location.scope === "global") {
+      return this.options.storageLayout.getGlobalMemoryIndexPath();
+    }
+    return this.options.storageLayout.getMemoryIndexPath(rootPath);
+  }
+
+  private getNonAgentTarget(location: MemoryLocation):
+    | { scope: "project" }
+    | { scope: "user" }
+    | { scope: "global" } {
+    if (location.scope === "user") {
+      return { scope: "user" };
+    }
+    if (location.scope === "global") {
+      return { scope: "global" };
+    }
+    return { scope: "project" };
   }
 }

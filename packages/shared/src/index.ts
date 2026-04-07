@@ -9,6 +9,7 @@ export type ToolName =
   | "MemorySearch"
   | "MemoryWrite"
   | "Subagent"
+  | "TaskRead"
   | "WebFetch"
   | "WebSearch";
 
@@ -23,6 +24,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemorySearch",
   "MemoryWrite",
   "Subagent",
+  "TaskRead",
   "WebFetch",
   "WebSearch"
 ];

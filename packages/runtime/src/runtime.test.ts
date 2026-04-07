@@ -1001,6 +1001,313 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
   assert.equal(sawAgentMemoryNote, true);
 });
 
+test("runtime supports user memory and rejects global memory writes by default", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  let sawUserMemoryNote = false;
+  const gateway = new ScriptedGateway((input) => {
+    const isRecallTurn = input.prompt.queryMessages.some(
+      (message) =>
+        message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.includes("Recall the concise architecture note preference")
+    );
+    if (isRecallTurn) {
+      sawUserMemoryNote = input.prompt.queryMessages.some(
+        (message) =>
+          message.role === "system" &&
+          typeof message.content === "string" &&
+          message.content.includes("scope: user") &&
+          message.content.includes("User prefers concise architecture notes")
+      );
+      return {
+        plan: null,
+        turnLabel: "user-memory-recall-final",
+        finishReason: "stop",
+        assistantText: "User memory recall completed.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "User memory recall completed.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "MemoryWrite")) {
+      return {
+        plan: createToolPlanFromInput(
+          "MemoryWrite",
+          {
+            slug: "concise-architecture-notes",
+            title: "Concise Architecture Notes",
+            description: "User prefers concise architecture notes.",
+            content: "User prefers concise architecture notes before implementation details.",
+            type: "user",
+            scope: "user"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "write-user-memory",
+        finishReason: "tool_calls",
+        assistantText: "Writing user memory.",
+        toolCallId: "tool_user_memory_write",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Writing user memory.",
+            selectedToolName: "MemoryWrite",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "MemorySearch")) {
+      return {
+        plan: createToolPlanFromInput(
+          "MemorySearch",
+          {
+            query: "concise architecture notes",
+            scope: "user"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "search-user-memory",
+        finishReason: "tool_calls",
+        assistantText: "Searching user memory.",
+        toolCallId: "tool_user_memory_search",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Searching user memory.",
+            selectedToolName: "MemorySearch",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    const globalWriteAttempted = input.prompt.queryMessages.some(
+      (message) =>
+        message.role === "assistant" &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.some((toolCall) =>
+          toolCall.function.name === "MemoryWrite" &&
+          toolCall.function.arguments.includes('"scope":"global"')
+        )
+    );
+    if (!globalWriteAttempted) {
+      return {
+        plan: createToolPlanFromInput(
+          "MemoryWrite",
+          {
+            slug: "global-agent-policy",
+            title: "Global Agent Policy",
+            content: "This global policy should be rejected.",
+            type: "project",
+            scope: "global"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "write-global-memory-rejected",
+        finishReason: "tool_calls",
+        assistantText: "Trying global memory write.",
+        toolCallId: "tool_global_memory_write",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Trying global memory write.",
+            selectedToolName: "MemoryWrite",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "user-memory-final",
+      finishReason: "stop",
+      assistantText: "User memory tools completed.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "User memory tools completed.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Store my memory preference."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const userMemoryPath = path.join(dataRoot, "memory", "user", "concise-architecture-notes.md");
+  assert.match(fs.readFileSync(userMemoryPath, "utf8"), /User prefers concise architecture notes/);
+  assert.match(
+    fs.readFileSync(path.join(dataRoot, "memory", "user", "MEMORY.md"), "utf8"),
+    /\[Concise Architecture Notes\]\(concise-architecture-notes\.md\)/
+  );
+  assert.ok(fs.existsSync(path.join(dataRoot, "memory", "user", "CONSOLIDATION_LOG.jsonl")));
+  assert.equal(fs.existsSync(path.join(dataRoot, "memory", "global", "global-agent-policy.md")), false);
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const globalWriteError = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "error" &&
+      message.contentText.includes("cannot write global memory")
+  );
+  assert.ok(globalWriteError);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Recall the concise architecture note preference."
+  });
+  await waitFor(async () => {
+    const nextSelected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return nextSelected.session.status === "idle" &&
+      /User memory recall completed/.test(nextSelected.messages.at(-1)?.contentText ?? "");
+  });
+  assert.equal(sawUserMemoryNote, true);
+});
+
+test("runtime retrieves user and global memory across workspaces", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRootA = createTempDir("paopao-workspace-a-");
+  const workspaceRootB = createTempDir("paopao-workspace-b-");
+  const userMemoryDir = path.join(dataRoot, "memory", "user");
+  const globalMemoryDir = path.join(dataRoot, "memory", "global");
+  fs.mkdirSync(userMemoryDir, { recursive: true });
+  fs.mkdirSync(globalMemoryDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(userMemoryDir, "response-style.md"),
+    [
+      "---",
+      'title: "Response Style"',
+      'description: "Long-term user preference."',
+      "type: user",
+      "updatedAt: 2026-04-07T00:00:00.000Z",
+      "---",
+      "",
+      "User prefers concise architecture notes before implementation details.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(userMemoryDir, "MEMORY.md"),
+    "# User Memory Index\n\n- [Response Style](response-style.md) - Long-term user preference.\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(globalMemoryDir, "tool-policy.md"),
+    [
+      "---",
+      'title: "Tool Policy"',
+      'description: "Global runtime policy."',
+      "type: reference",
+      "updatedAt: 2026-04-07T00:00:00.000Z",
+      "---",
+      "",
+      "Global policy: prefer durable tools before ad-hoc shell commands.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(globalMemoryDir, "MEMORY.md"),
+    "# Global Memory Index\n\n- [Tool Policy](tool-policy.md) - Global runtime policy.\n",
+    "utf8"
+  );
+
+  let sawCrossWorkspaceMemories = false;
+  const gateway = new ScriptedGateway((input) => {
+    sawCrossWorkspaceMemories =
+      input.prompt.queryMessages.some(
+        (message) =>
+          message.role === "system" &&
+          typeof message.content === "string" &&
+          message.content.includes("scope: user") &&
+          message.content.includes("concise architecture notes") &&
+          message.content.includes("scope: global") &&
+          message.content.includes("prefer durable tools before ad-hoc shell commands")
+      );
+
+    return {
+      plan: null,
+      turnLabel: "cross-workspace-memory",
+      finishReason: "stop",
+      assistantText: "Cross-workspace memories were available.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Cross-workspace memories were available.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  runtime.openWorkspace(workspaceRootA);
+  const openedB = runtime.openWorkspace(workspaceRootB);
+  await runtime.sendMessage({
+    workspaceId: openedB.workspace.id,
+    sessionId: openedB.currentSession.id,
+    content: "Apply my response style and the global tool policy."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: openedB.workspace.id,
+      sessionId: openedB.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  assert.equal(sawCrossWorkspaceMemories, true);
+});
+
 test("runtime closes skipped tool calls after an earlier block-native tool failure", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
@@ -2148,6 +2455,11 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   const subagentMetadata = JSON.parse(fs.readFileSync(subagentMetadataPath, "utf8"));
   assert.equal(subagentMetadata.agentType, "general-purpose");
   assert.equal(subagentMetadata.description, "Inspect the module and summarize the result.");
+  assert.equal(subagentMetadata.status, "completed");
+  assert.equal(subagentMetadata.summary, "Sidechain finished by inspecting the delegated task.");
+  assert.ok(typeof subagentMetadata.startedAt === "string");
+  assert.ok(typeof subagentMetadata.completedAt === "string");
+  assert.ok(subagentMetadata.allowedTools.includes("Write"));
   assert.ok(sidechainSelected.messages.every((message) => message.isSidechain === true));
   const sidechainPromptIds = new Set(sidechainSelected.messages.map((message) => message.promptId));
   assert.equal(sidechainPromptIds.size, 1);
@@ -2268,7 +2580,33 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
         }
       }
     };
-  });
+  },
+  {
+    textResponder: (input) => {
+      const systemPrompt = input.messages
+        .filter((message) => message.role === "system" && typeof message.content === "string")
+        .map((message) => message.content)
+        .join("\n");
+      if (!systemPrompt.includes("Target memory scope: agent:explorer.")) {
+        return null;
+      }
+
+      return JSON.stringify({
+        proposals: [
+          {
+            action: "create",
+            type: "feedback",
+            slug: "prefer-grep-first",
+            title: "Prefer Grep First",
+            description: "Explorer search strategy.",
+            content: "Explorer agents should start with Grep before opening broad files in this project.",
+            reason: "The sidechain demonstrated a reusable explorer operating preference."
+          }
+        ]
+      });
+    }
+  }
+  );
 
   const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
   const explorerMemoryDir = path.join(projectDir, "agent-memory", "explorer");
@@ -2329,6 +2667,12 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   );
   const subagentMetadata = JSON.parse(fs.readFileSync(subagentMetadataPath, "utf8"));
   assert.equal(subagentMetadata.agentType, "explorer");
+  assert.equal(subagentMetadata.status, "completed");
+  assert.equal(subagentMetadata.summary, "Explorer reported findings without writing.");
+  assert.ok(typeof subagentMetadata.startedAt === "string");
+  assert.ok(typeof subagentMetadata.completedAt === "string");
+  assert.equal(subagentMetadata.allowedTools.includes("Read"), true);
+  assert.equal(subagentMetadata.allowedTools.includes("Write"), false);
 
   const sidechainSelected = runtime.selectSession({
     workspaceId: opened.workspace.id,
@@ -2339,6 +2683,319 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   );
   assert.equal(toolError?.contentJson?.code, "tool_not_allowed");
   assert.match(toolError?.contentText ?? "", /not available to explorer agents/);
+
+  const extractedExplorerMemory = path.join(explorerMemoryDir, "prefer-grep-first.md");
+  await waitFor(() => fs.existsSync(extractedExplorerMemory));
+  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /Explorer agents should start with Grep/);
+  assert.match(
+    fs.readFileSync(path.join(explorerMemoryDir, "MEMORY.md"), "utf8"),
+    /\[Prefer Grep First\]\(prefer-grep-first\.md\)/
+  );
+});
+
+test("runtime supports subagent context mode, structured handoff, and background task reads", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const workerFile = path.join(workspaceRoot, "background-worker.txt");
+  let sawRecentContext = false;
+
+  const gateway = new ScriptedGateway((input) => {
+    const latestUserMessage =
+      [...input.prompt.queryMessages]
+        .reverse()
+        .find((message) => message.role === "user" && typeof message.content === "string")
+        ?.content ?? "";
+    const assistantText = getAssistantText(input.prompt.queryMessages);
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent type: worker.");
+
+    if (isWorkerSidechain) {
+      sawRecentContext =
+        input.prompt.queryMessages.some(
+          (message) =>
+            message.role === "system" &&
+            typeof message.content === "string" &&
+            message.content.includes("Context mode: recent") &&
+            message.content.includes("## Parent recent transcript excerpt") &&
+            message.content.includes("Use a background worker to inspect the module")
+        );
+
+      if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+        return {
+          plan: createToolPlanFromInput(
+            "Write",
+            {
+              file_path: workerFile,
+              content: "background worker wrote this file\n"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "worker-write",
+          finishReason: "tool_calls",
+          assistantText: "Worker is writing an inspection file.",
+          toolCallId: "tool_worker_write",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Worker is writing an inspection file.",
+              selectedToolName: "Write",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      if (!hasToolCall(input.prompt.queryMessages, "Bash")) {
+        return {
+          plan: createToolPlanFromInput(
+            "Bash",
+            {
+              command: "echo typecheck"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "worker-verify",
+          finishReason: "tool_calls",
+          assistantText: "Worker is running a verification command.",
+          toolCallId: "tool_worker_verify",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Worker is running a verification command.",
+              selectedToolName: "Bash",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      return {
+        plan: null,
+        turnLabel: "worker-final",
+        finishReason: "stop",
+        assistantText: "Worker finished the background task.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Worker finished the background task.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (
+      latestUserMessage.includes("Check the worker background task") &&
+      !hasToolCall(input.prompt.queryMessages, "TaskRead")
+    ) {
+      const transcriptText = input.prompt.queryMessages
+        .filter((message) => typeof message.content === "string")
+        .map((message) => message.content)
+        .join("\n");
+      const taskIdMatch = transcriptText.match(/\btask_[A-Za-z0-9_-]+\b/);
+      assert.ok(taskIdMatch, "expected a background task id in the transcript");
+      return {
+        plan: createToolPlanFromInput(
+          "TaskRead",
+          {
+            task_id: taskIdMatch[0]
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "task-read",
+        finishReason: "tool_calls",
+        assistantText: "Reading the background worker task.",
+        toolCallId: "tool_task_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Reading the background worker task.",
+            selectedToolName: "TaskRead",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!assistantText.includes("Dispatching the background worker.")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Subagent",
+          {
+            title: "Background inspection",
+            prompt: "Inspect the module in the background and report back.",
+            agent_type: "worker",
+            context_mode: "recent",
+            execution_mode: "background"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "spawn-background-worker",
+        finishReason: "tool_calls",
+        assistantText: "Dispatching the background worker.",
+        toolCallId: "tool_background_subagent",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Dispatching the background worker.",
+            selectedToolName: "Subagent",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "primary-final",
+      finishReason: "stop",
+      assistantText:
+        latestUserMessage.includes("Check the worker background task")
+          ? "Reviewed the background worker handoff."
+          : "Primary continued after dispatching the background worker.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText:
+            latestUserMessage.includes("Check the worker background task")
+              ? "Reviewed the background worker handoff."
+              : "Primary continued after dispatching the background worker.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Use a background worker to inspect the module."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  }, 10_000);
+
+  const initialSelected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const subagentToolResult = initialSelected.messages.find(
+    (message) => message.role === "tool" && message.kind === "tool_result" && message.contentJson?.toolName === "Subagent"
+  );
+  const subagentPayload = subagentToolResult?.contentJson as
+    | {
+        llmContent?: {
+          status?: string;
+          task_id?: string;
+          child_session_id?: string;
+        } | null;
+      }
+    | undefined;
+  assert.equal(subagentPayload?.llmContent?.status, "running");
+  assert.ok(subagentPayload?.llmContent?.task_id);
+  assert.ok(subagentPayload?.llmContent?.child_session_id);
+
+  const taskId = subagentPayload!.llmContent!.task_id!;
+  const sidechainSessionId = subagentPayload!.llmContent!.child_session_id!;
+  const taskPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    opened.currentSession.id,
+    "other",
+    "tasks",
+    `${taskId}.json`
+  );
+
+  await waitFor(() => {
+    if (!fs.existsSync(taskPath)) {
+      return false;
+    }
+    const task = JSON.parse(fs.readFileSync(taskPath, "utf8"));
+    return task.status === "completed";
+  }, 10_000);
+
+  const metadataPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    opened.currentSession.id,
+    "subagents",
+    `agent-${sidechainSessionId}.meta.json`
+  );
+  await waitFor(() => fs.existsSync(metadataPath), 10_000);
+  const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+  assert.equal(metadata.agentType, "worker");
+  assert.equal(metadata.status, "completed");
+  assert.equal(metadata.contextMode, "recent");
+  assert.equal(metadata.executionMode, "background");
+  assert.equal(metadata.summary, "Worker finished the background task.");
+  assert.equal(metadata.handoff.agentType, "worker");
+  assert.equal(metadata.handoff.status, "completed");
+  assert.ok(metadata.handoff.toolsUsed.includes("Write"));
+  assert.ok(metadata.handoff.toolsUsed.includes("Bash"));
+  assert.ok(metadata.handoff.changedFiles.includes(workerFile));
+  assert.ok(metadata.handoff.verification.includes("echo typecheck"));
+  assert.equal(metadata.handoff.riskLevel, "low");
+  assert.equal(sawRecentContext, true);
+  assert.match(fs.readFileSync(workerFile, "utf8"), /background worker wrote this file/);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Check the worker background task."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  }, 10_000);
+
+  const finalSelected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const taskReadResult = [...finalSelected.messages]
+    .reverse()
+    .find(
+      (message) => message.role === "tool" && message.kind === "tool_result" && message.contentJson?.toolName === "TaskRead"
+    );
+  const taskReadPayload = taskReadResult?.contentJson as
+    | {
+        llmContent?: {
+          task?: { status?: string; id?: string } | null;
+          handoff?: { summary?: string; changedFiles?: string[]; riskLevel?: string } | null;
+        } | null;
+      }
+    | undefined;
+  assert.ok(taskReadResult);
+  assert.match(taskReadResult?.contentText ?? "", /## Subagent Handoff/);
+  assert.equal(taskReadPayload?.llmContent?.task?.id, taskId);
+  assert.equal(taskReadPayload?.llmContent?.task?.status, "completed");
+  assert.equal(taskReadPayload?.llmContent?.handoff?.summary, "Worker finished the background task.");
+  assert.ok(taskReadPayload?.llmContent?.handoff?.changedFiles?.includes(workerFile));
+  assert.equal(taskReadPayload?.llmContent?.handoff?.riskLevel, "low");
 });
 
 test("runtime propagates prompt metadata across a single user turn", async () => {

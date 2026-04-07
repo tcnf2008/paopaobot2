@@ -32,6 +32,11 @@ import type { MemoryTopic } from "../memory/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
 import { getAgentDefinition, type AgentDefinition } from "../agents/AgentRegistry.ts";
+import type {
+  SubagentContextMode,
+  SubagentExecutionMode,
+  SubagentHandoff
+} from "../agents/SubagentTypes.ts";
 import { planToolPrompt } from "../tooling/registry.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
@@ -76,10 +81,14 @@ type QueryLoopOptions = {
     taskPrompt: string;
     title?: string;
     agentType: string;
+    contextMode: SubagentContextMode;
+    executionMode: SubagentExecutionMode;
   }) => Promise<{
     childSessionId: string;
     taskId: string;
     summary: string;
+    status: "running" | "completed" | "failed";
+    handoff?: SubagentHandoff;
   }>;
   settings: QueryLoopSettings;
 };
@@ -886,6 +895,10 @@ export class QueryLoop {
     query: string,
     agentType: string
   ): MemoryTopic[] {
+    const userMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
+      scope: "user",
+      limit: 3
+    });
     const projectMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
       scope: "project",
       limit: 5
@@ -896,7 +909,11 @@ export class QueryLoop {
       agentType,
       limit: 3
     });
-    return [...projectMemories, ...agentMemories].slice(0, 6);
+    const globalMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
+      scope: "global",
+      limit: 1
+    });
+    return [...userMemories, ...projectMemories, ...agentMemories, ...globalMemories].slice(0, 8);
   }
 
   private getSessionAgentDefinition(
@@ -917,7 +934,7 @@ export class QueryLoop {
       const content = memory.content.length > 2_000
         ? `${memory.content.slice(0, 2_000).trim()}...`
         : memory.content;
-      const scope = memory.scope === "agent" ? `agent:${memory.agentType}` : "project";
+      const scope = memory.scope === "agent" ? `agent:${memory.agentType}` : memory.scope;
       return [
         `## ${memory.title}`,
         `scope: ${scope}`,
@@ -1024,7 +1041,10 @@ export class QueryLoop {
     void this.options.memoryExtractionPipeline.extractFromSession({
       workspace,
       session: updatedSession,
-      messages: finalMessages
+      messages: finalMessages,
+      agentType: updatedSession.kind === "sidechain"
+        ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+        : null
     });
   }
 }

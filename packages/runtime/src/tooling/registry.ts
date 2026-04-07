@@ -7,6 +7,7 @@ import { GlobTool } from "./tools/GlobTool.ts";
 import { MemoryReadTool, MemorySearchTool, MemoryWriteTool } from "./tools/MemoryTools.ts";
 import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
+import { TaskReadTool } from "./tools/TaskReadTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
 import type {
   ModelToolDefinition,
@@ -27,7 +28,8 @@ const runtimeTools = [
   EditTool,
   WriteTool,
   BashTool,
-  SubagentTool
+  SubagentTool,
+  TaskReadTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(

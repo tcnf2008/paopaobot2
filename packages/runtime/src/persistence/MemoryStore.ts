@@ -86,15 +86,29 @@ export class MemoryStore {
   constructor(private readonly options: MemoryStoreOptions) {}
 
   private getDir(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
-    return location.scope === "agent"
-      ? this.options.storageLayout.getAgentMemoryDir(rootPath, validateAgentType(location.agentType))
-      : this.options.storageLayout.getMemoryDir(rootPath);
+    if (location.scope === "agent") {
+      return this.options.storageLayout.getAgentMemoryDir(rootPath, validateAgentType(location.agentType));
+    }
+    if (location.scope === "user") {
+      return this.options.storageLayout.getUserMemoryDir();
+    }
+    if (location.scope === "global") {
+      return this.options.storageLayout.getGlobalMemoryDir();
+    }
+    return this.options.storageLayout.getMemoryDir(rootPath);
   }
 
   private getIndexPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
-    return location.scope === "agent"
-      ? this.options.storageLayout.getAgentMemoryIndexPath(rootPath, validateAgentType(location.agentType))
-      : this.options.storageLayout.getMemoryIndexPath(rootPath);
+    if (location.scope === "agent") {
+      return this.options.storageLayout.getAgentMemoryIndexPath(rootPath, validateAgentType(location.agentType));
+    }
+    if (location.scope === "user") {
+      return this.options.storageLayout.getUserMemoryIndexPath();
+    }
+    if (location.scope === "global") {
+      return this.options.storageLayout.getGlobalMemoryIndexPath();
+    }
+    return this.options.storageLayout.getMemoryIndexPath(rootPath);
   }
 
   private getTopicPath(
@@ -102,9 +116,52 @@ export class MemoryStore {
     slug: string,
     location: MemoryLocation = { scope: "project" }
   ): string {
-    return location.scope === "agent"
-      ? this.options.storageLayout.getAgentMemoryTopicPath(rootPath, validateAgentType(location.agentType), slug)
-      : this.options.storageLayout.getMemoryTopicPath(rootPath, slug);
+    if (location.scope === "agent") {
+      return this.options.storageLayout.getAgentMemoryTopicPath(rootPath, validateAgentType(location.agentType), slug);
+    }
+    if (location.scope === "user") {
+      return this.options.storageLayout.getUserMemoryTopicPath(slug);
+    }
+    if (location.scope === "global") {
+      return this.options.storageLayout.getGlobalMemoryTopicPath(slug);
+    }
+    return this.options.storageLayout.getMemoryTopicPath(rootPath, slug);
+  }
+
+  private getConsolidationLogPath(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
+    return path.join(this.getDir(rootPath, location), "CONSOLIDATION_LOG.jsonl");
+  }
+
+  private getIndexHeader(location: MemoryLocation = { scope: "project" }): string {
+    if (location.scope === "agent") {
+      return `# Agent Memory Index: ${validateAgentType(location.agentType)}`;
+    }
+    if (location.scope === "user") {
+      return "# User Memory Index";
+    }
+    if (location.scope === "global") {
+      return "# Global Memory Index";
+    }
+    return "# Memory Index";
+  }
+
+  private writeConsolidationLog(
+    rootPath: string,
+    location: MemoryLocation,
+    entry: Record<string, unknown>
+  ): void {
+    const logPath = this.getConsolidationLogPath(rootPath, location);
+    this.options.storageLayout.ensureDir(logPath);
+    fs.appendFileSync(
+      logPath,
+      `${JSON.stringify({
+        ...entry,
+        scope: location.scope,
+        agentType: location.scope === "agent" ? validateAgentType(location.agentType) : null,
+        createdAt: this.options.nowIso()
+      })}\n`,
+      "utf8"
+    );
   }
 
   ensureIndex(rootPath: string, location: MemoryLocation = { scope: "project" }): void {
@@ -212,6 +269,11 @@ export class MemoryStore {
       "utf8"
     );
     fs.renameSync(`${filePath}.tmp`, filePath);
+    this.writeConsolidationLog(rootPath, location, {
+      action: proposal.action,
+      slug,
+      title: proposal.title.trim() || existing?.title || slug
+    });
     this.consolidateIndex(rootPath, location);
     return this.readMemory(rootPath, slug, location);
   }
@@ -235,14 +297,23 @@ export class MemoryStore {
     const memories = this.listMemories(rootPath, location);
     const indexPath = this.getIndexPath(rootPath, location);
     this.options.storageLayout.ensureDir(indexPath);
-    const header = location.scope === "agent"
-      ? `# Agent Memory Index: ${validateAgentType(location.agentType)}`
-      : "# Memory Index";
-    const body = memories.map(
+    const header = this.getIndexHeader(location);
+    const body = memories
+      .filter((memory) => memory.content.trim().length > 0)
+      .sort((left, right) => {
+        const updated = (right.updatedAt ?? "").localeCompare(left.updatedAt ?? "");
+        return updated === 0 ? left.slug.localeCompare(right.slug) : updated;
+      })
+      .map(
       (memory) => `- [${memory.title}](${memory.slug}.md) - ${memory.description || memory.type}`
     );
     const content = [header, "", ...body, ""].join("\n").slice(0, MAX_INDEX_CHARS);
     fs.writeFileSync(`${indexPath}.tmp`, content, "utf8");
     fs.renameSync(`${indexPath}.tmp`, indexPath);
+    this.writeConsolidationLog(rootPath, location, {
+      action: "rebuild_index",
+      memoryCount: memories.length,
+      indexPath
+    });
   }
 }

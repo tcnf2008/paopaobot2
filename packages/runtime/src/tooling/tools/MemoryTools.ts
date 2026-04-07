@@ -3,7 +3,7 @@ import { coerceOptionalInteger, coerceOptionalString, coerceRequiredString, trun
 import type { MemoryLocation, MemoryType } from "../../memory/types.ts";
 import type { MemoryStore } from "../../persistence/MemoryStore.ts";
 
-type MemoryToolScope = "project" | "agent";
+type MemoryToolScope = "project" | "agent" | "user" | "global";
 
 type MemorySearchInput = {
   query: string;
@@ -32,10 +32,10 @@ function coerceScope(value: unknown): MemoryToolScope | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "project" || value === "agent") {
+  if (value === "project" || value === "agent" || value === "user" || value === "global") {
     return value;
   }
-  throw new Error("scope must be project or agent.");
+  throw new Error("scope must be project, agent, user, or global.");
 }
 
 function coerceMemoryType(value: unknown): MemoryType | undefined {
@@ -56,6 +56,9 @@ function resolveLocation(input: { scope?: MemoryToolScope; agent_type?: string }
       agentType: input.agent_type ?? contextAgentType ?? "default"
     };
   }
+  if (scope === "user" || scope === "global") {
+    return { scope };
+  }
   return { scope: "project" };
 }
 
@@ -68,8 +71,9 @@ function requireMemoryStore(context: { memoryStore?: MemoryStore }): MemoryStore
 
 const scopeProperty = {
   type: "string" as const,
-  enum: ["project", "agent"],
-  description: "Memory scope. Use project for shared project memory, agent for agent-type memory."
+  enum: ["project", "agent", "user", "global"],
+  description:
+    "Memory scope. Use project for shared project memory, agent for agent-type memory, user for cross-project user preferences, global for application-level memory."
 };
 
 const agentTypeProperty = {
@@ -251,6 +255,9 @@ Usage:
   },
   async execute(input, context) {
     const memoryStore = requireMemoryStore(context);
+    if (input.scope === "global") {
+      throw new Error("MemoryWrite cannot write global memory by default.");
+    }
     const memory = memoryStore.upsertMemory(
       context.workspaceRoot,
       {

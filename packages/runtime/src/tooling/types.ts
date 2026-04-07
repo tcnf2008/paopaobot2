@@ -1,6 +1,8 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type { ArtifactKind, ToolName } from "@paopao/shared";
 import type { MemoryStore } from "../persistence/MemoryStore.ts";
+import type { SubagentStore } from "../persistence/SubagentStore.ts";
+import type { TaskStore } from "../persistence/TaskStore.ts";
 
 export type JsonSchema =
   | {
@@ -39,6 +41,8 @@ export type ToolExecutionContext = {
   sessionId?: string;
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
+  taskStore?: TaskStore;
+  subagentStore?: SubagentStore;
   agentType?: string | null;
 };
 

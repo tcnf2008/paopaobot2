@@ -1,11 +1,28 @@
 import fs from "node:fs";
+import type { ToolName } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
+import type {
+  SubagentContextMode,
+  SubagentExecutionMode,
+  SubagentHandoff
+} from "../agents/SubagentTypes.ts";
+
+export type SubagentLifecycleStatus = "running" | "completed" | "failed" | "killed";
 
 export type SubagentMetadata = {
   agentType: string;
   description?: string;
   worktreePath?: string;
+  status?: SubagentLifecycleStatus;
+  allowedTools?: ToolName[];
+  startedAt?: string;
+  completedAt?: string;
+  summary?: string;
+  errorText?: string;
+  contextMode?: SubagentContextMode;
+  executionMode?: SubagentExecutionMode;
+  handoff?: SubagentHandoff;
 };
 
 type SubagentStoreOptions = {
@@ -28,6 +45,26 @@ export class SubagentStore {
     );
     this.options.storageLayout.ensureDir(metadataPath);
     writeJsonAtomic(metadataPath, metadata);
+  }
+
+  updateMetadata(
+    rootPath: string,
+    parentSessionId: string,
+    agentId: string,
+    update: Partial<SubagentMetadata>
+  ): SubagentMetadata {
+    const current = this.readMetadata(rootPath, parentSessionId, agentId) ?? {};
+    const next = {
+      ...current,
+      ...update
+    };
+    const agentType = next.agentType;
+    if (!agentType) {
+      throw new Error(`Subagent metadata agentType is required: ${agentId}`);
+    }
+    const metadata: SubagentMetadata = { ...next, agentType };
+    this.writeMetadata(rootPath, parentSessionId, agentId, metadata);
+    return metadata;
   }
 
   readMetadata(
