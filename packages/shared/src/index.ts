@@ -5,6 +5,9 @@ export type ToolName =
   | "Bash"
   | "Grep"
   | "Glob"
+  | "MemoryRead"
+  | "MemorySearch"
+  | "MemoryWrite"
   | "Subagent"
   | "WebFetch"
   | "WebSearch";
@@ -16,6 +19,9 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Bash",
   "Grep",
   "Glob",
+  "MemoryRead",
+  "MemorySearch",
+  "MemoryWrite",
   "Subagent",
   "WebFetch",
   "WebSearch"

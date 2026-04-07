@@ -92,6 +92,34 @@ export class StorageLayout {
     return path.join(this.getSessionDir(rootPath, sessionId), "other", "compaction.json");
   }
 
+  getSessionMemoryPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "session-memory.md");
+  }
+
+  getMemoryDir(rootPath: string): string {
+    return path.join(this.getProjectDir(rootPath), "memory");
+  }
+
+  getMemoryIndexPath(rootPath: string): string {
+    return path.join(this.getMemoryDir(rootPath), "MEMORY.md");
+  }
+
+  getMemoryTopicPath(rootPath: string, slug: string): string {
+    return path.join(this.getMemoryDir(rootPath), `${slug}.md`);
+  }
+
+  getAgentMemoryDir(rootPath: string, agentType: string): string {
+    return path.join(this.getProjectDir(rootPath), "agent-memory", agentType);
+  }
+
+  getAgentMemoryIndexPath(rootPath: string, agentType: string): string {
+    return path.join(this.getAgentMemoryDir(rootPath, agentType), "MEMORY.md");
+  }
+
+  getAgentMemoryTopicPath(rootPath: string, agentType: string, slug: string): string {
+    return path.join(this.getAgentMemoryDir(rootPath, agentType), `${slug}.md`);
+  }
+
   getLegacyCompactionPath(rootPath: string, sessionId: string): string {
     return path.join(this.getLegacyWorkspaceDir(rootPath), "compactions", `${sessionId}.json`);
   }

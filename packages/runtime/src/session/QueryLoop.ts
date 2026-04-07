@@ -15,9 +15,20 @@ import {
   buildCompactSummaryPrompt,
   deriveFallbackCompactionSummary
 } from "../planning/compactPrompt.ts";
+import {
+  buildSessionMemoryUpdatePrompt,
+  deriveFallbackSessionMemory
+} from "../planning/sessionMemoryPrompt.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TaskStore } from "../persistence/TaskStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
+import {
+  SessionMemoryStore,
+  type SessionMemorySnapshot
+} from "../persistence/SessionMemoryStore.ts";
+import { MemoryStore } from "../persistence/MemoryStore.ts";
+import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
+import type { MemoryTopic } from "../memory/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { planToolPrompt } from "../tooling/registry.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
@@ -38,6 +49,9 @@ type QueryLoopOptions = {
   modelGateway: ModelGateway;
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
+  sessionMemoryStore: SessionMemoryStore;
+  memoryStore: MemoryStore;
+  memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   logger: Logger;
@@ -79,6 +93,12 @@ export class QueryLoop {
 
   private static readonly MODEL_RETRY_LIMIT = 2;
 
+  private static readonly MODEL_TIMEOUT_RETRY_LIMIT = 3;
+
+  private static readonly MODEL_TIMEOUT_RETRY_DELAY_MS = 2_000;
+
+  private static readonly SESSION_MEMORY_UPDATE_MIN_MESSAGES = 8;
+
   private readonly toolPipeline: ToolExecutionPipeline;
 
   constructor(private readonly options: QueryLoopOptions) {
@@ -88,6 +108,7 @@ export class QueryLoop {
       transcriptStore: options.transcriptStore,
       taskStore: options.taskStore,
       artifactStore: options.artifactStore,
+      memoryStore: options.memoryStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
@@ -148,6 +169,11 @@ export class QueryLoop {
         const activeTask = refreshedSession.taskId
           ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
           : null;
+        const relevantMemories = this.getRelevantMemories(
+          input.workspace.rootPath,
+          input.initialUserPrompt,
+          refreshedSession
+        );
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
           iterationNo: iteration,
@@ -159,7 +185,8 @@ export class QueryLoop {
             refreshedSession,
             activeTask,
             normalizedTranscript,
-            visibleRepair.hadTrailingUserMessage
+            visibleRepair.hadTrailingUserMessage,
+            relevantMemories
           )
         });
 
@@ -186,14 +213,21 @@ export class QueryLoop {
           modelRetryCount = 0;
         } catch (error) {
           modelRetryCount += 1;
+          const isTimeout = QueryLoop.isTimeoutError(error);
+          const retryLimit = isTimeout
+            ? QueryLoop.MODEL_TIMEOUT_RETRY_LIMIT
+            : QueryLoop.MODEL_RETRY_LIMIT;
           this.options.logger.warn(
             { err: error, sessionId: input.sessionId, modelRetryCount },
             "Model turn failed"
           );
-          if (modelRetryCount <= QueryLoop.MODEL_RETRY_LIMIT) {
+          if (modelRetryCount <= retryLimit) {
             this.updateSession(input.workspace, refreshedSession.id, {
               status: "retrying"
             });
+            if (isTimeout) {
+              await QueryLoop.delay(QueryLoop.MODEL_TIMEOUT_RETRY_DELAY_MS);
+            }
             continue;
           }
 
@@ -282,8 +316,7 @@ export class QueryLoop {
       const failureMessage = this.appendMessage(input.workspace, input.sessionId, {
         role: "assistant",
         kind: "error",
-        contentText:
-          error instanceof Error ? error.message : "The assistant run failed unexpectedly.",
+        contentText: QueryLoop.formatErrorForUser(error),
         isSidechain: session?.kind === "sidechain",
         taskId: session?.taskId ?? null,
         promptId: input.promptId
@@ -292,6 +325,58 @@ export class QueryLoop {
         this.finishSession(input.workspace, session, failureMessage.createdAt, "error");
       }
     }
+  }
+
+  private static delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  private static formatErrorForUser(error: unknown): string {
+    if (!(error instanceof Error)) {
+      return "The assistant run failed unexpectedly.";
+    }
+
+    const causeMessage = QueryLoop.getCauseMessage(error);
+    if (!causeMessage || causeMessage === error.message) {
+      return error.message;
+    }
+
+    return `${error.message}: ${causeMessage}`;
+  }
+
+  private static getCauseMessage(error: Error): string | null {
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause instanceof Error) {
+      return cause.message.trim() || null;
+    }
+    if (typeof cause === "string") {
+      return cause.trim() || null;
+    }
+    if (typeof cause === "object" && cause !== null && "message" in cause) {
+      const message = (cause as { message?: unknown }).message;
+      return typeof message === "string" ? message.trim() || null : null;
+    }
+
+    return null;
+  }
+
+  private static isTimeoutError(error: unknown): boolean {
+    if (error instanceof Error) {
+      return error.name === "TimeoutError" || error.message.includes("aborted due to timeout");
+    }
+    if (typeof error === "object" && error !== null) {
+      const maybeError = error as { name?: unknown; message?: unknown; code?: unknown };
+      return (
+        maybeError.name === "TimeoutError" ||
+        maybeError.code === 23 ||
+        (typeof maybeError.message === "string" &&
+          maybeError.message.includes("aborted due to timeout"))
+      );
+    }
+
+    return false;
   }
 
   private async compactTranscriptIfNeeded(
@@ -335,11 +420,18 @@ export class QueryLoop {
     }
 
     const structuredSummary = deriveStructuredCompaction(messagesToCompact);
+    const sessionMemory = await this.updateSessionMemory(
+      workspace,
+      session,
+      messagesToCompact,
+      true
+    );
     const summaryText = await this.generateCompactionSummary(
       workspace.rootPath,
       messagesToCompact,
       structuredSummary,
-      existingCompaction
+      existingCompaction,
+      sessionMemory
     );
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
@@ -395,8 +487,16 @@ export class QueryLoop {
     workspaceRoot: string,
     messagesToCompact: TranscriptMessageSnapshot[],
     structuredSummary: SessionCompactionSnapshot["structuredSummary"],
-    existingCompaction: SessionCompactionSnapshot | null
+    existingCompaction: SessionCompactionSnapshot | null,
+    sessionMemory: SessionMemorySnapshot | null
   ): Promise<string> {
+    if (sessionMemory && sessionMemory.upToSequenceNo >= messagesToCompact.at(-1)!.sequenceNo) {
+      return [
+        "Session memory summary:",
+        sessionMemory.content
+      ].join("\n\n");
+    }
+
     const repaired = repairTranscriptForRuntime({
       sessionId: existingCompaction?.sessionId ?? messagesToCompact[0]?.sessionId ?? "session",
       messages: messagesToCompact
@@ -426,6 +526,76 @@ export class QueryLoop {
     }
 
     return deriveFallbackCompactionSummary(messagesToCompact);
+  }
+
+  private async updateSessionMemory(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    messages: TranscriptMessageSnapshot[],
+    force: boolean
+  ): Promise<SessionMemorySnapshot | null> {
+    if (messages.length === 0) {
+      return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+    }
+
+    const latestSequenceNo = messages.at(-1)?.sequenceNo ?? 0;
+    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+    if (
+      !force &&
+      existingMemory &&
+      latestSequenceNo - existingMemory.upToSequenceNo < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES
+    ) {
+      return existingMemory;
+    }
+    if (!force && messages.length < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES) {
+      return existingMemory;
+    }
+
+    const repaired = repairTranscriptForRuntime({
+      sessionId: session.id,
+      messages
+    });
+    const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
+      issues: repaired.issues,
+      recentToolResultCount: 2,
+      toolResultCharBudget: 800
+    });
+
+    let content: string | null = null;
+    try {
+      content = await this.options.modelGateway.generateText({
+        workspaceRoot: workspace.rootPath,
+        messages: buildSessionMemoryUpdatePrompt({
+          session,
+          existingMemory,
+          messages: normalized.messages,
+          upToSequenceNo: latestSequenceNo
+        }),
+        maxOutputTokens: Math.min(
+          2_048,
+          this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
+        )
+      });
+    } catch (error) {
+      this.options.logger.warn(
+        { err: error, sessionId: session.id },
+        "Session memory updater failed; falling back to local summary"
+      );
+    }
+
+    const memoryContent =
+      content?.trim() ||
+      deriveFallbackSessionMemory({
+        session,
+        messages,
+        existingMemory
+      });
+
+    return this.options.sessionMemoryStore.writeMemory(workspace.rootPath, {
+      sessionId: session.id,
+      upToSequenceNo: latestSequenceNo,
+      content: memoryContent
+    });
   }
 
   private evaluateTurn(input: EvaluateTurnInput): QueryLoopTurnEvaluation {
@@ -639,7 +809,8 @@ export class QueryLoop {
     session: SessionSnapshot,
     activeTask: TaskSnapshot | null,
     normalization: ReturnType<typeof normalizeTranscriptForModel>,
-    hadTrailingUserMessage: boolean
+    hadTrailingUserMessage: boolean,
+    relevantMemories: MemoryTopic[] = []
   ): string[] {
     const notes: string[] = [];
 
@@ -664,6 +835,10 @@ export class QueryLoop {
       notes.push(
         "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
       );
+    }
+
+    if (relevantMemories.length > 0) {
+      notes.push(this.buildMemoryContextNote(relevantMemories));
     }
 
     if (
@@ -691,6 +866,47 @@ export class QueryLoop {
     }
 
     return notes;
+  }
+
+  private getRelevantMemories(
+    workspaceRoot: string,
+    query: string,
+    session: SessionSnapshot
+  ): MemoryTopic[] {
+    const projectMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
+      scope: "project",
+      limit: 5
+    });
+
+    const agentType = session.kind === "sidechain" ? "subagent" : "primary";
+    const agentMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
+      scope: "agent",
+      agentType,
+      limit: 3
+    });
+    return [...projectMemories, ...agentMemories].slice(0, 6);
+  }
+
+  private buildMemoryContextNote(memories: MemoryTopic[]): string {
+    const sections = memories.map((memory) => {
+      const content = memory.content.length > 2_000
+        ? `${memory.content.slice(0, 2_000).trim()}...`
+        : memory.content;
+      const scope = memory.scope === "agent" ? `agent:${memory.agentType}` : "project";
+      return [
+        `## ${memory.title}`,
+        `scope: ${scope}`,
+        `type: ${memory.type}`,
+        `slug: ${memory.slug}`,
+        memory.description,
+        content
+      ].filter(Boolean).join("\n");
+    });
+
+    return [
+      "Relevant durable memories. Treat these as user-editable long-term context, not as fresh tool output.",
+      ...sections
+    ].join("\n\n");
   }
 
   private getVisibleTranscript(
@@ -773,5 +989,17 @@ export class QueryLoop {
       });
       this.options.onTaskUpdated(workspace.id, task);
     }
+
+    void this.updateSessionMemory(workspace, updatedSession, finalMessages, false).catch((error) => {
+      this.options.logger.warn(
+        { err: error, sessionId: updatedSession.id },
+        "Session memory background update failed"
+      );
+    });
+    void this.options.memoryExtractionPipeline.extractFromSession({
+      workspace,
+      session: updatedSession,
+      messages: finalMessages
+    });
   }
 }

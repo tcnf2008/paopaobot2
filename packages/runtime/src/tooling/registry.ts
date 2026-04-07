@@ -4,6 +4,7 @@ import { BashTool } from "./tools/BashTool.ts";
 import { EditTool } from "./tools/EditTool.ts";
 import { GrepTool } from "./tools/GrepTool.ts";
 import { GlobTool } from "./tools/GlobTool.ts";
+import { MemoryReadTool, MemorySearchTool, MemoryWriteTool } from "./tools/MemoryTools.ts";
 import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
@@ -20,6 +21,9 @@ const runtimeTools = [
   ReadTool,
   GrepTool,
   GlobTool,
+  MemorySearchTool,
+  MemoryReadTool,
+  MemoryWriteTool,
   EditTool,
   WriteTool,
   BashTool,

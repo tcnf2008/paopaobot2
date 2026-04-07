@@ -102,7 +102,7 @@ export function readOpenAICompatibleAgentTurnConfig(
   const apiKey = overrides.apiKey ?? process.env.PAOPAO_LLM_API_KEY ?? "";
   const model = overrides.model ?? process.env.PAOPAO_LLM_MODEL ?? "";
   const timeoutValue =
-    overrides.timeoutMs ?? Number.parseInt(process.env.PAOPAO_LLM_TIMEOUT_MS ?? "30000", 10);
+    overrides.timeoutMs ?? Number.parseInt(process.env.PAOPAO_LLM_TIMEOUT_MS ?? "60000", 10);
 
   if (!baseUrl || !apiKey || !model) {
     return null;
@@ -112,7 +112,7 @@ export function readOpenAICompatibleAgentTurnConfig(
     baseUrl: trimTrailingSlash(baseUrl),
     apiKey,
     model,
-    timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 30_000
+    timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000
   };
 }
 

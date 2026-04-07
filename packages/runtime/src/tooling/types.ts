@@ -1,5 +1,6 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type { ArtifactKind, ToolName } from "@paopao/shared";
+import type { MemoryStore } from "../persistence/MemoryStore.ts";
 
 export type JsonSchema =
   | {
@@ -37,6 +38,8 @@ export type ToolExecutionContext = {
   workspaceRoot: string;
   sessionId?: string;
   transcriptMessages?: TranscriptMessageSnapshot[];
+  memoryStore?: MemoryStore;
+  agentType?: string | null;
 };
 
 export type ToolValidationResult =

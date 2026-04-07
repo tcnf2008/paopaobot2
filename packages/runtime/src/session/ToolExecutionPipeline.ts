@@ -9,8 +9,9 @@ import { TaskStore } from "../persistence/TaskStore.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
+import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
-import { ToolExecutionError } from "../tooling/types.ts";
+import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 
@@ -20,6 +21,7 @@ type ToolExecutionPipelineOptions = {
   transcriptStore: TranscriptStore;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
+  memoryStore: MemoryStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
     workspaceId: string,
@@ -163,6 +165,8 @@ export class ToolExecutionPipeline {
       const executionContext = {
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
+        agentType: session.kind === "sidechain" ? "subagent" : "primary",
+        memoryStore: this.options.memoryStore,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
           session.id
@@ -316,7 +320,7 @@ export class ToolExecutionPipeline {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     execution: QueryLoopToolExecution
-  ) {
+  ): Promise<ToolExecutionOutput> {
     const prompt =
       typeof execution.plan.input.prompt === "string" ? execution.plan.input.prompt : "";
     const title =

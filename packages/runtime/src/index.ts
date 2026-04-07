@@ -31,6 +31,9 @@ import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
 import { StorageLayout } from "./persistence/storageLayout.ts";
 import { SubagentStore } from "./persistence/SubagentStore.ts";
+import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
+import { MemoryStore } from "./persistence/MemoryStore.ts";
+import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -86,6 +89,12 @@ export class PaopaoRuntime {
 
   private readonly subagentStore: SubagentStore;
 
+  private readonly sessionMemoryStore: SessionMemoryStore;
+
+  private readonly memoryStore: MemoryStore;
+
+  private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly runningSessions = new Set<string>();
@@ -132,10 +141,27 @@ export class PaopaoRuntime {
     this.subagentStore = new SubagentStore({
       storageLayout
     });
+    this.sessionMemoryStore = new SessionMemoryStore({
+      nowIso,
+      storageLayout
+    });
+    this.memoryStore = new MemoryStore({
+      nowIso,
+      storageLayout
+    });
+    this.memoryExtractionPipeline = new MemoryExtractionPipeline({
+      modelGateway,
+      memoryStore: this.memoryStore,
+      storageLayout,
+      logger: this.logger.child({ component: "memory-extraction" })
+    });
     this.queryLoop = new QueryLoop({
       modelGateway,
       transcriptStore: this.transcriptStore,
       sessionStore: this.sessionStore,
+      sessionMemoryStore: this.sessionMemoryStore,
+      memoryStore: this.memoryStore,
+      memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,
       logger: this.logger.child({ component: "query-loop" }),

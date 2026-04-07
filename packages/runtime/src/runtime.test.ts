@@ -643,6 +643,364 @@ test("runtime executes multiple tool calls from a single model turn in order", a
   assert.match(readResult?.contentText ?? "", /hello from batched tools/);
 });
 
+test("runtime extracts durable memories and injects them on later turns", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "memory-note.txt");
+  let sawDurableMemoryNote = false;
+
+  const gateway = new ScriptedGateway(
+    (input) => {
+      const isRecallTurn = input.prompt.queryMessages.some(
+        (message) =>
+          message.role === "user" &&
+          typeof message.content === "string" &&
+          message.content.includes("Recall the durable memory policy")
+      );
+      if (isRecallTurn) {
+        sawDurableMemoryNote = input.prompt.queryMessages.some(
+          (message) =>
+            message.role === "system" &&
+            typeof message.content === "string" &&
+            message.content.includes("Relevant durable memories") &&
+            message.content.includes("Prefer durable markdown memory")
+        );
+        return {
+          plan: null,
+          turnLabel: "memory-recall-final",
+          finishReason: "stop",
+          assistantText: "I used the durable memory policy.",
+          toolCallId: null,
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "stop",
+              assistantText: "I used the durable memory policy.",
+              selectedToolName: null,
+              selectedArgumentsJson: null,
+              streamed: false
+            }
+          }
+        };
+      }
+
+      if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+        return {
+          plan: createToolPlanFromInput(
+            "Write",
+            {
+              file_path: targetFile,
+              content: "extract durable memory"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "write-before-memory-extraction",
+          finishReason: "tool_calls",
+          assistantText: "Writing a note before memory extraction.",
+          toolCallId: "tool_write_memory_seed",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Writing a note before memory extraction.",
+              selectedToolName: "Write",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      return {
+        plan: null,
+        turnLabel: "memory-seed-final",
+        finishReason: "stop",
+        assistantText: "Seed turn complete.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Seed turn complete.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    },
+    {
+      textResponder: (input) =>
+        input.messages.some(
+          (message) =>
+            message.role === "system" &&
+            typeof message.content === "string" &&
+            message.content.includes("You extract durable memories")
+        )
+          ? JSON.stringify({
+              proposals: [
+                {
+                  action: "create",
+                  type: "project",
+                  slug: "durable-memory-policy",
+                  title: "Durable Memory Policy",
+                  description: "How paopao should store stable project memory.",
+                  content: "Prefer durable markdown memory for stable project conventions.",
+                  reason: "The user provided a reusable project memory convention."
+                }
+              ]
+            })
+          : null
+    }
+  );
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Create a note. Stable policy: prefer durable markdown memory for project conventions."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const memoryPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    "memory",
+    "durable-memory-policy.md"
+  );
+  await waitFor(() => fs.existsSync(memoryPath));
+  assert.match(fs.readFileSync(memoryPath, "utf8"), /Prefer durable markdown memory/);
+  assert.match(
+    fs.readFileSync(path.join(projectDirFromRoot(dataRoot, workspaceRoot), "memory", "MEMORY.md"), "utf8"),
+    /\[Durable Memory Policy\]\(durable-memory-policy\.md\)/
+  );
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Recall the durable memory policy before answering."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle" && /durable memory policy/i.test(selected.messages.at(-1)?.contentText ?? "");
+  });
+  assert.equal(sawDurableMemoryNote, true);
+});
+
+test("runtime exposes durable memory read, search, and write tools", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  let sawAgentMemoryNote = false;
+  const gateway = new ScriptedGateway(
+    (input) => {
+      const isAgentRecallTurn = input.prompt.queryMessages.some(
+        (message) =>
+          message.role === "user" &&
+          typeof message.content === "string" &&
+          message.content.includes("Recall the agent memory workflow")
+      );
+      if (isAgentRecallTurn) {
+        sawAgentMemoryNote = input.prompt.queryMessages.some(
+          (message) =>
+            message.role === "system" &&
+            typeof message.content === "string" &&
+            message.content.includes("Relevant durable memories") &&
+            message.content.includes("agent:primary") &&
+            message.content.includes("Memory tools write and read durable markdown topics")
+        );
+        return {
+          plan: null,
+          turnLabel: "agent-memory-recall-final",
+          finishReason: "stop",
+          assistantText: "Agent memory recall completed.",
+          toolCallId: null,
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "stop",
+              assistantText: "Agent memory recall completed.",
+              selectedToolName: null,
+              selectedArgumentsJson: null,
+              streamed: false
+            }
+          }
+        };
+      }
+
+      if (!hasToolCall(input.prompt.queryMessages, "MemoryWrite")) {
+        return {
+          plan: createToolPlanFromInput(
+            "MemoryWrite",
+            {
+              slug: "memory-tool-workflow",
+              title: "Memory Tool Workflow",
+              description: "Durable memory tools can write markdown topics.",
+              content: "Memory tools write and read durable markdown topics.",
+              type: "project",
+              scope: "agent"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "memory-write",
+          finishReason: "tool_calls",
+          assistantText: "Writing durable memory.",
+          toolCallId: "tool_memory_write",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Writing durable memory.",
+              selectedToolName: "MemoryWrite",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      if (!hasToolCall(input.prompt.queryMessages, "MemorySearch")) {
+        return {
+          plan: createToolPlanFromInput(
+            "MemorySearch",
+            {
+              query: "durable markdown topics",
+              limit: 3,
+              scope: "agent"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "memory-search",
+          finishReason: "tool_calls",
+          assistantText: "Searching durable memory.",
+          toolCallId: "tool_memory_search",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Searching durable memory.",
+              selectedToolName: "MemorySearch",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      if (!hasToolCall(input.prompt.queryMessages, "MemoryRead")) {
+        return {
+          plan: createToolPlanFromInput(
+            "MemoryRead",
+            {
+              slug: "memory-tool-workflow",
+              scope: "agent"
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "memory-read",
+          finishReason: "tool_calls",
+          assistantText: "Reading durable memory.",
+          toolCallId: "tool_memory_read",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Reading durable memory.",
+              selectedToolName: "MemoryRead",
+              selectedArgumentsJson: "{}",
+              streamed: false
+            }
+          }
+        };
+      }
+
+      return {
+        plan: null,
+        turnLabel: "memory-tools-final",
+        finishReason: "stop",
+        assistantText: "Memory tools completed.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Memory tools completed.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    },
+    {
+      textResponder: () => null
+    }
+  );
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Exercise durable memory tools."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const memoryPath = path.join(
+    projectDirFromRoot(dataRoot, workspaceRoot),
+    "agent-memory",
+    "primary",
+    "memory-tool-workflow.md"
+  );
+  assert.match(fs.readFileSync(memoryPath, "utf8"), /Memory tools write and read durable markdown topics/);
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const memoryToolResults = selected.messages.filter(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      ["MemoryWrite", "MemorySearch", "MemoryRead"].includes(String(message.contentJson?.toolName))
+  );
+  assert.equal(memoryToolResults.length, 3);
+  assert.match(memoryToolResults.at(-1)?.contentText ?? "", /Memory tools write and read durable markdown topics/);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Recall the agent memory workflow before answering."
+  });
+
+  await waitFor(async () => {
+    const nextSelected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return nextSelected.session.status === "idle" &&
+      /Agent memory recall completed/.test(nextSelected.messages.at(-1)?.contentText ?? "");
+  });
+  assert.equal(sawAgentMemoryNote, true);
+});
+
 test("runtime closes skipped tool calls after an earlier block-native tool failure", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
@@ -1570,8 +1928,39 @@ test("runtime compacts long transcript context using a model-generated summary",
       }
     }),
     {
-      textResponder: () =>
-        "Model summary: completed earlier requests, touched example files, and is ready to continue.",
+      textResponder: (input) =>
+        input.messages.some(
+          (message) =>
+            message.role === "user" &&
+            typeof message.content === "string" &&
+            message.content.includes("Update the session memory")
+        )
+          ? [
+              "# Session Title",
+              "Compaction Session",
+              "",
+              "# Current State",
+              "- Session memory captured completed earlier requests and example files.",
+              "",
+              "# Task Specification",
+              "- Continue after the previous work.",
+              "",
+              "# Files and Functions",
+              "- /tmp/example files were touched.",
+              "",
+              "# Workflow",
+              "- Continue from the compacted context.",
+              "",
+              "# Errors and Corrections",
+              "- None yet.",
+              "",
+              "# Open Questions",
+              "- None yet.",
+              "",
+              "# Worklog",
+              "- Earlier requests were completed."
+            ].join("\n")
+          : "Legacy compact summary should not be used when session memory is available.",
       contextBudget: {
         contextWindowTokens: 2_048,
         reservedOutputTokens: 256,
@@ -1600,9 +1989,16 @@ test("runtime compacts long transcript context using a model-generated summary",
     )
   );
   assert.equal(compaction.summaryVersion, 3);
-  assert.match(compaction.summaryText, /Model summary:/);
+  assert.match(compaction.summaryText, /Session memory captured completed earlier requests/);
+  assert.doesNotMatch(compaction.summaryText, /Legacy compact summary/);
   assert.ok(compaction.structuredSummary.facts.length > 0);
   assert.ok(compaction.structuredSummary.completedActions.length >= 0);
+  const sessionMemory = fs.readFileSync(
+    path.join(projectDirFromRoot(dataRoot, workspaceRoot), sessionId, "other", "session-memory.md"),
+    "utf8"
+  );
+  assert.match(sessionMemory, /paopao-session-memory/);
+  assert.match(sessionMemory, /Session memory captured completed earlier requests/);
   const selected = runtime.selectSession({
     workspaceId: opened.workspace.id,
     sessionId

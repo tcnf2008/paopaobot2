@@ -43,8 +43,12 @@ function truncateText(value: string, maxChars: number): string {
 
 function readArtifactPath(message: TranscriptMessageSnapshot): string | null {
   const artifact = message.contentJson?.artifact;
-  if (artifact && typeof artifact === "object" && typeof artifact.path === "string") {
-    return artifact.path;
+  if (
+    artifact &&
+    typeof artifact === "object" &&
+    typeof (artifact as Record<string, unknown>).path === "string"
+  ) {
+    return (artifact as Record<string, unknown>).path as string;
   }
 
   const persistedOutput =

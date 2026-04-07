@@ -48,10 +48,7 @@ function matchesGlobPattern(relativePath: string, pattern: string): boolean {
   const normalizedPattern = pattern.replace(/\\/g, "/");
   const normalizedPath = relativePath.replace(/\\/g, "/");
   const basename = path.posix.basename(normalizedPath);
-  const matcher =
-    typeof path.matchesGlob === "function"
-      ? (value: string) => path.matchesGlob(value, normalizedPattern)
-      : (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
+  const matcher = (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
 
   return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
 }
