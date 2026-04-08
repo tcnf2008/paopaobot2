@@ -1,18 +1,15 @@
 import {
-  parseTextualToolCallMarkup,
+  isSimulatedToolCallText,
   sanitizeAssistantTextForDisplay,
   type ToolName
 } from "@paopao/shared";
-import path from "node:path";
 import type {
   QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnToolCall,
   QueryTurnTrace
 } from "./types.ts";
-import { tokenizeArgs } from "../tooling/common.ts";
 import { createToolPlanFromInput, getToolByName } from "../tooling/registry.ts";
-import type { ToolCallPlan } from "../tooling/types.ts";
 
 export type AggregatedToolCall = {
   id: string | null;
@@ -22,107 +19,6 @@ export type AggregatedToolCall = {
     arguments: string;
   };
 };
-
-function parseTextualToolCalls(
-  workspaceRoot: string,
-  text: string | null
-): { toolCalls: AggregatedToolCall[]; blocks: QueryTurnBlock[] } {
-  const parsedToolCall = parseTextualToolCallMarkup(text);
-  const shorthandPlan = parsedToolCall
-    ? null
-    : parseCallingToolShorthand(workspaceRoot, text);
-  if (!parsedToolCall && !shorthandPlan) {
-    return { toolCalls: [], blocks: [] };
-  }
-  const toolName = parsedToolCall?.toolName ?? shorthandPlan!.toolName;
-  const argumentsJson = parsedToolCall
-    ? JSON.stringify(parsedToolCall.arguments)
-    : shorthandPlan!.inputJson;
-
-  return {
-    toolCalls: [
-      {
-        id: null,
-        type: "function",
-        function: {
-          name: toolName,
-          arguments: argumentsJson
-        }
-      }
-    ],
-    blocks: [
-      {
-        type: "tool_call",
-        toolCallIndex: 0,
-        toolCallId: null,
-        toolName,
-        argumentsJson
-      }
-    ]
-  };
-}
-
-function parseCallingToolShorthand(workspaceRoot: string, text: string | null): ToolCallPlan | null {
-  const value = text?.trim() ?? "";
-  if (!value) {
-    return null;
-  }
-
-  const matched = /^Calling\s+([A-Za-z][A-Za-z0-9_]*)\s*:\s*([\s\S]+?)\s*$/i.exec(value);
-  const toolName = matched?.[1] as ToolName | undefined;
-  if (toolName !== "Read") {
-    return null;
-  }
-
-  const argsText = (matched?.[2] ?? "")
-    .replace(/<\/?(?:arg_value|arg_key|tool_call|tool_name)>/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const tokens = tokenizeArgs(argsText);
-  if (tokens.length === 0) {
-    return null;
-  }
-
-  const input: Record<string, unknown> = {
-    file_path: resolveDisplayPath(workspaceRoot, tokens[0])
-  };
-  for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token === "--offset" || token === "--limit") {
-      input[token.slice(2)] = tokens[index + 1];
-      index += 1;
-      continue;
-    }
-    return null;
-  }
-
-  return createToolPlanFromInput(toolName, input, {
-    workspaceRoot
-  });
-}
-
-function resolveDisplayPath(workspaceRoot: string, inputPath: string): string {
-  if (path.isAbsolute(inputPath)) {
-    return inputPath;
-  }
-
-  const workspaceRelativePath = path.resolve(workspaceRoot, inputPath);
-  if (isPathInside(workspaceRoot, workspaceRelativePath)) {
-    return workspaceRelativePath;
-  }
-
-  const cwdRelativePath = path.resolve(process.cwd(), inputPath);
-  if (isPathInside(workspaceRoot, cwdRelativePath)) {
-    return cwdRelativePath;
-  }
-
-  return inputPath;
-}
-
-function isPathInside(workspaceRoot: string, targetPath: string): boolean {
-  const relativePath = path.relative(workspaceRoot, targetPath);
-  return !relativePath.startsWith("..") && !path.isAbsolute(relativePath);
-}
 
 function mapQueryTurnToolCalls(toolCalls: AggregatedToolCall[]): QueryTurnToolCall[] {
   return toolCalls
@@ -161,13 +57,26 @@ function shouldRebuildBlocks(
     return true;
   }
 
+  const containsSuppressedTextBlock = providedBlocks.some(
+    (block) =>
+      block.type === "text" &&
+      (sanitizeAssistantTextForDisplay(block.text, toolCalls.length > 0) === null ||
+        isSimulatedToolCallText(block.text))
+  );
+  if (containsSuppressedTextBlock) {
+    return true;
+  }
+
   if (toolCalls.length === 0) {
     return false;
   }
 
   const containsRawToolMarkup = providedBlocks.some(
     (block) =>
-      block.type === "text" && /<arg_key>|<arg_value>|<tool_call>/i.test(block.text)
+      block.type === "text" &&
+      (/<arg_key>|<arg_value>|<tool_call>/i.test(block.text) ||
+        sanitizeAssistantTextForDisplay(block.text, true) === null ||
+        isSimulatedToolCallText(block.text))
   );
   if (containsRawToolMarkup) {
     return true;
@@ -233,14 +142,8 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   blocks?: QueryTurnBlock[];
 }): QueryTurnDecision {
   const structuredToolCalls = input.toolCalls?.filter((toolCall) => Boolean(toolCall.function.name)) ?? [];
-  const textualFallback = parseTextualToolCalls(input.workspaceRoot, input.assistantText);
-  const effectiveToolCalls =
-    structuredToolCalls.length > 0 ? structuredToolCalls : textualFallback?.toolCalls ?? [];
-  const usedTextualFallback = structuredToolCalls.length === 0 && textualFallback.toolCalls.length > 0;
-  const toolCalls = mapQueryTurnToolCalls(effectiveToolCalls);
-  const assistantText = usedTextualFallback
-    ? null
-    : sanitizeAssistantTextForDisplay(input.assistantText, toolCalls.length > 0);
+  const toolCalls = mapQueryTurnToolCalls(structuredToolCalls);
+  const assistantText = sanitizeAssistantTextForDisplay(input.assistantText, toolCalls.length > 0);
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
     ? buildDecisionBlocks(assistantText, toolCalls)
     : input.blocks ?? [];

@@ -353,6 +353,24 @@ export function containsToolCallMarkup(text: string | null | undefined): boolean
   return /<arg_key>|<arg_value>|<tool_call>/i.test(value);
 }
 
+export function isSimulatedToolCallText(text: string | null | undefined): boolean {
+  const value = text?.trim() ?? "";
+  if (!value) {
+    return false;
+  }
+
+  const hasCallingPrefix = /^Calling\s+[A-Za-z][A-Za-z0-9_]*\b/i.test(value);
+  const hasMarkupTokens = /<arg_key>|<arg_value>|<tool_call>|<tool_name>|<\/arg_key>|<\/arg_value>|<\/tool_call>/i.test(value);
+  const hasFunctionNameToken = /\bfunction\.name\b/i.test(value);
+  const hasArgumentsObjectToken = /\barguments\s*:\s*\{/i.test(value);
+
+  if (hasCallingPrefix && (hasMarkupTokens || hasFunctionNameToken || hasArgumentsObjectToken)) {
+    return true;
+  }
+
+  return hasMarkupTokens && (hasFunctionNameToken || hasArgumentsObjectToken);
+}
+
 export function parseToolNameFromText(text: string | null | undefined): ToolName | null {
   const value = text?.trim() ?? "";
   if (!value) {
@@ -440,7 +458,11 @@ export function sanitizeAssistantTextForDisplay(
     return null;
   }
 
-  if (hasToolCalls && containsToolCallMarkup(trimmed)) {
+  if (isSimulatedToolCallText(trimmed)) {
+    return null;
+  }
+
+  if (hasToolCalls && (/^Calling\s+[A-Za-z][A-Za-z0-9_]*\b/i.test(trimmed) || containsToolCallMarkup(trimmed))) {
     return null;
   }
 

@@ -1,3 +1,4 @@
+import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
 import type {
   SessionSnapshot,
   TaskSnapshot,
@@ -66,15 +67,11 @@ export class ToolExecutionPipeline {
 
   private getToolUseNarration(execution: QueryLoopToolExecution): string {
     const assistantText = execution.assistantText?.trim() ?? "";
-    if (
-      assistantText &&
-      assistantText.length <= 400 &&
-      !/<arg_key>|<arg_value>|<tool_call>|<\/?[A-Za-z_]+>/i.test(assistantText)
-    ) {
-      return assistantText;
+    if (!assistantText || assistantText.length > 400) {
+      return "";
     }
 
-    return `Calling ${execution.plan.toolName}: ${execution.plan.inputSummary}`;
+    return sanitizeAssistantTextForDisplay(assistantText, true) ?? "";
   }
 
   repairTranscript(workspace: WorkspaceSnapshot, sessionId: string) {

@@ -160,6 +160,7 @@ test("provider logs raw request and response for normal streamed responses", asy
     assert.equal(infoLogs[2]?.payload.purpose, null);
     assert.equal(warnLogs.length, 0);
     assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"stream":true/);
+    assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"temperature":0.1/);
     assert.match(String(infoLogs[1]?.payload.responseBodyText ?? ""), /分析完成/);
     assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "分析完成。");
     assert.equal(decision.trace.request.transportRequestBodyJson, undefined);
@@ -234,9 +235,11 @@ test("provider logs sessionId and purpose for streamed generateText requests", a
 test("provider persists raw request and response in trace for malformed tool-like responses", async () => {
   const originalFetch = globalThis.fetch;
   const { logger, infoLogs, warnLogs } = createLoggerSpy();
+  const requestBodies: string[] = [];
 
-  globalThis.fetch = async (_input, init) =>
-    createStreamingResponse(
+  globalThis.fetch = async (_input, init) => {
+    requestBodies.push(String(init?.body ?? ""));
+    return createStreamingResponse(
       [
         'data: {"choices":[{"delta":{"content":"Calling Glob: files matching \\"**/*task*\\"</arg_value>"}}]}\n\n',
         'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
@@ -244,6 +247,7 @@ test("provider persists raw request and response in trace for malformed tool-lik
       ].map((text) => ({ text })),
       init?.signal
     );
+  };
 
   try {
     const provider = new OpenAICompatibleAgentTurnProvider(
@@ -258,16 +262,75 @@ test("provider persists raw request and response in trace for malformed tool-lik
 
     const decision = await provider.runTurn(createRequest());
 
-    assert.equal(infoLogs.length, 3);
-    assert.equal(infoLogs[2]?.message, "LLM response merged");
-    assert.equal(warnLogs.length, 1);
+    assert.equal(requestBodies.length, 2);
+    assert.match(requestBodies[1] ?? "", /Your previous attempt simulated a tool call in plain text/);
+    assert.equal(infoLogs.length, 6);
+    assert.equal(infoLogs[5]?.message, "LLM response merged");
+    assert.equal(warnLogs.length, 3);
     assert.match(decision.trace.request.transportRequestBodyJson ?? "", /"tools":\[/);
     assert.equal(decision.trace.response.transportResponseStatus, 200);
     assert.match(
       decision.trace.response.transportResponseBodyText ?? "",
       /Calling Glob: files matching/
     );
-    assert.equal(decision.trace.response.assistantText, 'Calling Glob: files matching "**/*task*"</arg_value>');
+    assert.equal(decision.trace.response.assistantText, null);
+    assert.equal(decision.assistantText, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider retries once when a stream simulates a tool call in plain text", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestBodies: string[] = [];
+  let requestCount = 0;
+
+  globalThis.fetch = async (_input, init) => {
+    requestBodies.push(String(init?.body ?? ""));
+    requestCount += 1;
+    if (requestCount === 1) {
+      return createStreamingResponse(
+        [
+          'data: {"choices":[{"delta":{"content":"Calling Glob<arg_key>pattern</arg_key><arg_value>**/*task*</arg_value>"}}]}\n\n',
+          'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
+          "data: [DONE]\n\n"
+        ].map((text) => ({ text })),
+        init?.signal
+      );
+    }
+
+    return createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Glob","arguments":"{\\"pattern\\":\\"**/*task*\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+  };
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "astron-code-latest",
+      timeoutMs: 5_000
+    });
+
+    const decision = await provider.runTurn(createRequest());
+
+    assert.equal(requestBodies.length, 2);
+    assert.doesNotMatch(requestBodies[0] ?? "", /Your previous attempt simulated a tool call in plain text/);
+    assert.match(requestBodies[1] ?? "", /Your previous attempt simulated a tool call in plain text/);
+    assert.equal(decision.plan?.toolName, "Glob");
+    assert.equal(decision.assistantText, null);
+    assert.deepEqual(decision.toolCalls, [
+      {
+        id: "call_1",
+        name: "Glob",
+        argumentsJson: '{"pattern":"**/*task*"}'
+      }
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -280,7 +343,7 @@ test("provider logs merged streamed tool call response", async () => {
   globalThis.fetch = async (_input, init) =>
     createStreamingResponse(
       [
-        'data: {"choices":[{"delta":{"content":"继续阅读","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\\"file_path\\":\\"/tmp/demo.txt\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"继续阅读","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\\"file_path\\":\\"/tmp/workspace/demo.txt\\"}"}}]}}]}\n\n',
         'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n',
         "data: [DONE]\n\n"
       ].map((text) => ({ text })),
@@ -308,7 +371,7 @@ test("provider logs merged streamed tool call response", async () => {
         type: "function",
         function: {
           name: "Read",
-          arguments: '{"file_path":"/tmp/demo.txt"}'
+          arguments: '{"file_path":"/tmp/workspace/demo.txt"}'
         }
       }
     ]);

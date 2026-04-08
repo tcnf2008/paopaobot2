@@ -99,20 +99,12 @@ test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call
     trace
   });
 
-  assert.equal(decision.plan?.toolName, "Read");
+  assert.equal(decision.plan, null);
   assert.equal(decision.assistantText, null);
-  assert.deepEqual(decision.plan?.input, {
-    file_path: targetFile,
-    offset: undefined,
-    limit: undefined
-  });
-  assert.deepEqual(
-    decision.blocks?.map((block) => block.type),
-    ["tool_call"]
-  );
+  assert.deepEqual(decision.blocks, []);
 });
 
-test("buildQueryTurnDecisionFromToolCall parses truncated Calling Read text", () => {
+test("buildQueryTurnDecisionFromToolCall ignores truncated Calling Read text", () => {
   const decision = buildQueryTurnDecisionFromToolCall({
     workspaceRoot,
     toolCall: undefined,
@@ -122,46 +114,12 @@ test("buildQueryTurnDecisionFromToolCall parses truncated Calling Read text", ()
     trace
   });
 
-  assert.equal(decision.plan?.toolName, "Read");
+  assert.equal(decision.plan, null);
   assert.equal(decision.assistantText, null);
-  assert.equal(decision.plan?.input.file_path, targetFile);
-  assert.deepEqual(
-    decision.blocks?.map((block) => block.type),
-    ["tool_call"]
-  );
+  assert.deepEqual(decision.blocks, []);
 });
 
-test("buildQueryTurnDecisionFromToolCall resolves display-relative Read paths from cwd", () => {
-  const previousCwd = process.cwd();
-  const repoWorkspaceRoot = previousCwd;
-  const repoTargetFile = path.join(
-    repoWorkspaceRoot,
-    "packages",
-    "runtime",
-    "src",
-    "tooling",
-    "registry.ts"
-  );
-
-  try {
-    process.chdir(path.join(repoWorkspaceRoot, "apps", "desktop"));
-    const decision = buildQueryTurnDecisionFromToolCall({
-      workspaceRoot: repoWorkspaceRoot,
-      toolCall: undefined,
-      assistantText: `Calling Read: ${path.relative(process.cwd(), repoTargetFile)}</arg_value>`,
-      finishReason: "stop",
-      turnLabel: "provider",
-      trace
-    });
-
-    assert.equal(decision.plan?.toolName, "Read");
-    assert.equal(decision.plan?.input.file_path, repoTargetFile);
-  } finally {
-    process.chdir(previousCwd);
-  }
-});
-
-test("buildQueryTurnDecisionFromToolCalls rebuilds streamed raw text blocks into tool call blocks", () => {
+test("buildQueryTurnDecisionFromToolCalls drops simulated textual tool call blocks", () => {
   const decision = buildQueryTurnDecisionFromToolCalls({
     workspaceRoot,
     toolCalls: [],
@@ -192,15 +150,7 @@ test("buildQueryTurnDecisionFromToolCalls rebuilds streamed raw text blocks into
   });
 
   assert.equal(decision.assistantText, null);
-  assert.deepEqual(
-    decision.blocks?.map((block) => block.type),
-    ["tool_call"]
-  );
-  assert.equal(decision.blocks?.[0]?.type, "tool_call");
-  if (decision.blocks?.[0]?.type !== "tool_call") {
-    throw new Error("Expected tool_call block.");
-  }
-  assert.equal(decision.blocks[0].toolName, "Read");
+  assert.deepEqual(decision.blocks, []);
 });
 
 test("buildQueryTurnDecisionFromToolCalls preserves multiple tool calls in order", () => {
@@ -243,4 +193,40 @@ test("buildQueryTurnDecisionFromToolCalls preserves multiple tool calls in order
     decision.blocks?.map((block) => block.type),
     ["text", "tool_call", "tool_call"]
   );
+});
+
+test("buildQueryTurnDecisionFromToolCalls removes Calling narration when structured tool calls exist", () => {
+  const decision = buildQueryTurnDecisionFromToolCalls({
+    workspaceRoot,
+    toolCalls: [
+      {
+        id: "tool_1",
+        type: "function",
+        function: {
+          name: "Read",
+          arguments: JSON.stringify({ file_path: targetFile })
+        }
+      }
+    ],
+    assistantText: "Calling Read: inspect the file.",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace,
+    blocks: [
+      {
+        type: "text",
+        text: "Calling Read: inspect the file."
+      },
+      {
+        type: "tool_call",
+        toolCallIndex: 0,
+        toolCallId: "tool_1",
+        toolName: "Read",
+        argumentsJson: JSON.stringify({ file_path: targetFile })
+      }
+    ]
+  });
+
+  assert.equal(decision.assistantText, null);
+  assert.deepEqual(decision.blocks?.map((block) => block.type), ["tool_call"]);
 });

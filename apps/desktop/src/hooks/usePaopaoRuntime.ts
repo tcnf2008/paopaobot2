@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  containsToolCallMarkup,
-  parseTextualToolCallMarkup,
-  parseToolArgumentsFromText,
-  parseToolNameFromText,
+  isSimulatedToolCallText,
   sanitizeAssistantTextForDisplay,
   type OpenWorkspaceResult,
   type RuntimeEvent,
@@ -23,18 +20,11 @@ type StreamingPreviewState = {
 };
 
 function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {
-  const parsedToolCall = parseTextualToolCallMarkup(state.text);
-  const parsedToolName = parseToolNameFromText(state.text);
-  const parsedArguments = parseToolArgumentsFromText(state.text);
-  const hasToolCallMarkup = containsToolCallMarkup(state.text);
-  const toolName = state.toolName ?? parsedToolCall?.toolName ?? parsedToolName;
-  const toolArguments = parsedToolCall
-    ? JSON.stringify(parsedToolCall.arguments)
-    : parsedArguments
-      ? JSON.stringify(parsedArguments)
-      : state.toolArguments;
-  const text =
-    sanitizeAssistantTextForDisplay(state.text, Boolean(toolName) || hasToolCallMarkup) ?? "";
+  const toolName = state.toolName;
+  const toolArguments = state.toolArguments;
+  const text = isSimulatedToolCallText(state.text)
+    ? ""
+    : sanitizeAssistantTextForDisplay(state.text, Boolean(toolName)) ?? "";
 
   return {
     isStreaming: state.isStreaming,

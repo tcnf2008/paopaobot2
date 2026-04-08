@@ -85,6 +85,11 @@ function buildRuntimeContractOverlay(input: {
     "- Batch independent tool calls in one turn when it materially reduces back-and-forth.",
     "- Never invent tool outputs. Base decisions only on transcript state and actual tool results.",
     "- If a tool reports a validation or safety error, adapt your plan instead of retrying the same invalid call.",
+    "- When you decide to use a tool, do not write textual tool-call narration such as 'Calling X', '<arg_key>', '<arg_value>', 'function.name', or 'arguments: {' in normal content.",
+    "- Normal content may only contain brief intent-oriented narration such as saying you will inspect a file or check a command result.",
+    "- Either emit a proper structured tool call or continue with normal assistant text.",
+    "- Never simulate tool calls in plain text.",
+    "- Never expose tool arguments in assistant content.",
     `- Available tools: ${input.toolNames.join(", ")}.`,
 
     "# Runtime Contract",

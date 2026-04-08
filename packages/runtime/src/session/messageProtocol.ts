@@ -1,3 +1,4 @@
+import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type { QueryProtocolMessage } from "../planning/prompt.ts";
 import {
@@ -183,7 +184,7 @@ export function normalizeTranscriptForModel(
       });
       normalized.push({
         role: "assistant",
-        content: message.contentText || null,
+        content: sanitizeAssistantTextForDisplay(message.contentText || null, true),
         tool_calls: [
           {
             id: toolCallId,
@@ -231,7 +232,7 @@ export function normalizeTranscriptForModel(
     if (message.role === "assistant") {
       normalized.push({
         role: "assistant",
-        content: message.contentText || null
+        content: sanitizeAssistantTextForDisplay(message.contentText || null, false)
       });
       continue;
     }

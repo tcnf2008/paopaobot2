@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   containsToolCallMarkup,
+  isSimulatedToolCallText,
   parseTextualToolCallMarkup,
   parseToolArgumentsFromText,
   parseToolNameFromText,
@@ -41,5 +42,10 @@ test("shared tool-call helpers suppress protocol markup from display text", () =
   ].join("");
 
   assert.equal(sanitizeAssistantTextForDisplay(text, true), null);
+  assert.equal(
+    sanitizeAssistantTextForDisplay('Calling Bash<arg_key>command</arg_key><arg_value>pwd</arg_value>', false),
+    null
+  );
+  assert.equal(isSimulatedToolCallText('Calling Bash<arg_key>command</arg_key><arg_value>pwd</arg_value>'), true);
   assert.equal(sanitizeAssistantTextForDisplay("Normal assistant text.", false), "Normal assistant text.");
 });

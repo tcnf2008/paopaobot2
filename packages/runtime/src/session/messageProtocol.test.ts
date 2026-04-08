@@ -84,3 +84,50 @@ test("normalizeTranscriptForModel drops orphan tool results and duplicate tool u
     }
   ]);
 });
+
+test("normalizeTranscriptForModel clears simulated tool-use narration content", () => {
+  const messages: TranscriptMessageSnapshot[] = [
+    makeMessage({
+      sequenceNo: 1,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "Calling Bash<arg_key>command</arg_key><arg_value>pwd</arg_value>",
+      contentJson: {
+        toolCallId: "tool_c",
+        toolName: "Bash",
+        input: { command: "pwd" }
+      }
+    }),
+    makeMessage({
+      sequenceNo: 2,
+      role: "tool",
+      kind: "tool_result",
+      contentText: "/tmp/workspace",
+      contentJson: { toolCallId: "tool_c", toolName: "Bash" }
+    })
+  ];
+
+  const normalized = normalizeTranscriptForModel(messages);
+
+  assert.deepEqual(normalized.messages, [
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        {
+          id: "tool_c",
+          type: "function",
+          function: {
+            name: "Bash",
+            arguments: JSON.stringify({ command: "pwd" })
+          }
+        }
+      ]
+    },
+    {
+      role: "tool",
+      tool_call_id: "tool_c",
+      content: "/tmp/workspace"
+    }
+  ]);
+});

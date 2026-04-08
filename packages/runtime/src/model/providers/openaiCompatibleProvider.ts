@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ToolName } from "@paopao/shared";
+import { isSimulatedToolCallText } from "@paopao/shared";
 import type {
   QueryTurnBlock,
   QueryTurnDecision,
@@ -92,6 +92,7 @@ type StreamAggregation = {
   blocks: QueryTurnBlock[];
   completedToolCallIndex: number | null;
   interruptedForToolCall: boolean;
+  interruptedForSimulatedToolCallText: boolean;
   transportRequestBodyJson: string | null;
   transportResponseStatus: number | null;
   transportResponseBodyText: string;
@@ -114,6 +115,13 @@ type ProviderLogContext = {
   sessionId?: string | null;
   purpose?: ModelTextGenerationPurpose;
 };
+
+const MODEL_TEMPERATURE = 0.1;
+const SIMULATED_TOOL_CALL_RETRY_PROMPT = [
+  "Your previous attempt simulated a tool call in plain text.",
+  "Do not describe tool calls in content.",
+  "Either emit a valid structured tool call or answer normally."
+].join("\n");
 
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
@@ -170,7 +178,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     const aggregation = this.createEmptyAggregation();
     for await (const _event of this.streamChatCompletion({
       model: this.config.model,
-      temperature: 0,
+      temperature: MODEL_TEMPERATURE,
       messages: input.messages,
       max_tokens: input.maxOutputTokens
     }, aggregation, {
@@ -243,6 +251,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       blocks: [],
       completedToolCallIndex: null,
       interruptedForToolCall: false,
+      interruptedForSimulatedToolCallText: false,
       transportRequestBodyJson: null,
       transportResponseStatus: null,
       transportResponseBodyText: ""
@@ -388,11 +397,29 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       return false;
     }
 
-    return (
-      /^Calling\s+[A-Za-z][A-Za-z0-9_]*:/.test(assistantText) ||
-      assistantText.includes("<tool_call>") ||
-      assistantText.includes("</arg_value>")
-    );
+    return isSimulatedToolCallText(assistantText) || /^Calling\s+[A-Za-z][A-Za-z0-9_]*:/.test(assistantText);
+  }
+
+  private shouldInterruptForSimulatedToolCallText(aggregation: StreamAggregation): boolean {
+    if (aggregation.toolCalls.some((toolCall) => Boolean(toolCall.function.name.trim()))) {
+      return false;
+    }
+
+    return isSimulatedToolCallText(aggregation.assistantText);
+  }
+
+  private insertRetrySystemPrompt(messages: QueryProtocolMessage[]): QueryProtocolMessage[] {
+    const insertedMessages = [...messages];
+    let insertIndex = 0;
+    while (insertIndex < insertedMessages.length && insertedMessages[insertIndex]?.role === "system") {
+      insertIndex += 1;
+    }
+
+    insertedMessages.splice(insertIndex, 0, {
+      role: "system",
+      content: SIMULATED_TOOL_CALL_RETRY_PROMPT
+    });
+    return insertedMessages;
   }
 
   private ensureToolCallSlot(
@@ -745,7 +772,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
             return aggregation;
           }
 
-          for (const event of this.collectChunkEvents(aggregation, parsedChunk)) {
+          const events = this.collectChunkEvents(aggregation, parsedChunk);
+          if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
+            aggregation.interruptedForSimulatedToolCallText = true;
+            return aggregation;
+          }
+          for (const event of events) {
             yield event;
           }
         }
@@ -768,7 +800,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
             aggregation.interruptedForToolCall = true;
             return aggregation;
           }
-          for (const event of this.collectChunkEvents(aggregation, parsedChunk)) {
+          const events = this.collectChunkEvents(aggregation, parsedChunk);
+          if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
+            aggregation.interruptedForSimulatedToolCallText = true;
+            return aggregation;
+          }
+          for (const event of events) {
             yield event;
           }
         }
@@ -946,7 +983,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     const payload: ChatCompletionRequestPayload = {
       model: this.config.model,
-      temperature: 0,
+      temperature: MODEL_TEMPERATURE,
       parallel_tool_calls: false,
       tool_choice: "auto",
       messages: input.prompt.queryMessages,
@@ -959,30 +996,57 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         }
       }))
     };
+    let payloadForAttempt = payload;
 
-    const aggregation = this.createEmptyAggregation();
-    for await (const event of this.streamChatCompletion(payload, aggregation, {
-      sessionId: input.sessionId ?? null
-    })) {
-      yield {
-        type: "stream_event",
-        event
-      };
-    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const aggregation = this.createEmptyAggregation();
+      for await (const event of this.streamChatCompletion(payloadForAttempt, aggregation, {
+        sessionId: input.sessionId ?? null
+      })) {
+        yield {
+          type: "stream_event",
+          event
+        };
+      }
 
-    if (aggregation.interruptedForToolCall && aggregation.completedToolCallIndex !== null) {
+      if (aggregation.interruptedForSimulatedToolCallText) {
+        this.logger?.warn(
+          {
+            model: this.config.model,
+            baseUrl: this.config.baseUrl,
+            sessionId: input.sessionId ?? null,
+            attempt: attempt + 1,
+            transportRequestBodyJson: aggregation.transportRequestBodyJson,
+            transportResponseStatus: aggregation.transportResponseStatus,
+            transportResponseBodyText: aggregation.transportResponseBodyText
+          },
+          "Detected simulated tool call text without structured tool_calls"
+        );
+
+        if (attempt === 0) {
+          payloadForAttempt = {
+            ...payload,
+            messages: this.insertRetrySystemPrompt(input.prompt.queryMessages)
+          };
+          continue;
+        }
+      }
+
+      if (aggregation.interruptedForToolCall && aggregation.completedToolCallIndex !== null) {
+        yield {
+          type: "tool_call_completed",
+          toolCallIndex: aggregation.completedToolCallIndex,
+          decision: this.buildDecision(input, requestTraceBase, aggregation)
+        };
+        return;
+      }
+
       yield {
-        type: "tool_call_completed",
-        toolCallIndex: aggregation.completedToolCallIndex,
+        type: "decision",
         decision: this.buildDecision(input, requestTraceBase, aggregation)
       };
       return;
     }
-
-    yield {
-      type: "decision",
-      decision: this.buildDecision(input, requestTraceBase, aggregation)
-    };
   }
 
   async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
