@@ -86,6 +86,15 @@ class ScriptedGateway extends ModelGateway {
     return true;
   }
 
+  override async *streamQueryTurn(
+    input: QueryTurnProviderRequest
+  ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
+    yield {
+      type: "decision",
+      decision: await this.responder(input)
+    };
+  }
+
   override async runQueryTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
     return await this.responder(input);
   }
@@ -999,6 +1008,111 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
       /Agent memory recall completed/.test(nextSelected.messages.at(-1)?.contentText ?? "");
   });
   assert.equal(sawAgentMemoryNote, true);
+});
+
+test("runtime writes structured file change display payloads for file writes", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "change-note.ts");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Write",
+          {
+            file_path: targetFile,
+            content: "export const value = 1;\nconsole.log(value);\n"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "write-with-display",
+        finishReason: "tool_calls",
+        assistantText: "Writing the file with a display payload.",
+        toolCallId: "tool_write_with_display",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Writing the file with a display payload.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "write-with-display-final",
+      finishReason: "stop",
+      assistantText: "Done.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Done.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Create the file."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const writeResult = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      message.contentJson?.toolName === "Write"
+  );
+  assert.ok(writeResult);
+  const payload = writeResult.contentJson as
+    | {
+        display?: {
+          kind?: string;
+          action?: string;
+          displayPath?: string;
+          additions?: number;
+          deletions?: number;
+          hunks?: Array<{ header?: string; lines?: Array<{ type?: string; text?: string }> }>;
+        };
+      }
+    | null
+    | undefined;
+  assert.equal(payload?.display?.kind, "file_change");
+  assert.equal(payload?.display?.action, "created");
+  assert.equal(payload?.display?.displayPath, "change-note.ts");
+  assert.equal(payload?.display?.additions, 2);
+  assert.equal(payload?.display?.deletions, 0);
+  assert.equal(Array.isArray(payload?.display?.hunks), true);
+  assert.equal(payload?.display?.hunks?.[0]?.header, "@@ -1,0 +1,2 @@");
+  assert.equal(
+    payload?.display?.hunks?.[0]?.lines?.every((line) => line.type === "add"),
+    true
+  );
 });
 
 test("runtime supports user memory and rejects global memory writes by default", async () => {

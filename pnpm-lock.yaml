@@ -14,6 +14,12 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@paopao/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@paopao/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       electron:
         specifier: ^35.0.0
         version: 35.7.5
@@ -63,6 +69,9 @@ importers:
 
   packages/runtime:
     dependencies:
+      '@paopao/shared':
+        specifier: workspace:*
+        version: link:../shared
       dotenv:
         specifier: ^17.4.0
         version: 17.4.0

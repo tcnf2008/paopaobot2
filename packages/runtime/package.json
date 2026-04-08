@@ -3,7 +3,12 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
   "dependencies": {
+    "@paopao/shared": "workspace:*",
     "dotenv": "^17.4.0",
     "pino": "^10.3.1"
   }

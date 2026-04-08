@@ -35,6 +35,7 @@ export type QueryTurnRequestSummary = {
   transcriptMessageCount: number;
   transcriptMessages: QueryProtocolMessage[];
   compacted: boolean;
+  transportRequestBodyJson?: string;
 };
 
 export type QueryTurnResponseSummary = {
@@ -49,6 +50,8 @@ export type QueryTurnResponseSummary = {
   }>;
   blocks?: QueryTurnBlock[];
   streamed: boolean;
+  transportResponseStatus?: number | null;
+  transportResponseBodyText?: string | null;
 };
 
 export type QueryTurnToolCall = {

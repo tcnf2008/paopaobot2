@@ -3,6 +3,11 @@ import path from "node:path";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
+  buildFileChangeDisplay,
+  buildUnifiedDiffText,
+  formatFileChangeSummary
+} from "../fileChangeDisplay.ts";
+import {
   ToolExecutionError,
   type ToolExecutionContext
 } from "../types.ts";
@@ -269,15 +274,25 @@ Usage:
       input.new_string,
       Boolean(input.replace_all)
     );
+    const display = buildFileChangeDisplay({
+      workspaceRoot: context.workspaceRoot,
+      filePath: input.file_path,
+      oldContent: currentContent,
+      newContent: nextContent,
+      action: "edited"
+    });
+    const unifiedDiffText = buildUnifiedDiffText(display);
     fs.writeFileSync(input.file_path, nextContent, "utf8");
 
     return {
-      rawOutputText: nextContent,
-      preview: truncatePreview(`Edited ${input.file_path}`),
+      rawOutputText: unifiedDiffText,
+      preview: truncatePreview(formatFileChangeSummary(display)),
       mimeType: "text/plain",
+      display,
       artifactKind: "diff" as const,
       llmContent: {
         file_path: input.file_path,
+        summary: formatFileChangeSummary(display),
         actual_matched_string: truncatePreview(actualMatchedString, 500),
         match_count: matchCount,
         replace_all: Boolean(input.replace_all),

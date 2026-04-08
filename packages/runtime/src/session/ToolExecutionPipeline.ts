@@ -240,6 +240,7 @@ export class ToolExecutionPipeline {
         contentJson: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
+          display: result.display ?? null,
           llmContent: persisted
             ? ("buildPersistedLlmContent" in result &&
               typeof result.buildPersistedLlmContent === "function"

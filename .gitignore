@@ -8,3 +8,4 @@ dist-electron
 .env.*
 !.env.example
 runtime-test-output.txt
+tmp/

@@ -1,5 +1,5 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
-import type { ArtifactKind, ToolName } from "@paopao/shared";
+import type { ArtifactKind, ToolName, TranscriptDisplayPayload } from "@paopao/shared";
 import type { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
@@ -78,6 +78,7 @@ export type ToolExecutionOutput = {
   preview: string;
   mimeType: string;
   artifactKind?: ArtifactKind;
+  display?: TranscriptDisplayPayload | null;
   llmContent: Record<string, unknown>;
   buildPersistedLlmContent?: (persisted: PersistedToolResultRef) => Record<string, unknown>;
   newMessages?: Array<{

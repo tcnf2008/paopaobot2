@@ -139,6 +139,36 @@ export type TranscriptMessageSnapshot = {
   createdAt: string;
 };
 
+export type TranscriptDisplayDiffLine = {
+  type: "context" | "add" | "remove";
+  text: string;
+  oldLineNumber: number | null;
+  newLineNumber: number | null;
+};
+
+export type TranscriptDisplayDiffHunk = {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  header: string;
+  lines: TranscriptDisplayDiffLine[];
+  truncated?: boolean;
+};
+
+export type TranscriptFileChangeDisplay = {
+  kind: "file_change";
+  action: "created" | "edited";
+  path: string;
+  displayPath: string;
+  additions: number;
+  deletions: number;
+  hunks: TranscriptDisplayDiffHunk[];
+  truncated?: boolean;
+};
+
+export type TranscriptDisplayPayload = TranscriptFileChangeDisplay;
+
 export type SessionCompactionSnapshot = {
   sessionId: string;
   upToSequenceNo: number;

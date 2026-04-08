@@ -120,7 +120,12 @@ export class PaopaoRuntime {
       name: "paopaobot-runtime"
     }).child({ scope: "runtime" });
 
-    const modelGateway = options.modelGateway ?? new ModelGateway({ llm: options.llm });
+    const modelGateway =
+      options.modelGateway ??
+      new ModelGateway({
+        llm: options.llm,
+        logger: this.logger
+      });
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,

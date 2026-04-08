@@ -14,10 +14,12 @@ import {
   readContextBudgetSettings,
   type ContextBudgetSettings
 } from "../session/tokenBudget.ts";
+import type { Logger } from "pino";
 
 export type ModelGatewayOptions = {
   llm?: Partial<OpenAICompatibleAgentTurnConfig>;
   contextBudget?: Partial<ContextBudgetSettings>;
+  logger?: Logger;
 };
 
 export class ModelGateway {
@@ -29,7 +31,9 @@ export class ModelGateway {
 
   constructor(options: ModelGatewayOptions = {}) {
     const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
-    const provider = llmConfig ? new OpenAICompatibleAgentTurnProvider(llmConfig) : null;
+    const provider = llmConfig
+      ? new OpenAICompatibleAgentTurnProvider(llmConfig, options.logger?.child({ component: "llm-provider" }))
+      : null;
     this.queryTurnProvider = provider;
     this.textProvider = provider;
     this.contextBudget = readContextBudgetSettings(options.contextBudget);

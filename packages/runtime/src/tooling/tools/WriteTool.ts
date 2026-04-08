@@ -3,6 +3,11 @@ import path from "node:path";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
+  buildFileChangeDisplay,
+  buildUnifiedDiffText,
+  formatFileChangeSummary
+} from "../fileChangeDisplay.ts";
+import {
   coerceOptionalBoolean,
   coerceRequiredString,
   ensurePathInsideWorkspace,
@@ -148,20 +153,33 @@ Usage:
   getStepTitle(input): string {
     return `Write file ${path.basename(input.file_path)}`;
   },
-  async execute(input) {
+  async execute(input, context) {
+    const fileExists = fs.existsSync(input.file_path);
+    const previousContent = fileExists ? fs.readFileSync(input.file_path, "utf8") : "";
+
     if (input.create_directories) {
       fs.mkdirSync(path.dirname(input.file_path), { recursive: true });
     }
 
     fs.writeFileSync(input.file_path, input.content, "utf8");
+    const display = buildFileChangeDisplay({
+      workspaceRoot: context.workspaceRoot,
+      filePath: input.file_path,
+      oldContent: previousContent,
+      newContent: input.content,
+      action: fileExists ? "edited" : "created"
+    });
 
     return {
-      rawOutputText: input.content,
-      preview: truncatePreview(`Wrote ${input.file_path}\n${input.content}`),
+      rawOutputText: buildUnifiedDiffText(display),
+      preview: truncatePreview(formatFileChangeSummary(display)),
       mimeType: "text/plain",
-      artifactKind: "file" as const,
+      display,
+      artifactKind: "diff" as const,
       llmContent: {
         file_path: input.file_path,
+        summary: formatFileChangeSummary(display),
+        created: fileExists ? false : true,
         bytes_written: Buffer.byteLength(input.content, "utf8"),
         content_preview: truncatePreview(input.content, 1000)
       }

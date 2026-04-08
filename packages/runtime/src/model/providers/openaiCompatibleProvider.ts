@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ToolName } from "@paopao/shared";
 import type {
   QueryTurnBlock,
@@ -13,6 +14,7 @@ import {
   buildQueryTurnDecisionFromToolCalls,
   type AggregatedToolCall
 } from "../providerProtocol.ts";
+import type { Logger } from "pino";
 
 export type OpenAICompatibleAgentTurnConfig = {
   baseUrl: string;
@@ -89,6 +91,16 @@ type StreamAggregation = {
   blocks: QueryTurnBlock[];
   completedToolCallIndex: number | null;
   interruptedForToolCall: boolean;
+  transportRequestBodyJson: string | null;
+  transportResponseStatus: number | null;
+  transportResponseBodyText: string;
+};
+
+type ParsedChatCompletionResult = {
+  parsed: OpenAICompatibleChatCompletionResponse;
+  bodyText: string;
+  status: number;
+  requestBodyJson: string;
 };
 
 function trimTrailingSlash(value: string): string {
@@ -119,7 +131,10 @@ export function readOpenAICompatibleAgentTurnConfig(
 export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   private readonly config: OpenAICompatibleAgentTurnConfig;
 
-  constructor(config: OpenAICompatibleAgentTurnConfig) {
+  constructor(
+    config: OpenAICompatibleAgentTurnConfig,
+    private readonly logger?: Logger
+  ) {
     this.config = config;
   }
 
@@ -139,23 +154,36 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       max_tokens: input.maxOutputTokens
     });
 
-    return response.choices?.[0]?.message?.content?.trim() || null;
+    return response.parsed.choices?.[0]?.message?.content?.trim() || null;
   }
 
   private async createChatCompletion(
     payload: ChatCompletionRequestPayload
-  ): Promise<OpenAICompatibleChatCompletionResponse> {
+  ): Promise<ParsedChatCompletionResult> {
+    const requestId = randomUUID();
+    const requestBodyJson = JSON.stringify(payload);
+    this.logTransportRequest({
+      requestId,
+      requestBodyJson,
+      stream: Boolean(payload.stream)
+    });
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${this.config.apiKey}`
       },
-      body: JSON.stringify(payload),
+      body: requestBodyJson,
       signal: AbortSignal.timeout(this.config.timeoutMs)
     });
 
     const bodyText = await response.text();
+    this.logTransportResponse({
+      requestId,
+      responseStatus: response.status,
+      responseBodyText: bodyText,
+      stream: Boolean(payload.stream)
+    });
     let parsed: OpenAICompatibleChatCompletionResponse;
 
     try {
@@ -168,7 +196,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       throw new Error(parsed.error?.message || `Model request failed with status ${response.status}.`);
     }
 
-    return parsed;
+    return {
+      parsed,
+      bodyText,
+      status: response.status,
+      requestBodyJson
+    };
   }
 
   private createEmptyAggregation(): StreamAggregation {
@@ -178,8 +211,75 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       toolCalls: [],
       blocks: [],
       completedToolCallIndex: null,
-      interruptedForToolCall: false
+      interruptedForToolCall: false,
+      transportRequestBodyJson: null,
+      transportResponseStatus: null,
+      transportResponseBodyText: ""
     };
+  }
+
+  private appendTransportResponseText(aggregation: StreamAggregation, chunkText: string): void {
+    if (!chunkText) {
+      return;
+    }
+
+    aggregation.transportResponseBodyText += chunkText;
+  }
+
+  private logTransportRequest(input: {
+    requestId: string;
+    requestBodyJson: string;
+    stream: boolean;
+  }): void {
+    this.logger?.info(
+      {
+        requestId: input.requestId,
+        model: this.config.model,
+        baseUrl: this.config.baseUrl,
+        stream: input.stream,
+        requestBodyJson: input.requestBodyJson
+      },
+      "LLM request"
+    );
+  }
+
+  private logTransportResponse(input: {
+    requestId: string;
+    responseStatus: number | null;
+    responseBodyText: string;
+    stream: boolean;
+  }): void {
+    this.logger?.info(
+      {
+        requestId: input.requestId,
+        model: this.config.model,
+        baseUrl: this.config.baseUrl,
+        stream: input.stream,
+        responseStatus: input.responseStatus,
+        responseBodyText: input.responseBodyText
+      },
+      "LLM response"
+    );
+  }
+
+  private looksLikeMalformedToolResponse(aggregation: StreamAggregation): boolean {
+    const assistantText = aggregation.assistantText.trim();
+    if (!assistantText) {
+      return false;
+    }
+
+    const hasStructuredToolCall = aggregation.toolCalls.some((toolCall) =>
+      Boolean(toolCall.function.name.trim())
+    );
+    if (hasStructuredToolCall) {
+      return false;
+    }
+
+    return (
+      /^Calling\s+[A-Za-z][A-Za-z0-9_]*:/.test(assistantText) ||
+      assistantText.includes("<tool_call>") ||
+      assistantText.includes("</arg_value>")
+    );
   }
 
   private ensureToolCallSlot(
@@ -370,21 +470,37 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     payload: ChatCompletionRequestPayload,
     aggregation: StreamAggregation
   ): AsyncGenerator<QueryTurnStreamEvent, StreamAggregation, void> {
+    const requestId = randomUUID();
+    const requestBodyJson = JSON.stringify({
+      ...payload,
+      stream: true
+    });
+    aggregation.transportRequestBodyJson = requestBodyJson;
+    this.logTransportRequest({
+      requestId,
+      requestBodyJson,
+      stream: true
+    });
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${this.config.apiKey}`
       },
-      body: JSON.stringify({
-        ...payload,
-        stream: true
-      }),
+      body: requestBodyJson,
       signal: AbortSignal.timeout(this.config.timeoutMs)
     });
+    aggregation.transportResponseStatus = response.status;
 
     if (!response.ok) {
       const bodyText = await response.text();
+      aggregation.transportResponseBodyText = bodyText;
+      this.logTransportResponse({
+        requestId,
+        responseStatus: response.status,
+        responseBodyText: bodyText,
+        stream: true
+      });
       let parsed: OpenAICompatibleChatCompletionResponse | null = null;
       try {
         parsed = JSON.parse(bodyText) as OpenAICompatibleChatCompletionResponse;
@@ -434,10 +550,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
+          this.appendTransportResponseText(aggregation, decoder.decode());
           break;
         }
 
-        buffer += decoder.decode(value, { stream: true });
+        const chunkText = decoder.decode(value, { stream: true });
+        this.appendTransportResponseText(aggregation, chunkText);
+        buffer += chunkText;
 
         while (true) {
           const lineBreakIndex = buffer.indexOf("\n");
@@ -537,6 +656,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
           // Ignore reader cancellation errors during early turn truncation.
         }
       }
+      this.logTransportResponse({
+        requestId,
+        responseStatus: aggregation.transportResponseStatus,
+        responseBodyText: aggregation.transportResponseBodyText,
+        stream: true
+      });
     }
   }
 
@@ -548,7 +673,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       stream: false
     });
     const aggregation = this.createEmptyAggregation();
-    const firstChoice = completion.choices?.[0];
+    aggregation.transportRequestBodyJson = completion.requestBodyJson;
+    aggregation.transportResponseStatus = completion.status;
+    aggregation.transportResponseBodyText = completion.bodyText;
+    const firstChoice = completion.parsed.choices?.[0];
 
     aggregation.assistantText = firstChoice?.message?.content ?? "";
     aggregation.finishReason = firstChoice?.finish_reason ?? null;
@@ -605,8 +733,29 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         name: toolCall.function.name,
         argumentsJson: toolCall.function.arguments
       }));
+    const malformedToolResponse = this.looksLikeMalformedToolResponse(aggregation);
+    if (malformedToolResponse) {
+      this.logger?.warn(
+        {
+          model: this.config.model,
+          baseUrl: this.config.baseUrl,
+          finishReason: aggregation.finishReason,
+          transportRequestBodyJson: aggregation.transportRequestBodyJson,
+          transportResponseStatus: aggregation.transportResponseStatus,
+          transportResponseBodyText: aggregation.transportResponseBodyText
+        },
+        "Model returned tool-like text without structured tool_calls"
+      );
+    }
     const trace: QueryTurnTrace = {
-      request: { ...requestTraceBase },
+      request: {
+        ...requestTraceBase,
+        ...(malformedToolResponse && aggregation.transportRequestBodyJson
+          ? {
+              transportRequestBodyJson: aggregation.transportRequestBodyJson
+            }
+          : {})
+      },
       response: {
         finishReason: aggregation.finishReason,
         assistantText: aggregation.assistantText || null,
@@ -614,7 +763,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         selectedArgumentsJson: aggregation.toolCalls[0]?.function.arguments || null,
         toolCalls,
         blocks: aggregation.blocks,
-        streamed: true
+        streamed: true,
+        ...(malformedToolResponse
+          ? {
+              transportResponseStatus: aggregation.transportResponseStatus,
+              transportResponseBodyText: aggregation.transportResponseBodyText
+            }
+          : {})
       }
     };
 

@@ -1,9 +1,25 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { SessionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
+import type {
+  SessionSnapshot,
+  TranscriptDisplayDiffHunk,
+  TranscriptDisplayPayload,
+  TranscriptFileChangeDisplay,
+  TranscriptMessageSnapshot
+} from "@paopao/shared";
 import { MessageContent } from "./MessageContent";
 import { Composer } from "./Composer";
 
 const AUTO_SCROLL_THRESHOLD_PX = 80;
+const EXPLORATION_TOOL_NAMES = new Set([
+  "Read",
+  "Grep",
+  "Glob",
+  "WebFetch",
+  "WebSearch",
+  "TaskRead",
+  "MemoryRead",
+  "MemorySearch"
+]);
 
 type RenderItem =
   | {
@@ -20,6 +36,45 @@ type RenderItem =
       finalMessage: TranscriptMessageSnapshot | null;
       isRunning: boolean;
     };
+
+type ProcessEntry =
+  | {
+      type: "thought";
+      key: string;
+      message: TranscriptMessageSnapshot;
+      label: string | null;
+      tone: "normal" | "note" | "error";
+    }
+  | {
+      type: "file_change";
+      key: string;
+      change: TranscriptFileChangeDisplay;
+      time: string;
+    }
+  | {
+      type: "activity";
+      key: string;
+      title: string;
+      detail: string | null;
+      tone: "running" | "success" | "error" | "neutral";
+      time: string;
+    };
+
+type ExplorationAggregate = {
+  key: string;
+  tone: "running" | "neutral";
+  lastCreatedAt: string;
+  filesRead: number;
+  searches: number;
+  searchHits: number;
+  filesFound: number;
+  webPages: number;
+  memoriesRead: number;
+  tasksChecked: number;
+  hint: string | null;
+};
+
+type ActivityTone = Extract<ProcessEntry, { type: "activity" }>["tone"];
 
 type ChatPanelProps = {
   session: SessionSnapshot | null;
@@ -89,19 +144,123 @@ function getToolName(message: TranscriptMessageSnapshot): string | null {
   return typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
 }
 
-function getStepTitle(message: TranscriptMessageSnapshot): string {
-  const toolName = getToolName(message);
+function getToolCallId(message: TranscriptMessageSnapshot): string | null {
+  return typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+}
 
-  if (message.kind === "tool_use") {
-    return toolName ? `调用 ${toolName}` : "调用工具";
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object";
+}
+
+function getRecordField(
+  source: Record<string, unknown> | null | undefined,
+  key: string
+): Record<string, unknown> | null {
+  const value = source?.[key];
+  return isRecord(value) ? value : null;
+}
+
+function getStringField(source: Record<string, unknown> | null | undefined, key: string): string | null {
+  return typeof source?.[key] === "string" ? source[key] as string : null;
+}
+
+function getNumberField(source: Record<string, unknown> | null | undefined, key: string): number | null {
+  return typeof source?.[key] === "number" ? source[key] as number : null;
+}
+
+function getInputSummary(message: TranscriptMessageSnapshot | null | undefined): string | null {
+  return typeof message?.contentJson?.inputSummary === "string" ? message.contentJson.inputSummary : null;
+}
+
+function isDiffLineType(value: unknown): value is "context" | "add" | "remove" {
+  return value === "context" || value === "add" || value === "remove";
+}
+
+function isTranscriptDisplayDiffHunk(value: unknown): value is TranscriptDisplayDiffHunk {
+  if (!isRecord(value)) {
+    return false;
   }
 
-  if (message.kind === "tool_result") {
-    return toolName ? `${toolName} 输出` : "工具输出";
+  return (
+    typeof value.oldStart === "number" &&
+    typeof value.oldLines === "number" &&
+    typeof value.newStart === "number" &&
+    typeof value.newLines === "number" &&
+    typeof value.header === "string" &&
+    Array.isArray(value.lines) &&
+    value.lines.every(
+      (line) =>
+        isRecord(line) &&
+        isDiffLineType(line.type) &&
+        typeof line.text === "string" &&
+        (typeof line.oldLineNumber === "number" || line.oldLineNumber === null) &&
+        (typeof line.newLineNumber === "number" || line.newLineNumber === null)
+    )
+  );
+}
+
+function isTranscriptFileChangeDisplay(value: unknown): value is TranscriptFileChangeDisplay {
+  if (!isRecord(value)) {
+    return false;
   }
 
+  return (
+    value.kind === "file_change" &&
+    (value.action === "created" || value.action === "edited") &&
+    typeof value.path === "string" &&
+    typeof value.displayPath === "string" &&
+    typeof value.additions === "number" &&
+    typeof value.deletions === "number" &&
+    Array.isArray(value.hunks) &&
+    value.hunks.every(isTranscriptDisplayDiffHunk)
+  );
+}
+
+function getDisplayPayload(message: TranscriptMessageSnapshot): TranscriptDisplayPayload | null {
+  const display = message.contentJson?.display;
+  return isTranscriptFileChangeDisplay(display) ? display : null;
+}
+
+function shortPath(value: string): string {
+  const normalized = value.replace(/\\/g, "/");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length === 0) {
+    return value;
+  }
+  return parts.slice(-3).join("/");
+}
+
+function compactText(value: string, maxLength = 100): string {
+  const normalized = value.trim().replace(/\s+/g, " ");
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+}
+
+function getToolTarget(
+  toolUse: TranscriptMessageSnapshot | null,
+  toolResult: TranscriptMessageSnapshot | null
+): string | null {
+  const llmContent = isRecord(toolResult?.contentJson?.llmContent)
+    ? toolResult.contentJson.llmContent
+    : null;
+  const fileRecord = getRecordField(llmContent, "file");
+  const filePath =
+    getStringField(fileRecord, "file_path") ??
+    getStringField(llmContent, "file_path");
+
+  if (filePath) {
+    return shortPath(filePath);
+  }
+
+  const inputSummary = getInputSummary(toolUse);
+  return inputSummary ? compactText(inputSummary, 70) : null;
+}
+
+function getThoughtLabel(message: TranscriptMessageSnapshot): string | null {
   if (message.kind === "summary") {
-    return "上下文压缩";
+    return "上下文已压缩";
   }
 
   if (message.kind === "status") {
@@ -109,10 +268,433 @@ function getStepTitle(message: TranscriptMessageSnapshot): string {
   }
 
   if (message.kind === "error") {
-    return toolName ? `${toolName} 失败` : "执行错误";
+    return "执行异常";
   }
 
-  return "执行步骤";
+  return null;
+}
+
+function getThoughtTone(message: TranscriptMessageSnapshot): "normal" | "note" | "error" {
+  if (message.kind === "error") {
+    return "error";
+  }
+
+  if (message.kind === "summary" || message.role === "system") {
+    return "note";
+  }
+
+  return "normal";
+}
+
+function createActivityEntry(
+  key: string,
+  title: string,
+  detail: string | null,
+  tone: ActivityTone,
+  createdAt: string
+): ProcessEntry {
+  return {
+    type: "activity",
+    key,
+    title,
+    detail,
+    tone,
+    time: formatMessageTime(createdAt)
+  };
+}
+
+function createThoughtEntry(message: TranscriptMessageSnapshot): ProcessEntry {
+  return {
+    type: "thought",
+    key: message.id,
+    message,
+    label: getThoughtLabel(message),
+    tone: getThoughtTone(message)
+  };
+}
+
+function createFileChangeEntry(
+  key: string,
+  change: TranscriptFileChangeDisplay,
+  createdAt: string
+): ProcessEntry {
+  return {
+    type: "file_change",
+    key,
+    change,
+    time: formatMessageTime(createdAt)
+  };
+}
+
+function isThoughtProcessMessage(message: TranscriptMessageSnapshot): boolean {
+  if (message.role === "assistant" && ["text", "status", "error"].includes(message.kind)) {
+    return true;
+  }
+
+  return message.kind === "summary" || message.role === "system";
+}
+
+function buildPendingToolEntry(toolUse: TranscriptMessageSnapshot): ProcessEntry {
+  const toolName = getToolName(toolUse);
+  const target = getToolTarget(toolUse, null);
+  const inputSummary = getInputSummary(toolUse);
+
+  if (toolName === "Edit") {
+    return createActivityEntry(
+      toolUse.id,
+      target ? `正在修改 ${target}` : "正在修改文件",
+      null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
+  if (toolName === "Write") {
+    return createActivityEntry(
+      toolUse.id,
+      target ? `正在写入 ${target}` : "正在写入文件",
+      null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
+  if (toolName === "Bash") {
+    return createActivityEntry(
+      toolUse.id,
+      "正在执行命令",
+      inputSummary ? compactText(inputSummary, 90) : null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
+  if (toolName === "Subagent") {
+    return createActivityEntry(
+      toolUse.id,
+      "正在委派子任务",
+      inputSummary ? compactText(inputSummary, 90) : null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
+  if (toolName === "MemoryWrite") {
+    return createActivityEntry(toolUse.id, "正在写入记忆", null, "running", toolUse.createdAt);
+  }
+
+  if (toolName === "MemoryConsolidate") {
+    return createActivityEntry(toolUse.id, "正在整理记忆", null, "running", toolUse.createdAt);
+  }
+
+  if (toolName === "TaskCancel") {
+    return createActivityEntry(toolUse.id, "正在取消任务", null, "running", toolUse.createdAt);
+  }
+
+  return createActivityEntry(
+    toolUse.id,
+    toolName ? `正在执行 ${toolName}` : "正在执行操作",
+    inputSummary ? compactText(inputSummary, 90) : null,
+    "running",
+    toolUse.createdAt
+  );
+}
+
+function buildToolResultEntry(
+  toolUse: TranscriptMessageSnapshot | null,
+  toolResult: TranscriptMessageSnapshot
+): ProcessEntry {
+  const display = getDisplayPayload(toolResult);
+  if (display?.kind === "file_change") {
+    return createFileChangeEntry(toolResult.id, display, toolResult.createdAt);
+  }
+
+  const toolName = getToolName(toolResult) ?? getToolName(toolUse ?? toolResult);
+  const llmContent = isRecord(toolResult.contentJson?.llmContent)
+    ? toolResult.contentJson.llmContent
+    : null;
+  const target = getToolTarget(toolUse, toolResult);
+  const isError = toolResult.kind === "error";
+  const failureDetail = compactText(toolResult.contentText, 110);
+
+  if (toolName === "Edit") {
+    const matchCount = getNumberField(llmContent, "match_count");
+    return createActivityEntry(
+      toolResult.id,
+      target ? `${isError ? "修改失败" : "已修改"} ${target}` : isError ? "修改失败" : "已修改文件",
+      isError ? failureDetail : matchCount ? `更新 ${matchCount} 处内容` : null,
+      isError ? "error" : "success",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "Write") {
+    const bytesWritten = getNumberField(llmContent, "bytes_written");
+    return createActivityEntry(
+      toolResult.id,
+      target ? `${isError ? "写入失败" : "已写入"} ${target}` : isError ? "写入失败" : "已写入文件",
+      isError ? failureDetail : bytesWritten ? `${bytesWritten} bytes` : null,
+      isError ? "error" : "success",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "Bash") {
+    const detail = getInputSummary(toolUse);
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "命令执行失败" : "已执行命令",
+      isError ? failureDetail : detail ? compactText(detail, 90) : null,
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "Subagent") {
+    const detail = getInputSummary(toolUse);
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "子任务委派失败" : "已委派子任务",
+      isError ? failureDetail : detail ? compactText(detail, 90) : null,
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "MemoryWrite") {
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "记忆写入失败" : "已写入记忆",
+      isError ? failureDetail : compactText(toolResult.contentText, 90),
+      isError ? "error" : "success",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "MemoryConsolidate") {
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "记忆整理失败" : "已整理记忆",
+      compactText(toolResult.contentText, 90),
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "TaskCancel") {
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "任务取消失败" : "已取消任务",
+      compactText(toolResult.contentText, 90),
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
+  return createActivityEntry(
+    toolResult.id,
+    toolName ? `${isError ? "执行失败" : "已完成"} ${toolName}` : isError ? "执行失败" : "已完成操作",
+    compactText(isError ? toolResult.contentText : getInputSummary(toolUse) ?? toolResult.contentText, 90),
+    isError ? "error" : "neutral",
+    toolResult.createdAt
+  );
+}
+
+function buildExplorationAggregate(
+  toolUse: TranscriptMessageSnapshot | null,
+  message: TranscriptMessageSnapshot
+): ExplorationAggregate | null {
+  const toolName = getToolName(message) ?? getToolName(toolUse ?? message);
+  if (!toolName || !EXPLORATION_TOOL_NAMES.has(toolName)) {
+    return null;
+  }
+
+  const llmContent = isRecord(message.contentJson?.llmContent) ? message.contentJson.llmContent : null;
+  const aggregate: ExplorationAggregate = {
+    key: message.id,
+    tone: message.kind === "tool_use" ? "running" : "neutral",
+    lastCreatedAt: message.createdAt,
+    filesRead: 0,
+    searches: 0,
+    searchHits: 0,
+    filesFound: 0,
+    webPages: 0,
+    memoriesRead: 0,
+    tasksChecked: 0,
+    hint: getInputSummary(toolUse ?? message)
+  };
+
+  if (toolName === "Read") {
+    aggregate.filesRead = 1;
+    return aggregate;
+  }
+
+  if (toolName === "Grep") {
+    aggregate.searches = 1;
+    aggregate.searchHits = getNumberField(llmContent, "num_files") ?? 0;
+    return aggregate;
+  }
+
+  if (toolName === "Glob") {
+    aggregate.filesFound = getNumberField(llmContent, "count") ?? 0;
+    return aggregate;
+  }
+
+  if (toolName === "WebSearch" || toolName === "MemorySearch") {
+    aggregate.searches = 1;
+    return aggregate;
+  }
+
+  if (toolName === "WebFetch") {
+    aggregate.webPages = 1;
+    return aggregate;
+  }
+
+  if (toolName === "MemoryRead") {
+    aggregate.memoriesRead = 1;
+    return aggregate;
+  }
+
+  if (toolName === "TaskRead") {
+    aggregate.tasksChecked = 1;
+    return aggregate;
+  }
+
+  return aggregate;
+}
+
+function appendExplorationAggregate(
+  current: ExplorationAggregate | null,
+  next: ExplorationAggregate
+): ExplorationAggregate {
+  if (!current) {
+    return next;
+  }
+
+  return {
+    key: current.key,
+    tone: current.tone === "running" || next.tone === "running" ? "running" : "neutral",
+    lastCreatedAt: next.lastCreatedAt,
+    filesRead: current.filesRead + next.filesRead,
+    searches: current.searches + next.searches,
+    searchHits: current.searchHits + next.searchHits,
+    filesFound: current.filesFound + next.filesFound,
+    webPages: current.webPages + next.webPages,
+    memoriesRead: current.memoriesRead + next.memoriesRead,
+    tasksChecked: current.tasksChecked + next.tasksChecked,
+    hint: current.hint ?? next.hint
+  };
+}
+
+function buildExplorationEntry(aggregate: ExplorationAggregate): ProcessEntry {
+  const parts: string[] = [];
+
+  if (aggregate.filesRead > 0) {
+    parts.push(`读取 ${aggregate.filesRead} 个文件`);
+  }
+  if (aggregate.searches > 0) {
+    parts.push(`搜索 ${aggregate.searches} 次`);
+  }
+  if (aggregate.searchHits > 0) {
+    parts.push(`命中 ${aggregate.searchHits} 个文件`);
+  }
+  if (aggregate.filesFound > 0) {
+    parts.push(`发现 ${aggregate.filesFound} 个文件`);
+  }
+  if (aggregate.webPages > 0) {
+    parts.push(`查看 ${aggregate.webPages} 个网页`);
+  }
+  if (aggregate.memoriesRead > 0) {
+    parts.push(`读取 ${aggregate.memoriesRead} 条记忆`);
+  }
+  if (aggregate.tasksChecked > 0) {
+    parts.push(`检查 ${aggregate.tasksChecked} 个任务`);
+  }
+
+  return createActivityEntry(
+    aggregate.key,
+    aggregate.tone === "running" ? "正在探索" : "已完成探索",
+    parts.join("，") || aggregate.hint,
+    aggregate.tone,
+    aggregate.lastCreatedAt
+  );
+}
+
+function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): ProcessEntry[] {
+  const entries: ProcessEntry[] = [];
+  const pendingToolUses = new Map<string, TranscriptMessageSnapshot>();
+  const pendingToolUseOrder: TranscriptMessageSnapshot[] = [];
+  let explorationAggregate: ExplorationAggregate | null = null;
+
+  const flushExplorationAggregate = () => {
+    if (!explorationAggregate) {
+      return;
+    }
+    entries.push(buildExplorationEntry(explorationAggregate));
+    explorationAggregate = null;
+  };
+
+  for (const message of processMessages) {
+    if (isThoughtProcessMessage(message)) {
+      flushExplorationAggregate();
+      entries.push(createThoughtEntry(message));
+      continue;
+    }
+
+    if (message.kind === "tool_use") {
+      const toolCallId = getToolCallId(message);
+      if (toolCallId) {
+        pendingToolUses.set(toolCallId, message);
+        pendingToolUseOrder.push(message);
+      } else {
+        flushExplorationAggregate();
+        entries.push(buildPendingToolEntry(message));
+      }
+      continue;
+    }
+
+    if (message.role === "tool" && (message.kind === "tool_result" || message.kind === "error")) {
+      const toolCallId = getToolCallId(message);
+      const matchingToolUse = toolCallId ? pendingToolUses.get(toolCallId) ?? null : null;
+      if (toolCallId) {
+        pendingToolUses.delete(toolCallId);
+      }
+
+      if (message.kind !== "error") {
+        const explorationEvent = buildExplorationAggregate(matchingToolUse, message);
+        if (explorationEvent) {
+          explorationAggregate = appendExplorationAggregate(explorationAggregate, explorationEvent);
+          continue;
+        }
+      }
+
+      flushExplorationAggregate();
+      entries.push(buildToolResultEntry(matchingToolUse, message));
+      continue;
+    }
+
+    flushExplorationAggregate();
+    entries.push(createThoughtEntry(message));
+  }
+
+  for (const toolUse of pendingToolUseOrder) {
+    const toolCallId = getToolCallId(toolUse);
+    if (toolCallId && !pendingToolUses.has(toolCallId)) {
+      continue;
+    }
+
+    const explorationEvent = buildExplorationAggregate(toolUse, toolUse);
+    if (explorationEvent) {
+      explorationAggregate = appendExplorationAggregate(explorationAggregate, explorationEvent);
+      continue;
+    }
+
+    flushExplorationAggregate();
+    entries.push(buildPendingToolEntry(toolUse));
+  }
+
+  flushExplorationAggregate();
+  return entries;
 }
 
 function buildRenderItems(
@@ -202,18 +784,40 @@ function buildRenderItems(
   return items;
 }
 
-function renderMessageCard(message: TranscriptMessageSnapshot) {
+function renderMessageCard(
+  message: TranscriptMessageSnapshot,
+  options?: {
+    label?: string | null;
+    className?: string;
+  }
+) {
   return (
-    <article key={message.id} className={`message-card message-${message.role}`}>
+    <article
+      key={message.id}
+      className={`message-card message-${message.role}${options?.className ? ` ${options.className}` : ""}`}
+    >
       <div className="message-meta">
         <span>
-          {message.role} / {message.kind}
+          {options?.label ?? `${message.role} / ${message.kind}`}
         </span>
         <span>{formatMessageTime(message.createdAt)}</span>
       </div>
       <MessageContent content={message.contentText} />
     </article>
   );
+}
+
+function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {
+  const verb = change.action === "created" ? "Created" : "Edited";
+  return `${verb} ${change.displayPath}`;
+}
+
+function renderLineNumber(value: number | null): string {
+  if (value === null) {
+    return "";
+  }
+
+  return String(value);
 }
 
 export function ChatPanel({
@@ -228,9 +832,36 @@ export function ChatPanel({
   onToggleSidebar
 }: ChatPanelProps) {
   const messageListRef = useRef<HTMLDivElement | null>(null);
-  const shouldAutoScrollRef = useRef(true);
+  const pinnedToBottomRef = useRef(true);
+  const previousRunningTurnsRef = useRef<Record<string, boolean>>({});
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
+  const [expandedFileChanges, setExpandedFileChanges] = useState<Record<string, boolean>>({});
+  const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
+  const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const renderItems = buildRenderItems(messages, session?.status);
+  const hasLiveStreamingContent = Boolean(
+    isStreaming || streamingText || streamingToolName || streamingToolArguments
+  );
+
+  function scrollToLatest(behavior: ScrollBehavior = "auto"): void {
+    const element = messageListRef.current;
+    if (!element) {
+      return;
+    }
+
+    element.scrollTo({
+      top: element.scrollHeight,
+      behavior
+    });
+  }
+
+  function syncPinnedState(nextValue: boolean): void {
+    pinnedToBottomRef.current = nextValue;
+    setIsPinnedToBottom((current) => (current === nextValue ? current : nextValue));
+    if (nextValue) {
+      setHasUnseenUpdates(false);
+    }
+  }
 
   useEffect(() => {
     const element = messageListRef.current;
@@ -238,20 +869,23 @@ export function ChatPanel({
       return;
     }
 
-    shouldAutoScrollRef.current = true;
+    previousRunningTurnsRef.current = {};
+    pinnedToBottomRef.current = true;
+    setExpandedTurns({});
+    setExpandedFileChanges({});
+    setIsPinnedToBottom(true);
+    setHasUnseenUpdates(false);
     element.scrollTop = element.scrollHeight;
   }, [session?.id]);
 
   useEffect(() => {
-    const element = messageListRef.current;
-    if (!element || !shouldAutoScrollRef.current) {
-      return;
-    }
+    const runningTurns = Object.fromEntries(
+      renderItems
+        .filter((item): item is Extract<RenderItem, { type: "turn" }> => item.type === "turn")
+        .map((item) => [item.turnId, item.isRunning])
+    );
+    const previousRunningTurns = previousRunningTurnsRef.current;
 
-    element.scrollTop = element.scrollHeight;
-  }, [messages]);
-
-  useEffect(() => {
     setExpandedTurns((current) => {
       const next: Record<string, boolean> = {};
       let changed = false;
@@ -261,12 +895,18 @@ export function ChatPanel({
           continue;
         }
 
-        const existingValue = current[item.turnId];
-        const defaultValue = item.isRunning;
-        const nextValue = existingValue ?? defaultValue;
-        next[item.turnId] = item.isRunning ? true : nextValue;
+        const wasRunning = previousRunningTurns[item.turnId] ?? false;
+        let nextValue = current[item.turnId] ?? false;
 
-        if (current[item.turnId] !== next[item.turnId]) {
+        if (item.isRunning) {
+          nextValue = true;
+        } else if (wasRunning) {
+          nextValue = false;
+        }
+
+        next[item.turnId] = nextValue;
+
+        if (current[item.turnId] !== nextValue) {
           changed = true;
         }
       }
@@ -277,7 +917,40 @@ export function ChatPanel({
 
       return changed ? next : current;
     });
+
+    previousRunningTurnsRef.current = runningTurns;
   }, [renderItems]);
+
+  useEffect(() => {
+    if (pinnedToBottomRef.current) {
+      requestAnimationFrame(() => {
+        scrollToLatest();
+      });
+      setHasUnseenUpdates(false);
+      return;
+    }
+
+    if (messages.length > 0 || hasLiveStreamingContent) {
+      setHasUnseenUpdates(true);
+    }
+  }, [
+    messages,
+    streamingText,
+    streamingToolName,
+    streamingToolArguments,
+    isStreaming,
+    hasLiveStreamingContent
+  ]);
+
+  useEffect(() => {
+    if (!pinnedToBottomRef.current) {
+      return;
+    }
+
+    requestAnimationFrame(() => {
+      scrollToLatest();
+    });
+  }, [expandedTurns]);
 
   function handleMessageListScroll(): void {
     const element = messageListRef.current;
@@ -286,13 +959,20 @@ export function ChatPanel({
     }
 
     const distanceToBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
-    shouldAutoScrollRef.current = distanceToBottom <= AUTO_SCROLL_THRESHOLD_PX;
+    syncPinnedState(distanceToBottom <= AUTO_SCROLL_THRESHOLD_PX);
   }
 
   function toggleTurn(turnId: string): void {
     setExpandedTurns((current) => ({
       ...current,
       [turnId]: !current[turnId]
+    }));
+  }
+
+  function toggleFileChange(key: string): void {
+    setExpandedFileChanges((current) => ({
+      ...current,
+      [key]: !current[key]
     }));
   }
 
@@ -339,11 +1019,12 @@ export function ChatPanel({
           }
 
           const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
+          const processEntries = buildProcessEntries(item.processMessages);
           const lastVisibleMessage =
             item.finalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
           const executionLabel = item.isRunning
-            ? `执行中 ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
-            : `Worked for ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
+            ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
+            : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
 
           return (
             <section key={item.key} className="message-turn">
@@ -359,9 +1040,12 @@ export function ChatPanel({
                     onClick={() => toggleTurn(item.turnId)}
                     aria-expanded={isExpanded}
                   >
-                    <span>
-                      {item.processMessages.length} 个执行步骤
-                      {item.isRunning ? " · 正在更新" : ""}
+                    <span className="execution-toggle-label">
+                      <span>处理过程</span>
+                      <span className="execution-toggle-count">
+                        {processEntries.length} 条
+                        {item.isRunning ? " · 持续更新" : ""}
+                      </span>
                     </span>
                     <span className="execution-toggle-action">
                       {isExpanded ? "收起" : "展开"}
@@ -371,23 +1055,125 @@ export function ChatPanel({
 
                   {isExpanded ? (
                     <div className="execution-steps">
-                      {item.processMessages.map((message) => (
-                        <article key={message.id} className="execution-step">
-                          <div className="execution-step-head">
-                            <span className="execution-step-title">{getStepTitle(message)}</span>
-                            <span className="execution-step-time">
-                              {formatMessageTime(message.createdAt)}
-                            </span>
-                          </div>
-                          <MessageContent content={message.contentText} />
-                        </article>
-                      ))}
+                      {processEntries.map((entry) => {
+                        if (entry.type === "thought") {
+                          return (
+                            <article
+                              key={entry.key}
+                              className={`execution-thought execution-thought-${entry.tone}`}
+                            >
+                              <div className="execution-thought-head">
+                                <span className="execution-thought-label">
+                                  {entry.label ?? "中间思路"}
+                                </span>
+                                <span className="execution-step-time">
+                                  {formatMessageTime(entry.message.createdAt)}
+                                </span>
+                              </div>
+                              <MessageContent content={entry.message.contentText} />
+                            </article>
+                          );
+                        }
+
+                        if (entry.type === "file_change") {
+                          const isExpandedFileChange = expandedFileChanges[entry.key] ?? false;
+
+                          return (
+                            <article
+                              key={entry.key}
+                              className={`execution-file-change${
+                                isExpandedFileChange ? " execution-file-change-expanded" : ""
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                className="execution-file-change-toggle"
+                                onClick={() => toggleFileChange(entry.key)}
+                                aria-expanded={isExpandedFileChange}
+                              >
+                                <span className="execution-file-change-summary">
+                                  <span className="execution-file-change-title">
+                                    {formatFileChangeSummary(entry.change)}
+                                  </span>
+                                  <span className="execution-file-change-stats">
+                                    <span className="diff-added">+{entry.change.additions}</span>
+                                    <span className="diff-removed">-{entry.change.deletions}</span>
+                                  </span>
+                                </span>
+                                <span className="execution-toggle-action">
+                                  <span>{entry.time}</span>
+                                  <ChevronIcon expanded={isExpandedFileChange} />
+                                </span>
+                              </button>
+
+                              {isExpandedFileChange ? (
+                                <div className="diff-view">
+                                  {entry.change.hunks.map((hunk, hunkIndex) => (
+                                    <section key={`${entry.key}-hunk-${hunkIndex}`} className="diff-hunk">
+                                      <div className="diff-hunk-header">{hunk.header}</div>
+                                      <div className="diff-hunk-lines">
+                                        {hunk.lines.map((line, lineIndex) => (
+                                          <div
+                                            key={`${entry.key}-hunk-${hunkIndex}-line-${lineIndex}`}
+                                            className={`diff-line diff-line-${line.type}`}
+                                          >
+                                            <span className="diff-line-number">
+                                              {renderLineNumber(line.oldLineNumber)}
+                                            </span>
+                                            <span className="diff-line-number">
+                                              {renderLineNumber(line.newLineNumber)}
+                                            </span>
+                                            <span className="diff-line-prefix">
+                                              {line.type === "add"
+                                                ? "+"
+                                                : line.type === "remove"
+                                                  ? "-"
+                                                  : " "}
+                                            </span>
+                                            <span className="diff-line-text">{line.text || " "}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                      {hunk.truncated ? (
+                                        <div className="diff-truncated">仅显示部分 diff</div>
+                                      ) : null}
+                                    </section>
+                                  ))}
+                                  {entry.change.truncated ? (
+                                    <div className="diff-truncated">本次文件变更较大，diff 已截断显示</div>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                            </article>
+                          );
+                        }
+
+                        return (
+                          <article
+                            key={entry.key}
+                            className={`execution-summary execution-summary-${entry.tone}`}
+                          >
+                            <div className="execution-summary-head">
+                              <span className="execution-summary-title">{entry.title}</span>
+                              <span className="execution-step-time">{entry.time}</span>
+                            </div>
+                            {entry.detail ? (
+                              <div className="execution-summary-detail">{entry.detail}</div>
+                            ) : null}
+                          </article>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>
               ) : null}
 
-              {item.finalMessage ? renderMessageCard(item.finalMessage) : null}
+              {item.finalMessage
+                ? renderMessageCard(item.finalMessage, {
+                    label: "最终结论",
+                    className: "message-final"
+                  })
+                : null}
             </section>
           );
         })}
@@ -396,33 +1182,46 @@ export function ChatPanel({
           <section className="message-turn">
             <div className="execution-shell">
               <div className="execution-divider">
-                <span>模型流式输出中</span>
+                <span>处理中</span>
               </div>
 
               <div className="execution-steps">
                 {streamingToolName || streamingToolArguments ? (
-                  <article className="execution-step">
-                    <div className="execution-step-head">
-                      <span className="execution-step-title">
-                        {streamingToolName ? `准备调用 ${streamingToolName}` : "准备调用工具"}
+                  <article className="execution-summary execution-summary-running">
+                    <div className="execution-summary-head">
+                      <span className="execution-summary-title">
+                        {streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}
                       </span>
                     </div>
-                    <MessageContent content={streamingToolArguments || "..."} />
+                    {streamingToolArguments ? (
+                      <div className="execution-summary-detail">
+                        {compactText(streamingToolArguments, 120)}
+                      </div>
+                    ) : null}
                   </article>
                 ) : null}
               </div>
             </div>
 
             {streamingText ? (
-              <article className="message-card message-assistant">
-                <div className="message-meta">
-                  <span>assistant / streaming</span>
-                  <span>live</span>
+              <article className="execution-thought execution-thought-normal">
+                <div className="execution-thought-head">
+                  <span className="execution-thought-label">中间思路</span>
+                  <span className="execution-step-time">实时</span>
                 </div>
                 <MessageContent content={streamingText} />
               </article>
             ) : null}
           </section>
+        ) : null}
+
+        {!isPinnedToBottom && hasUnseenUpdates ? (
+          <button type="button" className="jump-to-latest" onClick={() => {
+            syncPinnedState(true);
+            scrollToLatest("smooth");
+          }}>
+            回到最新
+          </button>
         ) : null}
       </div>
 

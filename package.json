@@ -14,7 +14,7 @@
     "start:app": "node ./scripts/start-app.mjs",
     "build": "corepack pnpm --filter @paopao/desktop build",
     "typecheck": "corepack pnpm --filter @paopao/desktop typecheck",
-    "test:runtime": "tsx --test packages/runtime/src/*.test.ts packages/runtime/src/**/*.test.ts"
+    "test:runtime": "tsx --tsconfig tsconfig.json --test packages/shared/src/*.test.ts packages/shared/src/**/*.test.ts packages/runtime/src/*.test.ts packages/runtime/src/**/*.test.ts"
   },
   "devDependencies": {
     "tsx": "^4.21.0"
