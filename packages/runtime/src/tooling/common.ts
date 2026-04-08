@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { AppAccessPermission } from "@paopao/shared";
 
 export function truncatePreview(value: string, maxChars = 800): string {
   if (value.length <= maxChars) {
@@ -135,10 +136,17 @@ export function splitLeadingCommand(prompt: string): { commandName: string; args
   };
 }
 
-export function ensurePathInsideWorkspace(workspaceRoot: string, targetPath: string): string {
+export function ensurePathInsideWorkspace(
+  workspaceRoot: string,
+  targetPath: string,
+  accessPermission: AppAccessPermission = "workspace_only"
+): string {
   const resolved = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
     : path.resolve(workspaceRoot, targetPath);
+  if (accessPermission === "full_disk_access") {
+    return resolved;
+  }
   const relative = path.relative(workspaceRoot, resolved);
 
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -146,6 +154,45 @@ export function ensurePathInsideWorkspace(workspaceRoot: string, targetPath: str
   }
 
   return resolved;
+}
+
+function collectSuspiciousShellPaths(command: string): string[] {
+  const candidates = new Set<string>();
+  const absoluteUnixPathPattern = /(^|[\s"'`=:(|&;>])((?:\/|~\/)[^\s"'`|&;()<>{}]+)/g;
+  for (const match of command.matchAll(absoluteUnixPathPattern)) {
+    const candidate = match[2]?.trim();
+    if (candidate) {
+      candidates.add(candidate);
+    }
+  }
+
+  const parentTraversalPattern = /(^|[\s"'`=:(|&;>])(\.\.(?:\/|\\)[^\s"'`|&;()<>{}]*)/g;
+  for (const match of command.matchAll(parentTraversalPattern)) {
+    const candidate = match[2]?.trim();
+    if (candidate) {
+      candidates.add(candidate);
+    }
+  }
+
+  return [...candidates];
+}
+
+export function assertCommandWithinAccessPolicy(
+  command: string,
+  workspaceRoot: string,
+  accessPermission: AppAccessPermission
+): void {
+  if (accessPermission === "full_disk_access") {
+    return;
+  }
+
+  const suspiciousPaths = collectSuspiciousShellPaths(command);
+  for (const candidate of suspiciousPaths) {
+    const normalizedCandidate = candidate.startsWith("~/")
+      ? path.join(process.env.HOME ?? "", candidate.slice(2))
+      : candidate;
+    ensurePathInsideWorkspace(workspaceRoot, normalizedCandidate, accessPermission);
+  }
 }
 
 export function ensureExistingFile(absolutePath: string): void {

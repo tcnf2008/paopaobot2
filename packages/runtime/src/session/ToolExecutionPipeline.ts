@@ -1,5 +1,6 @@
 import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
 import type {
+  AppSettings,
   SessionSnapshot,
   TaskSnapshot,
   TranscriptMessageSnapshot,
@@ -13,6 +14,7 @@ import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
 import type {
   SubagentContextMode,
@@ -26,12 +28,14 @@ import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 
 type ToolExecutionPipelineOptions = {
   logger: Logger;
+  getAppSettings: () => AppSettings;
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
+  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   subagentStore: SubagentStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -198,10 +202,12 @@ export class ToolExecutionPipeline {
 
       const executionContext = {
         workspaceRoot: workspace.rootPath,
+        accessPermission: this.options.getAppSettings().accessPermission,
         sessionId: session.id,
         agentType,
         memoryStore: this.options.memoryStore,
         memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
+        coreMemoryRewritePipeline: this.options.coreMemoryRewritePipeline,
         taskStore: this.options.taskStore,
         subagentStore: this.options.subagentStore,
         cancelTask: this.options.cancelTask,

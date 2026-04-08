@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
 import {
+  assertCommandWithinAccessPolicy,
   coerceOptionalBoolean,
   coerceOptionalInteger,
   coerceOptionalString,
@@ -268,6 +269,11 @@ export const BashTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
+    assertCommandWithinAccessPolicy(
+      input.command,
+      context.workspaceRoot,
+      context.accessPermission
+    );
     assertSafeBashCommand(input.command);
 
     if (input.run_in_background) {

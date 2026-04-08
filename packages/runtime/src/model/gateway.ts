@@ -25,7 +25,9 @@ export type ModelGatewayOptions = {
 export type ModelTextGenerationPurpose =
   | "session_memory"
   | "project_memory"
-  | "user_memory";
+  | "user_memory"
+  | "project_manifest"
+  | "core_memory";
 
 export class ModelGateway {
   private readonly queryTurnProvider: QueryTurnProvider | null;

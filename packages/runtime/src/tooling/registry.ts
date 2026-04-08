@@ -75,11 +75,13 @@ export function createToolPlanFromInput(
   input: Record<string, unknown>,
   context: {
     workspaceRoot: string;
+    accessPermission?: import("@paopao/shared").AppAccessPermission;
   }
 ): ToolCallPlan {
   const tool = getToolByName(toolName);
   const normalizedInput = tool.normalizeInput(input, {
-    workspaceRoot: context.workspaceRoot
+    workspaceRoot: context.workspaceRoot,
+    accessPermission: context.accessPermission ?? "workspace_only"
   });
 
   return {
@@ -108,6 +110,7 @@ export function planToolPrompt(
   prompt: string,
   context: {
     workspaceRoot: string;
+    accessPermission?: import("@paopao/shared").AppAccessPermission;
   }
 ): ToolCallPlan | null {
   const command = splitLeadingCommand(prompt);
@@ -121,7 +124,8 @@ export function planToolPrompt(
   }
 
   const input = tool.parseCommand(command.argsText, {
-    workspaceRoot: context.workspaceRoot
+    workspaceRoot: context.workspaceRoot,
+    accessPermission: context.accessPermission ?? "workspace_only"
   });
 
   if (!input) {

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type {
   SessionSnapshot,
   WorkspaceSnapshot
@@ -38,13 +39,17 @@ type WorkspaceState = {
 export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
 
-  private readWorkspaceState(rootPath: string): WorkspaceState | null {
-    const statePath = this.options.storageLayout.resolveWorkspaceStatePath(rootPath);
-    if (!statePath || !fs.existsSync(statePath)) {
+  private readWorkspaceStateFile(statePath: string): WorkspaceState | null {
+    if (!fs.existsSync(statePath)) {
       return null;
     }
 
     return JSON.parse(fs.readFileSync(statePath, "utf8")) as WorkspaceState;
+  }
+
+  private readWorkspaceState(rootPath: string): WorkspaceState | null {
+    const statePath = this.options.storageLayout.resolveWorkspaceStatePath(rootPath);
+    return statePath ? this.readWorkspaceStateFile(statePath) : null;
   }
 
   private writeWorkspaceState(rootPath: string, state: WorkspaceState): void {
@@ -177,6 +182,41 @@ export class SessionStore {
     }
 
     return [...sessionIds];
+  }
+
+  listWorkspaces(): WorkspaceSnapshot[] {
+    const workspaces = new Map<string, WorkspaceSnapshot>();
+    const projectsDir = this.options.storageLayout.getProjectsDir();
+    if (fs.existsSync(projectsDir)) {
+      for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        const statePath = path.join(projectsDir, entry.name, "workspace.json");
+        const state = this.readWorkspaceStateFile(statePath);
+        if (state?.workspace) {
+          workspaces.set(state.workspace.id, state.workspace);
+        }
+      }
+    }
+
+    const legacyRoot = this.options.storageLayout.getLegacyWorkspacesDir();
+    if (fs.existsSync(legacyRoot)) {
+      for (const entry of fs.readdirSync(legacyRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        const statePath = path.join(legacyRoot, entry.name, "workspace.json");
+        const state = this.readWorkspaceStateFile(statePath);
+        if (state?.workspace && !workspaces.has(state.workspace.id)) {
+          workspaces.set(state.workspace.id, state.workspace);
+        }
+      }
+    }
+
+    return [...workspaces.values()].sort((left, right) =>
+      (right.lastOpenedAt ?? "").localeCompare(left.lastOpenedAt ?? "")
+    );
   }
 
   upsertWorkspace(rootPath: string): WorkspaceSnapshot {
@@ -343,5 +383,64 @@ export class SessionStore {
 
   getCurrentSessionId(rootPath: string): string | null {
     return this.readWorkspaceState(rootPath)?.currentSessionId ?? null;
+  }
+
+  deleteSession(rootPath: string, sessionId: string): void {
+    const session = this.hydrateSession(rootPath, sessionId);
+    const workspaceState = this.readWorkspaceState(rootPath);
+    if (!session || !workspaceState) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+
+    const preferredSessionStatePath = this.options.storageLayout.getSessionStatePath(rootPath, sessionId);
+    const resolvedSessionStatePath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
+    const resolvedTranscriptPath = this.options.storageLayout.resolveTranscriptPath(rootPath, {
+      sessionId,
+      kind: session.kind,
+      parentSessionId: session.parentSessionId
+    });
+    const resolvedCompactionPath = this.options.storageLayout.resolveCompactionPath(rootPath, sessionId);
+    const sessionMemoryPath = this.options.storageLayout.getSessionMemoryPath(rootPath, sessionId);
+    const sessionDir = this.options.storageLayout.getSessionDir(rootPath, sessionId);
+    const legacySessionPath = this.options.storageLayout.getLegacySessionStatePath(rootPath, sessionId);
+    const legacyTranscriptPath = this.options.storageLayout.getLegacyTranscriptPath(rootPath, sessionId);
+    const legacyCompactionPath = this.options.storageLayout.getLegacyCompactionPath(rootPath, sessionId);
+
+    for (const filePath of [
+      resolvedTranscriptPath,
+      resolvedCompactionPath,
+      sessionMemoryPath,
+      resolvedSessionStatePath,
+      preferredSessionStatePath,
+      legacySessionPath,
+      legacyTranscriptPath,
+      legacyCompactionPath
+    ]) {
+      if (filePath && fs.existsSync(filePath)) {
+        fs.rmSync(filePath, { force: true });
+      }
+    }
+
+    if (session.kind === "sidechain" && session.parentSessionId) {
+      const subagentMetaPath = this.options.storageLayout.getSubagentMetaPath(
+        rootPath,
+        session.parentSessionId,
+        session.id
+      );
+      if (fs.existsSync(subagentMetaPath)) {
+        fs.rmSync(subagentMetaPath, { force: true });
+      }
+    }
+
+    if (fs.existsSync(sessionDir)) {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+    }
+
+    this.writeWorkspaceState(rootPath, {
+      workspace: workspaceState.workspace,
+      currentSessionId:
+        workspaceState.currentSessionId === sessionId ? null : workspaceState.currentSessionId,
+      sessionIds: workspaceState.sessionIds.filter((id) => id !== sessionId)
+    });
   }
 }

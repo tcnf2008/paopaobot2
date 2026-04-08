@@ -1,5 +1,6 @@
 import os from "node:os";
 import type {
+  AppAccessPermission,
   SessionCompactionSnapshot,
   SessionSnapshot,
   TaskSnapshot,
@@ -69,13 +70,19 @@ function buildBaseSystemPrompt(): string {
 function buildRuntimeContractOverlay(input: {
   toolNames: string[];
   workspaceRoot: string;
+  accessPermission: AppAccessPermission;
 }): string {
+  const accessPolicyDescription =
+    input.accessPermission === "full_disk_access"
+      ? "Access scope: full disk access. You may read or modify files outside the workspace root when the task genuinely requires it, but keep scope tight and avoid unrelated system changes."
+      : "Access scope: workspace only. File tools may only access paths inside the workspace root, and shell commands that target outside paths may be blocked.";
   const sections = [
     "# Environment",
     `Platform: ${os.platform()}`,
     `OS Version: ${os.platform() === "win32" ? `${os.version()} ${os.release()}` : `${os.type()} ${os.release()}`}`,
     `Architecture: ${os.arch()}`,
     `Workspace root: ${input.workspaceRoot}.`,
+    accessPolicyDescription,
     "All file paths must be absolute. Paths like './file.ts' are forbidden.",
     "Assume the local workspace may already contain relevant state and unfinished work.",
 
@@ -125,6 +132,7 @@ function buildSessionTaskOverlay(
 function buildQuerySystemPrompt(
   toolNames: string[],
   workspaceRoot: string,
+  accessPermission: AppAccessPermission,
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
   agentDefinition: AgentDefinition | null
@@ -133,7 +141,8 @@ function buildQuerySystemPrompt(
     buildBaseSystemPrompt(),
     buildRuntimeContractOverlay({
       toolNames,
-      workspaceRoot
+      workspaceRoot,
+      accessPermission
     }),
     buildSessionTaskOverlay(session, activeTask, agentDefinition)
   ];
@@ -166,6 +175,7 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
 
 export function buildQueryTurnPrompt(input: {
   workspaceRoot: string;
+  accessPermission: AppAccessPermission;
   iterationNo: number;
   session: Pick<SessionSnapshot, "kind" | "title">;
   activeTask: TaskSnapshot | null;
@@ -183,6 +193,7 @@ export function buildQueryTurnPrompt(input: {
   const systemPrompt = buildQuerySystemPrompt(
     availableToolNames,
     input.workspaceRoot,
+    input.accessPermission,
     input.session,
     input.activeTask,
     input.agentDefinition ?? null

@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import type {
+  AppSettings,
   SessionCompactionSnapshot,
   SessionSnapshot,
   TaskSnapshot,
@@ -29,6 +31,7 @@ import {
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { MemoryTopic } from "../memory/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
@@ -60,11 +63,13 @@ type QueryLoopOptions = {
   sessionMemoryStore: SessionMemoryStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
+  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   subagentStore: SubagentStore;
   logger: Logger;
+  getAppSettings: () => AppSettings;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
     workspaceId: string,
@@ -125,12 +130,14 @@ export class QueryLoop {
   constructor(private readonly options: QueryLoopOptions) {
     this.toolPipeline = new ToolExecutionPipeline({
       logger: options.logger.child({ component: "tool-pipeline" }),
+      getAppSettings: options.getAppSettings,
       sessionStore: options.sessionStore,
       transcriptStore: options.transcriptStore,
       taskStore: options.taskStore,
       artifactStore: options.artifactStore,
       memoryStore: options.memoryStore,
       memoryConsolidationPipeline: options.memoryConsolidationPipeline,
+      coreMemoryRewritePipeline: options.coreMemoryRewritePipeline,
       subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
@@ -200,16 +207,26 @@ export class QueryLoop {
           input.workspace.rootPath,
           refreshedSession
         );
-        const agentType = refreshedSession.kind === "sidechain"
-          ? agentDefinition?.agentType ?? "general-purpose"
-          : "primary";
-        const relevantMemories = this.getRelevantMemories(
+        const agentType = this.getSessionAgentType(
           input.workspace.rootPath,
-          input.initialUserPrompt,
+          refreshedSession,
+          agentDefinition
+        );
+        const projectMemoryManifest = this.options.memoryStore.readIndex(input.workspace.rootPath, {
+          scope: "project"
+        });
+        const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
+          input.workspace.rootPath,
           agentType
         );
+        const relevantMemories = this.getRelevantProjectMemories(
+          input.workspace.rootPath,
+          input.initialUserPrompt
+        );
+        const appSettings = this.options.getAppSettings();
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
+          accessPermission: appSettings.accessPermission,
           iterationNo: iteration,
           session: refreshedSession,
           activeTask,
@@ -221,6 +238,8 @@ export class QueryLoop {
             activeTask,
             normalizedTranscript,
             visibleRepair.hadTrailingUserMessage,
+            coreMemoryNotes,
+            projectMemoryManifest,
             relevantMemories
           )
         });
@@ -231,6 +250,7 @@ export class QueryLoop {
             for await (const event of this.options.modelGateway.streamQueryTurn({
               prompt,
               workspaceRoot: input.workspace.rootPath,
+              accessPermission: appSettings.accessPermission,
               sessionId: input.sessionId
             })) {
               if (event.type === "stream_event") {
@@ -279,7 +299,8 @@ export class QueryLoop {
           fallbackPlan:
             iteration === 1
               ? planToolPrompt(input.initialUserPrompt, {
-                workspaceRoot: input.workspace.rootPath
+                workspaceRoot: input.workspace.rootPath,
+                accessPermission: appSettings.accessPermission
               })
               : null,
           lastUserPrompt: input.initialUserPrompt,
@@ -460,11 +481,13 @@ export class QueryLoop {
     }
 
     const structuredSummary = deriveStructuredCompaction(messagesToCompact);
+    const agentType = this.getSessionAgentType(workspace.rootPath, session);
     const sessionMemory = await this.updateSessionMemory(
       workspace,
       session,
       messagesToCompact,
-      true
+      true,
+      agentType
     );
     const summaryText = await this.generateCompactionSummary(
       workspace.rootPath,
@@ -472,7 +495,8 @@ export class QueryLoop {
       messagesToCompact,
       structuredSummary,
       existingCompaction,
-      sessionMemory
+      sessionMemory,
+      agentType
     );
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
@@ -530,7 +554,8 @@ export class QueryLoop {
     messagesToCompact: TranscriptMessageSnapshot[],
     structuredSummary: SessionCompactionSnapshot["structuredSummary"],
     existingCompaction: SessionCompactionSnapshot | null,
-    sessionMemory: SessionMemorySnapshot | null
+    sessionMemory: SessionMemorySnapshot | null,
+    agentType: string
   ): Promise<string> {
     if (sessionMemory && sessionMemory.upToSequenceNo >= messagesToCompact.at(-1)!.sequenceNo) {
       return [
@@ -548,14 +573,21 @@ export class QueryLoop {
     });
 
     try {
+      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
+        workspaceRoot,
+        agentType
+      );
       const generatedSummary = await this.options.modelGateway.generateText({
         workspaceRoot,
         sessionId,
-        messages: buildCompactSummaryPrompt({
-          messages: normalized.messages,
-          structuredSummary,
-          existingCompaction
-        }),
+        messages: [
+          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
+          ...buildCompactSummaryPrompt({
+            messages: normalized.messages,
+            structuredSummary,
+            existingCompaction
+          })
+        ],
         maxOutputTokens: this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
       });
       if (generatedSummary?.trim()) {
@@ -575,7 +607,8 @@ export class QueryLoop {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     messages: TranscriptMessageSnapshot[],
-    force: boolean
+    force: boolean,
+    agentType: string
   ): Promise<SessionMemorySnapshot | null> {
     if (messages.length === 0) {
       return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
@@ -605,17 +638,31 @@ export class QueryLoop {
     });
 
     let content: string | null = null;
+    const projectMemoryIndexPath = this.options.memoryStore.getIndexPath(workspace.rootPath, {
+      scope: "project"
+    });
+    const projectMemoryManifest = fs.existsSync(projectMemoryIndexPath)
+      ? fs.readFileSync(projectMemoryIndexPath, "utf8")
+      : null;
     try {
+      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
+        workspace.rootPath,
+        agentType
+      );
       content = await this.options.modelGateway.generateText({
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
         purpose: "session_memory",
-        messages: buildSessionMemoryUpdatePrompt({
-          session,
-          existingMemory,
-          messages: normalized.messages,
-          upToSequenceNo: latestSequenceNo
-        }),
+        messages: [
+          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
+          ...buildSessionMemoryUpdatePrompt({
+            session,
+            existingMemory,
+            projectMemoryManifest,
+            messages: normalized.messages,
+            upToSequenceNo: latestSequenceNo
+          })
+        ],
         maxOutputTokens: Math.min(
           2_048,
           this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
@@ -855,9 +902,11 @@ export class QueryLoop {
     activeTask: TaskSnapshot | null,
     normalization: ReturnType<typeof normalizeTranscriptForModel>,
     hadTrailingUserMessage: boolean,
+    coreMemoryNotes: string[],
+    projectMemoryManifest: string | null,
     relevantMemories: MemoryTopic[] = []
   ): string[] {
-    const notes: string[] = [];
+    const notes: string[] = [...coreMemoryNotes];
 
     if (activeTask) {
       notes.push(
@@ -880,6 +929,10 @@ export class QueryLoop {
       notes.push(
         "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
       );
+    }
+
+    if (projectMemoryManifest) {
+      notes.push(this.buildProjectMemoryManifestNote(projectMemoryManifest));
     }
 
     if (relevantMemories.length > 0) {
@@ -913,30 +966,22 @@ export class QueryLoop {
     return notes;
   }
 
-  private getRelevantMemories(
+  private buildProjectMemoryManifestNote(projectMemoryManifest: string): string {
+    return [
+      "Project durable memory manifest. Treat this as the default compact project memory and stable project context.",
+      projectMemoryManifest
+    ].join("\n\n");
+  }
+
+  private getRelevantProjectMemories(
     workspaceRoot: string,
-    query: string,
-    agentType: string
+    query: string
   ): MemoryTopic[] {
-    const userMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
-      scope: "user",
-      limit: 3
-    });
     const projectMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
       scope: "project",
       limit: 5
     });
-
-    const agentMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
-      scope: "agent",
-      agentType,
-      limit: 3
-    });
-    const globalMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
-      scope: "global",
-      limit: 1
-    });
-    return [...userMemories, ...projectMemories, ...agentMemories, ...globalMemories].slice(0, 8);
+    return projectMemories.slice(0, 5);
   }
 
   private getSessionAgentDefinition(
@@ -950,6 +995,18 @@ export class QueryLoop {
       ? this.options.subagentStore.readMetadata(rootPath, session.parentSessionId, session.id)?.agentType
       : null;
     return getAgentDefinition(agentType);
+  }
+
+  private getSessionAgentType(
+    rootPath: string,
+    session: SessionSnapshot,
+    agentDefinition?: AgentDefinition | null
+  ): string {
+    if (session.kind !== "sidechain") {
+      return "primary";
+    }
+
+    return agentDefinition?.agentType ?? this.getSessionAgentDefinition(rootPath, session)?.agentType ?? "general-purpose";
   }
 
   private buildMemoryContextNote(memories: MemoryTopic[]): string {
@@ -1081,7 +1138,8 @@ export class QueryLoop {
       this.options.onTaskUpdated(workspace.id, task);
     }
 
-    void this.updateSessionMemory(workspace, updatedSession, finalMessages, false).catch((error) => {
+    const agentType = this.getSessionAgentType(workspace.rootPath, updatedSession);
+    void this.updateSessionMemory(workspace, updatedSession, finalMessages, false, agentType).catch((error) => {
       this.options.logger.warn(
         { err: error, sessionId: updatedSession.id },
         "Session memory background update failed"

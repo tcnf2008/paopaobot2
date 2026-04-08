@@ -1,4 +1,5 @@
 import {
+  type AppAccessPermission,
   isSimulatedToolCallText,
   sanitizeAssistantTextForDisplay,
   type ToolName
@@ -88,7 +89,8 @@ function shouldRebuildBlocks(
 
 function parseToolPlans(
   workspaceRoot: string,
-  toolCalls: QueryTurnToolCall[]
+  toolCalls: QueryTurnToolCall[],
+  accessPermission: AppAccessPermission
 ) {
   return toolCalls.map((toolCall) => {
     const toolName = toolCall.name as ToolName;
@@ -108,7 +110,8 @@ function parseToolPlans(
     }
 
     return createToolPlanFromInput(toolName, parsedArguments, {
-      workspaceRoot
+      workspaceRoot,
+      accessPermission
     });
   });
 }
@@ -134,6 +137,7 @@ function mergeTrace(
 
 export function buildQueryTurnDecisionFromToolCalls(input: {
   workspaceRoot: string;
+  accessPermission?: AppAccessPermission;
   toolCalls: AggregatedToolCall[] | undefined;
   assistantText: string | null;
   finishReason: string | null;
@@ -147,7 +151,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
     ? buildDecisionBlocks(assistantText, toolCalls)
     : input.blocks ?? [];
-  const plans = parseToolPlans(input.workspaceRoot, toolCalls);
+  const plans = parseToolPlans(input.workspaceRoot, toolCalls, input.accessPermission ?? "workspace_only");
   const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks);
 
   return {
@@ -165,6 +169,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
 
 export function buildQueryTurnDecisionFromToolCall(input: {
   workspaceRoot: string;
+  accessPermission?: AppAccessPermission;
   toolCall: AggregatedToolCall | undefined;
   assistantText: string | null;
   finishReason: string | null;
@@ -173,6 +178,7 @@ export function buildQueryTurnDecisionFromToolCall(input: {
 }): QueryTurnDecision {
   return buildQueryTurnDecisionFromToolCalls({
     workspaceRoot: input.workspaceRoot,
+    accessPermission: input.accessPermission ?? "workspace_only",
     toolCalls: input.toolCall ? [input.toolCall] : [],
     assistantText: input.assistantText,
     finishReason: input.finishReason,

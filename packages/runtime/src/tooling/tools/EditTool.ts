@@ -213,7 +213,8 @@ Usage:
     return {
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
-        coerceRequiredString(input.file_path, "file_path")
+        coerceRequiredString(input.file_path, "file_path"),
+        context.accessPermission
       ),
       old_string: typeof input.old_string === "string" ? input.old_string : "",
       new_string: typeof input.new_string === "string" ? input.new_string : "",

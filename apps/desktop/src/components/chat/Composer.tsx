@@ -3,10 +3,12 @@ import TextareaAutosize from "react-textarea-autosize";
 
 interface ComposerProps {
   disabled: boolean;
+  canCancel?: boolean;
   onSend: (draft: string) => Promise<void>;
+  onCancel?: () => Promise<void>;
 }
 
-export function Composer({ disabled, onSend }: ComposerProps) {
+export function Composer({ disabled, canCancel = false, onSend, onCancel }: ComposerProps) {
   const [draft, setDraft] = useState("");
 
   const handleSend = async () => {
@@ -53,15 +55,34 @@ export function Composer({ disabled, onSend }: ComposerProps) {
         onKeyDown={handleKeyDown}
         disabled={disabled}
       />
-      <button
-        className="primary-button"
-        onClick={() => {
-          void handleSend();
-        }}
-        disabled={disabled || !draft.trim()}
-      >
-        {disabled ? "Processing..." : "Send"}
-      </button>
+      <div className="composer-actions">
+        {canCancel && onCancel ? (
+          <button
+            type="button"
+            className="composer-action-button composer-action-button-stop"
+            onClick={() => {
+              void onCancel();
+            }}
+          >
+            终止
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="composer-action-button"
+            onClick={() => {
+              void handleSend();
+            }}
+            disabled={disabled || !draft.trim()}
+            title="Send"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M22 2L11 13" />
+              <path d="M22 2L15 22L11 13L2 9L22 2Z" />
+            </svg>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

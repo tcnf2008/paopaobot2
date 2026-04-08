@@ -86,6 +86,7 @@ type ChatPanelProps = {
   isStreaming: boolean;
   disabled: boolean;
   onSendMessage: (draft: string) => Promise<void>;
+  onCancelSession?: () => Promise<void>;
   onToggleSidebar?: () => void;
 };
 
@@ -838,6 +839,7 @@ export function ChatPanel({
   isStreaming,
   disabled,
   onSendMessage,
+  onCancelSession,
   onToggleSidebar
 }: ChatPanelProps) {
   const messageListRef = useRef<HTMLDivElement | null>(null);
@@ -851,6 +853,10 @@ export function ChatPanel({
   const renderItems = buildRenderItems(messages, session?.status);
   const hasLiveStreamingContent = Boolean(
     isStreaming || streamingText || streamingToolName || streamingToolArguments
+  );
+  const canCancelSession = Boolean(
+    session &&
+      ["resuming", "querying_model", "executing_tool", "compacting", "retrying"].includes(session.status)
   );
 
   function scrollToLatest(behavior: ScrollBehavior = "auto"): void {
@@ -1251,7 +1257,12 @@ export function ChatPanel({
         ) : null}
       </div>
 
-      <Composer disabled={disabled} onSend={onSendMessage} />
+      <Composer
+        disabled={disabled}
+        canCancel={canCancelSession}
+        onSend={onSendMessage}
+        onCancel={onCancelSession}
+      />
     </section>
   );
 }

@@ -33,6 +33,13 @@ type UpdateTaskInput = {
 export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
+  private deleteTaskFile(rootPath: string, task: TaskSnapshot): void {
+    const resolvedPath = this.options.storageLayout.resolveTaskPath(rootPath, task.sessionId, task.id);
+    if (resolvedPath && fs.existsSync(resolvedPath)) {
+      fs.rmSync(resolvedPath, { force: true });
+    }
+  }
+
   createTask(rootPath: string, input: CreateTaskInput): TaskSnapshot {
     const now = this.options.nowIso();
     const task: TaskSnapshot = {
@@ -139,5 +146,21 @@ export class TaskStore {
     this.options.storageLayout.ensureDir(taskPath);
     writeJsonAtomic(taskPath, next);
     return next;
+  }
+
+  deleteTasksForSession(rootPath: string, sessionId: string): void {
+    const tasks = this.listTasks(rootPath);
+    for (const task of tasks) {
+      if (task.sessionId === sessionId) {
+        this.deleteTaskFile(rootPath, task);
+        continue;
+      }
+
+      if (task.childSessionId === sessionId) {
+        this.updateTask(rootPath, task.id, {
+          childSessionId: null
+        });
+      }
+    }
   }
 }

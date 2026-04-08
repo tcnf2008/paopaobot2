@@ -1,6 +1,7 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalInteger, coerceOptionalString, coerceRequiredString, truncatePreview } from "../common.ts";
 import type { MemoryLocation, MemoryType } from "../../memory/types.ts";
+import { isCoreMemoryLocation } from "../../memory/coreMemory.ts";
 import type { MemoryStore } from "../../persistence/MemoryStore.ts";
 
 type MemoryToolScope = "project" | "agent" | "user" | "global";
@@ -261,10 +262,37 @@ Usage:
   },
   async execute(input, context) {
     const memoryStore = requireMemoryStore(context);
-    if (input.scope === "global") {
-      throw new Error("MemoryWrite cannot write global memory by default.");
-    }
     const location = resolveLocation(input, context.agentType);
+    if (isCoreMemoryLocation(location)) {
+      if (!context.coreMemoryRewritePipeline) {
+        throw new Error("Core memory rewrite pipeline is not available in this runtime.");
+      }
+      const content = await context.coreMemoryRewritePipeline.rewriteFromWriteInput({
+        rootPath: context.workspaceRoot,
+        location,
+        sessionId: context.sessionId ?? null,
+        currentAgentType: context.agentType ?? "primary",
+        title: input.title,
+        description: input.description ?? null,
+        content: input.content
+      });
+      const path = memoryStore.getIndexPath(context.workspaceRoot, location);
+      const rawOutputText = `Updated ${location.scope} core memory at ${path}`;
+      return {
+        rawOutputText,
+        preview: rawOutputText,
+        mimeType: "text/plain",
+        artifactKind: "report" as const,
+        llmContent: {
+          slug: "core-memory",
+          title: input.title,
+          path,
+          type: location.scope === "user" ? "user" : "project",
+          content_preview: truncatePreview(content, 1200)
+        }
+      };
+    }
+
     const memory = memoryStore.upsertMemory(
       context.workspaceRoot,
       {

@@ -6,6 +6,7 @@ import { buildTool } from "../buildTool.ts";
 import {
   coerceOptionalInteger,
   coerceOptionalString,
+  ensurePathInsideWorkspace,
   truncatePreview
 } from "../common.ts";
 
@@ -117,10 +118,16 @@ Usage:
       pattern: trimmed
     };
   },
-  normalizeInput(input): GlobToolInput {
+  normalizeInput(input, context): GlobToolInput {
     return {
       pattern: coerceOptionalString(input.pattern, "pattern"),
-      path: coerceOptionalString(input.path, "path"),
+      path: input.path
+        ? ensurePathInsideWorkspace(
+          context.workspaceRoot,
+          coerceOptionalString(input.path, "path") ?? "",
+          context.accessPermission
+        )
+        : undefined,
       head_limit: coerceOptionalInteger(input.head_limit, "head_limit"),
       offset: coerceOptionalInteger(input.offset, "offset")
     };

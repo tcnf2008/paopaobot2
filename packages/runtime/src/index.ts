@@ -5,18 +5,28 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { config as loadDotenv } from "dotenv";
 import type {
+  AppSettings,
+  AppStateSnapshot,
+  CancelSessionInput,
+  CloseWorkspaceInput,
   ContinueSessionInput,
   ContinueSessionResult,
   CreateSessionInput,
   CreateSessionResult,
+  DeleteSessionInput,
   OpenWorkspaceResult,
+  ReorderWorkspacesInput,
   RuntimeEvent,
   SelectSessionInput,
   SelectSessionResult,
+  SetWorkspaceCollapsedInput,
+  SetWorkspaceOverflowExpandedInput,
   SendMessageInput,
   SendMessageResult,
+  SidebarSnapshot,
   TaskStatus,
   TaskSnapshot,
+  WorkspaceSidebarGroup,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { createAppLogger, resolveProcessRuntimeInfo } from "./logging/logger.ts";
@@ -34,8 +44,11 @@ import { StorageLayout } from "./persistence/storageLayout.ts";
 import { SubagentStore } from "./persistence/SubagentStore.ts";
 import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
+import { AppSettingsStore } from "./persistence/AppSettingsStore.ts";
+import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { MemoryConsolidationPipeline } from "./memory/MemoryConsolidationPipeline.ts";
+import { CoreMemoryRewritePipeline } from "./memory/CoreMemoryRewritePipeline.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
 import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
@@ -102,6 +115,12 @@ export class PaopaoRuntime {
 
   private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
 
+  private readonly coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
+
+  private readonly appSettingsStore: AppSettingsStore;
+
+  private readonly workspaceRegistryStore: WorkspaceRegistryStore;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly runningSessions = new Set<string>();
@@ -130,6 +149,12 @@ export class PaopaoRuntime {
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
       workspaceIdFromRoot
+    });
+    this.appSettingsStore = new AppSettingsStore({
+      path: storageLayout.getAppSettingsPath()
+    });
+    this.workspaceRegistryStore = new WorkspaceRegistryStore({
+      path: storageLayout.getWorkspaceRegistryPath()
     });
     this.transcriptStore = new TranscriptStore({
       createId,
@@ -163,15 +188,22 @@ export class PaopaoRuntime {
       nowIso,
       storageLayout
     });
+    this.coreMemoryRewritePipeline = new CoreMemoryRewritePipeline({
+      modelGateway,
+      memoryStore: this.memoryStore,
+      logger: this.logger.child({ component: "core-memory-rewrite" })
+    });
     this.memoryConsolidationPipeline = new MemoryConsolidationPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
+      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       logger: this.logger.child({ component: "memory-consolidation" })
     });
     this.memoryExtractionPipeline = new MemoryExtractionPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
+      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       storageLayout,
       logger: this.logger.child({ component: "memory-extraction" })
     });
@@ -182,11 +214,13 @@ export class PaopaoRuntime {
       sessionMemoryStore: this.sessionMemoryStore,
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
+      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,
       subagentStore: this.subagentStore,
       logger: this.logger.child({ component: "query-loop" }),
+      getAppSettings: () => this.getAppSettings(),
       onSessionUpdated: (workspaceId, session) => {
         this.emitEvent({
           eventType: "session.updated",
@@ -386,6 +420,176 @@ export class PaopaoRuntime {
     };
   }
 
+  bootstrapApp(): AppStateSnapshot {
+    let registryState = this.workspaceRegistryStore.read();
+
+    if (registryState.openWorkspaceIds.length === 0) {
+      const knownWorkspaces = this.sessionStore.listWorkspaces();
+      const latestWorkspace = knownWorkspaces[0] ?? null;
+      if (latestWorkspace) {
+        registryState = this.workspaceRegistryStore.upsertWorkspace(latestWorkspace, {
+          open: true,
+          moveToFront: true
+        });
+        const currentSessionId =
+          this.sessionStore.getCurrentSessionId(latestWorkspace.rootPath) ??
+          this.sessionStore.listSessions(latestWorkspace.rootPath)[0]?.id ??
+          null;
+        registryState = this.workspaceRegistryStore.setActive(latestWorkspace.id, currentSessionId);
+      }
+    }
+
+    for (const workspaceId of registryState.openWorkspaceIds) {
+      const registryWorkspace = registryState.workspaces[workspaceId];
+      if (!registryWorkspace?.rootPath || !fs.existsSync(registryWorkspace.rootPath)) {
+        continue;
+      }
+      const workspace = this.sessionStore.upsertWorkspace(registryWorkspace.rootPath);
+      const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+      this.workspaceRoots.set(workspace.id, workspace.rootPath);
+      this.maybeResumeWorkspaceSession(workspace, currentSession);
+      this.recoverBackgroundSubagents(workspace, this.taskStore.listTasks(workspace.rootPath));
+    }
+
+    return this.buildAppStateSnapshot(registryState);
+  }
+
+  openWorkspaceForApp(rootPath: string): AppStateSnapshot {
+    const normalizedRootPath = path.resolve(rootPath);
+    const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
+    const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+    this.workspaceRoots.set(workspace.id, workspace.rootPath);
+    this.workspaceRegistryStore.upsertWorkspace(workspace, {
+      open: true,
+      moveToFront: true
+    });
+    this.workspaceRegistryStore.setActive(workspace.id, currentSession.id);
+    this.maybeResumeWorkspaceSession(workspace, currentSession);
+    this.recoverBackgroundSubagents(workspace, this.taskStore.listTasks(workspace.rootPath));
+    return this.buildAppStateSnapshot();
+  }
+
+  createSessionForApp(input: CreateSessionInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+    const session = this.sessionStore.createSession(workspace, {
+      title: input.title,
+      parentSessionId: input.parentSessionId,
+      kind: input.kind,
+      taskId: input.taskId
+    });
+    this.workspaceRegistryStore.setActive(input.workspaceId, session.id);
+    this.emitEvent({
+      eventType: "session.created",
+      workspaceId: input.workspaceId,
+      payload: {
+        session,
+        sessions: this.sessionStore.listSessions(workspaceRoot)
+      }
+    });
+    return this.buildAppStateSnapshot();
+  }
+
+  selectSessionForApp(input: SelectSessionInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    this.sessionStore.selectSession(workspaceRoot, input.sessionId);
+    this.workspaceRegistryStore.setActive(input.workspaceId, input.sessionId);
+    return this.buildAppStateSnapshot();
+  }
+
+  closeWorkspaceForApp(input: CloseWorkspaceInput): AppStateSnapshot {
+    this.workspaceRegistryStore.closeWorkspace(input.workspaceId);
+    return this.buildAppStateSnapshot();
+  }
+
+  deleteSessionForApp(input: DeleteSessionInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const registryState = this.workspaceRegistryStore.read();
+    const session = this.sessionStore.getSession(workspaceRoot, input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (this.runningSessions.has(input.sessionId)) {
+      throw new Error("The session is still running. Wait for the current turn to finish.");
+    }
+
+    this.taskStore.deleteTasksForSession(workspaceRoot, input.sessionId);
+    this.sessionStore.deleteSession(workspaceRoot, input.sessionId);
+    this.workspaceRegistryStore.removeSessionReferences(input.workspaceId, input.sessionId);
+
+    let sessions = this.sessionStore.listSessions(workspaceRoot);
+    let nextSessionId =
+      this.sessionStore.getCurrentSessionId(workspaceRoot) ??
+      this.workspaceRegistryStore.read().workspaces[input.workspaceId]?.lastActiveSessionId ??
+      sessions[0]?.id ??
+      null;
+
+    if (sessions.length === 0) {
+      const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+      nextSessionId = this.sessionStore.createSession(workspace).id;
+      sessions = this.sessionStore.listSessions(workspaceRoot);
+    } else if (nextSessionId && sessions.some((candidate) => candidate.id === nextSessionId)) {
+      this.sessionStore.selectSession(workspaceRoot, nextSessionId);
+    } else {
+      nextSessionId = sessions[0]?.id ?? null;
+      if (nextSessionId) {
+        this.sessionStore.selectSession(workspaceRoot, nextSessionId);
+      }
+    }
+
+    if (registryState.lastActiveWorkspaceId === input.workspaceId) {
+      this.workspaceRegistryStore.setActive(
+        input.workspaceId,
+        this.sessionStore.getCurrentSessionId(workspaceRoot)
+      );
+    }
+    return this.buildAppStateSnapshot();
+  }
+
+  cancelSessionForApp(input: CancelSessionInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const session = this.sessionStore.getSession(workspaceRoot, input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (!this.runningSessions.has(input.sessionId)) {
+      throw new Error("The session is not currently running.");
+    }
+
+    const reason = input.reason?.trim() || "Stopped by user.";
+    const linkedTask = session.taskId ? this.taskStore.getTask(workspaceRoot, session.taskId) : null;
+    if (linkedTask?.kind === "subagent" && linkedTask.childSessionId === session.id) {
+      this.cancelTask({
+        workspaceRoot,
+        taskId: linkedTask.id,
+        reason
+      });
+      return this.buildAppStateSnapshot();
+    }
+
+    this.cancelledSessions.set(input.sessionId, reason);
+    return this.buildAppStateSnapshot();
+  }
+
+  reorderWorkspacesForApp(input: ReorderWorkspacesInput): AppStateSnapshot {
+    this.workspaceRegistryStore.reorderWorkspaces(input.workspaceIds);
+    return this.buildAppStateSnapshot();
+  }
+
+  setWorkspaceCollapsedForApp(input: SetWorkspaceCollapsedInput): AppStateSnapshot {
+    this.workspaceRegistryStore.setWorkspaceUiState(input.workspaceId, {
+      isCollapsed: input.isCollapsed
+    });
+    return this.buildAppStateSnapshot();
+  }
+
+  setWorkspaceOverflowExpandedForApp(input: SetWorkspaceOverflowExpandedInput): AppStateSnapshot {
+    this.workspaceRegistryStore.setWorkspaceUiState(input.workspaceId, {
+      isOverflowExpanded: input.isOverflowExpanded
+    });
+    return this.buildAppStateSnapshot();
+  }
+
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
@@ -496,6 +700,14 @@ export class PaopaoRuntime {
     return this.appendUserMessageAndRun(input);
   }
 
+  getAppSettings(): AppSettings {
+    return this.appSettingsStore.read();
+  }
+
+  updateAppSettings(input: Partial<AppSettings>): AppSettings {
+    return this.appSettingsStore.write(input);
+  }
+
   private async appendUserMessageAndRun(input: {
     workspaceId: string;
     sessionId: string;
@@ -569,11 +781,116 @@ export class PaopaoRuntime {
 
   private getWorkspaceRoot(workspaceId: string): string {
     const workspaceRoot = this.workspaceRoots.get(workspaceId);
-    if (!workspaceRoot) {
-      throw new Error("Workspace is not open.");
+    if (workspaceRoot) {
+      return workspaceRoot;
     }
 
-    return workspaceRoot;
+    const registryWorkspace = this.workspaceRegistryStore.read().workspaces[workspaceId];
+    if (registryWorkspace?.rootPath && fs.existsSync(registryWorkspace.rootPath)) {
+      this.workspaceRoots.set(workspaceId, registryWorkspace.rootPath);
+      return registryWorkspace.rootPath;
+    }
+
+    throw new Error("Workspace is not open.");
+  }
+
+  private buildAppStateSnapshot(registryState = this.workspaceRegistryStore.read()): AppStateSnapshot {
+    const groups: WorkspaceSidebarGroup[] = [];
+    const invalidWorkspaceIds: string[] = [];
+
+    for (const workspaceId of registryState.openWorkspaceIds) {
+      const registryWorkspace = registryState.workspaces[workspaceId];
+      if (!registryWorkspace?.rootPath || !fs.existsSync(registryWorkspace.rootPath)) {
+        invalidWorkspaceIds.push(workspaceId);
+        continue;
+      }
+
+      const workspace = this.sessionStore.upsertWorkspace(registryWorkspace.rootPath);
+      this.workspaceRoots.set(workspace.id, workspace.rootPath);
+      const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+
+      groups.push({
+        workspace,
+        sessions: this.sessionStore.listSessions(workspace.rootPath),
+        currentSessionId: this.sessionStore.getCurrentSessionId(workspace.rootPath) ?? currentSession.id,
+        isCollapsed: registryWorkspace.isCollapsed,
+        isOverflowExpanded: registryWorkspace.isOverflowExpanded
+      });
+    }
+
+    let nextRegistryState = registryState;
+    for (const workspaceId of invalidWorkspaceIds) {
+      nextRegistryState = this.workspaceRegistryStore.closeWorkspace(workspaceId);
+    }
+
+    const activeWorkspaceId =
+      groups.some((group) => group.workspace.id === nextRegistryState.lastActiveWorkspaceId)
+        ? nextRegistryState.lastActiveWorkspaceId
+        : groups[0]?.workspace.id ?? null;
+    const activeGroup = groups.find((group) => group.workspace.id === activeWorkspaceId) ?? null;
+    const preferredActiveSessionId =
+      activeGroup
+        ? nextRegistryState.workspaces[activeGroup.workspace.id]?.lastActiveSessionId ??
+          activeGroup.currentSessionId ??
+          activeGroup.sessions[0]?.id ??
+          null
+        : null;
+
+    if (activeGroup && preferredActiveSessionId && activeGroup.currentSessionId !== preferredActiveSessionId) {
+      const workspaceRoot = this.getWorkspaceRoot(activeGroup.workspace.id);
+      if (activeGroup.sessions.some((session) => session.id === preferredActiveSessionId)) {
+        this.sessionStore.selectSession(workspaceRoot, preferredActiveSessionId);
+        activeGroup.currentSessionId = preferredActiveSessionId;
+      }
+    }
+
+    if (activeGroup) {
+      nextRegistryState = this.workspaceRegistryStore.setActive(
+        activeGroup.workspace.id,
+        activeGroup.currentSessionId ?? preferredActiveSessionId
+      );
+    }
+
+    const workspace = activeGroup?.workspace ?? null;
+    const session = activeGroup
+      ? activeGroup.sessions.find(
+          (candidate) => candidate.id === (activeGroup.currentSessionId ?? preferredActiveSessionId)
+        ) ?? activeGroup.sessions[0] ?? null
+      : null;
+
+    return {
+      sidebar: {
+        groups,
+        activeWorkspaceId: workspace?.id ?? null,
+        activeSessionId: session?.id ?? null
+      } satisfies SidebarSnapshot,
+      workspace,
+      session,
+      sessions: activeGroup?.sessions ?? [],
+      tasks: workspace ? this.taskStore.listTasks(workspace.rootPath) : [],
+      messages: workspace && session ? this.transcriptStore.listMessages(workspace.rootPath, session.id) : []
+    };
+  }
+
+  private maybeResumeWorkspaceSession(
+    workspace: WorkspaceSnapshot,
+    currentSession: {
+      id: string;
+      status: string;
+      latestUserPrompt?: string | null;
+      latestPromptId?: string | null;
+    }
+  ): void {
+    if (!this.runningSessions.has(currentSession.id) && this.shouldResumeSession(currentSession)) {
+      void this.runSession({
+        workspace,
+        sessionId: currentSession.id,
+        initialUserPrompt:
+          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.rootPath, currentSession.id),
+        promptId: currentSession.latestPromptId ?? createId("prompt"),
+        resumeReason: "workspace_reopen"
+      });
+    }
   }
 
   private shouldResumeSession(session: {

@@ -33,15 +33,27 @@ export class StorageLayout {
   }
 
   getProjectDir(rootPath: string): string {
-    return path.join(this.options.dataRoot, "projects", sanitizeProjectPath(rootPath));
+    return path.join(this.getProjectsDir(), sanitizeProjectPath(rootPath));
+  }
+
+  getProjectsDir(): string {
+    return path.join(this.options.dataRoot, "projects");
+  }
+
+  getAppSettingsPath(): string {
+    return path.join(this.options.dataRoot, "app-settings.json");
+  }
+
+  getWorkspaceRegistryPath(): string {
+    return path.join(this.options.dataRoot, "workspace-registry.json");
   }
 
   getLegacyWorkspaceDir(rootPath: string): string {
-    return path.join(
-      this.options.dataRoot,
-      "workspaces",
-      this.options.workspaceIdFromRoot(rootPath)
-    );
+    return path.join(this.getLegacyWorkspacesDir(), this.options.workspaceIdFromRoot(rootPath));
+  }
+
+  getLegacyWorkspacesDir(): string {
+    return path.join(this.options.dataRoot, "workspaces");
   }
 
   getWorkspaceStatePath(rootPath: string): string {
@@ -109,7 +121,7 @@ export class StorageLayout {
   }
 
   getAgentMemoryDir(rootPath: string, agentType: string): string {
-    return path.join(this.getProjectDir(rootPath), "agent-memory", agentType);
+    return path.join(this.options.dataRoot, "memory", "agent", agentType);
   }
 
   getAgentMemoryIndexPath(rootPath: string, agentType: string): string {
@@ -118,6 +130,18 @@ export class StorageLayout {
 
   getAgentMemoryTopicPath(rootPath: string, agentType: string, slug: string): string {
     return path.join(this.getAgentMemoryDir(rootPath, agentType), `${slug}.md`);
+  }
+
+  getLegacyProjectAgentMemoryDir(rootPath: string, agentType: string): string {
+    return path.join(this.getProjectDir(rootPath), "agent-memory", agentType);
+  }
+
+  getLegacyProjectAgentMemoryIndexPath(rootPath: string, agentType: string): string {
+    return path.join(this.getLegacyProjectAgentMemoryDir(rootPath, agentType), "MEMORY.md");
+  }
+
+  getLegacyProjectAgentMemoryTopicPath(rootPath: string, agentType: string, slug: string): string {
+    return path.join(this.getLegacyProjectAgentMemoryDir(rootPath, agentType), `${slug}.md`);
   }
 
   getUserMemoryDir(): string {

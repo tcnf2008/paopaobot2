@@ -121,7 +121,8 @@ Usage:
     return {
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
-        coerceRequiredString(input.file_path, "file_path")
+        coerceRequiredString(input.file_path, "file_path"),
+        context.accessPermission
       ),
       content: typeof input.content === "string" ? input.content : "",
       create_directories: coerceOptionalBoolean(input.create_directories, "create_directories")

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { createPaopaoRuntime } from "@paopao/runtime";
 import {
   createAppLogger,
@@ -8,9 +8,16 @@ import {
   setupProcessLogging
 } from "../../../packages/runtime/src/logging/logger";
 import type {
+  AppSettings,
+  CancelSessionInput,
+  CloseWorkspaceInput,
   ContinueSessionInput,
   CreateSessionInput,
+  DeleteSessionInput,
+  ReorderWorkspacesInput,
   SelectSessionInput,
+  SetWorkspaceCollapsedInput,
+  SetWorkspaceOverflowExpandedInput,
   SendMessageInput
 } from "@paopao/shared";
 
@@ -131,7 +138,33 @@ app.whenReady().then(async () => {
       nextRootPath = result.filePaths[0];
     }
 
-    return runtime.openWorkspace(nextRootPath);
+    return runtime.openWorkspaceForApp(nextRootPath);
+  });
+
+  handleIpc("paopao:app-bootstrap", () => {
+    return runtime.bootstrapApp();
+  });
+
+  handleIpc("paopao:workspace-close", (input: CloseWorkspaceInput) => {
+    return runtime.closeWorkspaceForApp(input);
+  });
+
+  handleIpc("paopao:workspace-open-in-finder", async (input: { workspaceId: string }) => {
+    const snapshot = runtime.bootstrapApp();
+    const group = snapshot.sidebar.groups.find((candidate) => candidate.workspace.id === input.workspaceId);
+    if (!group) {
+      throw new Error("Workspace not found.");
+    }
+
+    await shell.openPath(group.workspace.rootPath);
+  });
+
+  handleIpc("paopao:app-settings-get", () => {
+    return runtime.getAppSettings();
+  });
+
+  handleIpc("paopao:app-settings-update", (input: Partial<AppSettings>) => {
+    return runtime.updateAppSettings(input);
   });
 
   handleIpc("paopao:chat-send-message", (input: SendMessageInput) => {
@@ -143,11 +176,31 @@ app.whenReady().then(async () => {
   });
 
   handleIpc("paopao:session-create", (input: CreateSessionInput) => {
-    return runtime.createSession(input);
+    return runtime.createSessionForApp(input);
   });
 
   handleIpc("paopao:session-select", (input: SelectSessionInput) => {
-    return runtime.selectSession(input);
+    return runtime.selectSessionForApp(input);
+  });
+
+  handleIpc("paopao:session-delete", (input: DeleteSessionInput) => {
+    return runtime.deleteSessionForApp(input);
+  });
+
+  handleIpc("paopao:session-cancel", (input: CancelSessionInput) => {
+    return runtime.cancelSessionForApp(input);
+  });
+
+  handleIpc("paopao:workspace-reorder", (input: ReorderWorkspacesInput) => {
+    return runtime.reorderWorkspacesForApp(input);
+  });
+
+  handleIpc("paopao:workspace-collapse", (input: SetWorkspaceCollapsedInput) => {
+    return runtime.setWorkspaceCollapsedForApp(input);
+  });
+
+  handleIpc("paopao:workspace-overflow", (input: SetWorkspaceOverflowExpandedInput) => {
+    return runtime.setWorkspaceOverflowExpandedForApp(input);
   });
 
   ipcMain.on(

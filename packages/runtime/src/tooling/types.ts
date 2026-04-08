@@ -1,9 +1,15 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
-import type { ArtifactKind, ToolName, TranscriptDisplayPayload } from "@paopao/shared";
+import type {
+  AppAccessPermission,
+  ArtifactKind,
+  ToolName,
+  TranscriptDisplayPayload
+} from "@paopao/shared";
 import type { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
 
 export type JsonSchema =
@@ -36,14 +42,17 @@ export type ModelToolDefinition = {
 
 export type ToolCommandParseContext = {
   workspaceRoot: string;
+  accessPermission: AppAccessPermission;
 };
 
 export type ToolExecutionContext = {
   workspaceRoot: string;
+  accessPermission: AppAccessPermission;
   sessionId?: string;
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
   memoryConsolidationPipeline?: MemoryConsolidationPipeline;
+  coreMemoryRewritePipeline?: CoreMemoryRewritePipeline;
   taskStore?: TaskStore;
   subagentStore?: SubagentStore;
   agentType?: string | null;

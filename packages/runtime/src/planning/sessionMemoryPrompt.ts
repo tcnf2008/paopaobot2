@@ -105,6 +105,7 @@ export function deriveFallbackSessionMemory(input: {
 export function buildSessionMemoryUpdatePrompt(input: {
   session: Pick<SessionSnapshot, "title" | "kind">;
   existingMemory: SessionMemorySnapshot | null;
+  projectMemoryManifest: string | null;
   messages: QueryProtocolMessage[];
   upToSequenceNo: number;
 }): QueryProtocolMessage[] {
@@ -128,6 +129,9 @@ export function buildSessionMemoryUpdatePrompt(input: {
         "# Errors and Corrections",
         "# Open Questions",
         "# Worklog",
+        "",
+        "Project memory manifest (MEMORY.md):",
+        input.projectMemoryManifest?.trim() || "(none)",
         "",
         "Existing session memory:",
         input.existingMemory?.content ?? "(none yet)"

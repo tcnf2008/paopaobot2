@@ -51,6 +51,12 @@ export type WorkspaceSnapshot = {
   lastOpenedAt: string | null;
 };
 
+export type AppAccessPermission = "workspace_only" | "full_disk_access";
+
+export type AppSettings = {
+  accessPermission: AppAccessPermission;
+};
+
 export type SessionStatus =
   | "idle"
   | "resuming"
@@ -192,6 +198,29 @@ export type OpenWorkspaceResult = {
   messages: TranscriptMessageSnapshot[];
 };
 
+export type WorkspaceSidebarGroup = {
+  workspace: WorkspaceSnapshot;
+  sessions: SessionSnapshot[];
+  currentSessionId: string | null;
+  isCollapsed: boolean;
+  isOverflowExpanded: boolean;
+};
+
+export type SidebarSnapshot = {
+  groups: WorkspaceSidebarGroup[];
+  activeWorkspaceId: string | null;
+  activeSessionId: string | null;
+};
+
+export type AppStateSnapshot = {
+  sidebar: SidebarSnapshot;
+  workspace: WorkspaceSnapshot | null;
+  session: SessionSnapshot | null;
+  sessions: SessionSnapshot[];
+  tasks: TaskSnapshot[];
+  messages: TranscriptMessageSnapshot[];
+};
+
 export type SendMessageInput = {
   workspaceId: string;
   sessionId: string;
@@ -230,6 +259,39 @@ export type SelectSessionResult = {
   session: SessionSnapshot;
   sessions: SessionSnapshot[];
   messages: TranscriptMessageSnapshot[];
+};
+
+export type DeleteSessionInput = {
+  workspaceId: string;
+  sessionId: string;
+};
+
+export type CancelSessionInput = {
+  workspaceId: string;
+  sessionId: string;
+  reason?: string;
+};
+
+export type CloseWorkspaceInput = {
+  workspaceId: string;
+};
+
+export type OpenWorkspaceInFinderInput = {
+  workspaceId: string;
+};
+
+export type ReorderWorkspacesInput = {
+  workspaceIds: string[];
+};
+
+export type SetWorkspaceCollapsedInput = {
+  workspaceId: string;
+  isCollapsed: boolean;
+};
+
+export type SetWorkspaceOverflowExpandedInput = {
+  workspaceId: string;
+  isOverflowExpanded: boolean;
 };
 
 export type RuntimeStreamBlock =
@@ -340,11 +402,21 @@ export type RuntimeEvent =
     };
 
 export interface DesktopApi {
-  openWorkspace(rootPath?: string): Promise<OpenWorkspaceResult | null>;
+  bootstrapApp(): Promise<AppStateSnapshot>;
+  openWorkspace(rootPath?: string): Promise<AppStateSnapshot | null>;
+  closeWorkspace(input: CloseWorkspaceInput): Promise<AppStateSnapshot>;
+  openWorkspaceInFinder(input: OpenWorkspaceInFinderInput): Promise<void>;
+  getAppSettings(): Promise<AppSettings>;
+  updateAppSettings(input: Partial<AppSettings>): Promise<AppSettings>;
   sendMessage(input: SendMessageInput): Promise<SendMessageResult>;
   continueSession(input: ContinueSessionInput): Promise<ContinueSessionResult>;
-  createSession(input: CreateSessionInput): Promise<CreateSessionResult>;
-  selectSession(input: SelectSessionInput): Promise<SelectSessionResult>;
+  createSession(input: CreateSessionInput): Promise<AppStateSnapshot>;
+  selectSession(input: SelectSessionInput): Promise<AppStateSnapshot>;
+  deleteSession(input: DeleteSessionInput): Promise<AppStateSnapshot>;
+  cancelSession(input: CancelSessionInput): Promise<AppStateSnapshot>;
+  reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;
+  setWorkspaceCollapsed(input: SetWorkspaceCollapsedInput): Promise<AppStateSnapshot>;
+  setWorkspaceOverflowExpanded(input: SetWorkspaceOverflowExpandedInput): Promise<AppStateSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

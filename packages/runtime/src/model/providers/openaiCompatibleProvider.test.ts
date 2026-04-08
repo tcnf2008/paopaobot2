@@ -94,6 +94,7 @@ function createRequest(): QueryTurnProviderRequest {
 
   return {
     workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
     sessionId: "session_test_123",
     prompt: {
       systemPrompt: "system",

@@ -9,8 +9,23 @@ import type {
 } from "@paopao/shared";
 
 const api: DesktopApi = {
+  bootstrapApp() {
+    return ipcRenderer.invoke("paopao:app-bootstrap");
+  },
   openWorkspace(rootPath?: string) {
     return ipcRenderer.invoke("paopao:workspace-open", rootPath);
+  },
+  closeWorkspace(input) {
+    return ipcRenderer.invoke("paopao:workspace-close", input);
+  },
+  openWorkspaceInFinder(input) {
+    return ipcRenderer.invoke("paopao:workspace-open-in-finder", input);
+  },
+  getAppSettings() {
+    return ipcRenderer.invoke("paopao:app-settings-get");
+  },
+  updateAppSettings(input) {
+    return ipcRenderer.invoke("paopao:app-settings-update", input);
   },
   sendMessage(input: SendMessageInput) {
     return ipcRenderer.invoke("paopao:chat-send-message", input);
@@ -23,6 +38,21 @@ const api: DesktopApi = {
   },
   selectSession(input: SelectSessionInput) {
     return ipcRenderer.invoke("paopao:session-select", input);
+  },
+  deleteSession(input) {
+    return ipcRenderer.invoke("paopao:session-delete", input);
+  },
+  cancelSession(input) {
+    return ipcRenderer.invoke("paopao:session-cancel", input);
+  },
+  reorderWorkspaces(input) {
+    return ipcRenderer.invoke("paopao:workspace-reorder", input);
+  },
+  setWorkspaceCollapsed(input) {
+    return ipcRenderer.invoke("paopao:workspace-collapse", input);
+  },
+  setWorkspaceOverflowExpanded(input) {
+    return ipcRenderer.invoke("paopao:workspace-overflow", input);
   },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {

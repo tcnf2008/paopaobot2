@@ -91,7 +91,11 @@ export const ReadTool = buildTool({
     }
 
     return {
-      file_path: ensurePathInsideWorkspace(context.workspaceRoot, filePathToken),
+      file_path: ensurePathInsideWorkspace(
+        context.workspaceRoot,
+        filePathToken,
+        context.accessPermission
+      ),
       offset,
       limit
     };
@@ -100,7 +104,8 @@ export const ReadTool = buildTool({
     return {
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
-        coerceRequiredString(input.file_path, "file_path")
+        coerceRequiredString(input.file_path, "file_path"),
+        context.accessPermission
       ),
       offset: coerceOptionalInteger(input.offset, "offset"),
       limit: coerceOptionalInteger(input.limit, "limit")

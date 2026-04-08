@@ -327,7 +327,11 @@ export const GrepTool = buildTool({
       const token = patternTokens.remaining[index];
 
       if (token === "--path") {
-        input.path = ensurePathInsideWorkspace(context.workspaceRoot, patternTokens.remaining[index + 1] ?? "");
+        input.path = ensurePathInsideWorkspace(
+          context.workspaceRoot,
+          patternTokens.remaining[index + 1] ?? "",
+          context.accessPermission
+        );
         index += 1;
         continue;
       }
@@ -404,7 +408,11 @@ export const GrepTool = buildTool({
     return {
       pattern: coerceRequiredString(input.pattern, "pattern"),
       path: input.path
-        ? ensurePathInsideWorkspace(context.workspaceRoot, coerceRequiredString(input.path, "path"))
+        ? ensurePathInsideWorkspace(
+          context.workspaceRoot,
+          coerceRequiredString(input.path, "path"),
+          context.accessPermission
+        )
         : undefined,
       glob: coerceOptionalString(input.glob, "glob"),
       output_mode: outputMode,

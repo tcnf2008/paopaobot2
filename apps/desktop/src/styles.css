@@ -55,8 +55,8 @@ textarea {
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 16px;
+  gap: 12px;
+  padding: 16px 12px;
   background: rgba(6, 10, 20, 0.78);
   border-right: 1px solid rgba(148, 163, 184, 0.16);
   backdrop-filter: blur(16px);
@@ -67,8 +67,15 @@ textarea {
 
 .app-shell.sidebar-closed .sidebar {
   opacity: 0;
-  padding: 20px 0;
+  padding: 16px 0;
   overflow: hidden;
+}
+
+.sidebar-topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 
@@ -359,19 +366,444 @@ textarea {
   padding: 0 0 8px;
 }
 
-.workspace-info {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .sessions-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   flex: 1;
   min-height: 0;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sidebar-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-open-button {
+  width: 100%;
+}
+
+.sidebar-banner,
+.sidebar-summary,
+.workspace-path-line {
+  color: #8fa3c7;
+}
+
+.sidebar-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.sidebar-error {
+  margin: 0;
+}
+
+.workspace-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.workspace-group {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  background: transparent;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+}
+
+.workspace-group:hover {
+  border-color: rgba(125, 211, 252, 0.18);
+  background: rgba(13, 20, 37, 0.28);
+}
+
+.workspace-group.active {
+  border-color: rgba(68, 199, 245, 0.3);
+  background: rgba(13, 20, 37, 0.34);
+}
+
+.workspace-group.dragging {
+  opacity: 0.7;
+  transform: scale(0.985);
+}
+
+.workspace-group-header {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.workspace-main-button,
+.session-main-button,
+.session-overflow-button,
+.workspace-menu-item {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.workspace-main-button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 0;
+  color: #f8fbff;
+  cursor: pointer;
+  text-align: left;
+}
+
+.workspace-chevron,
+.workspace-folder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #92a6cd;
+}
+
+.workspace-chevron {
+  margin-top: 1px;
+  transition: transform 0.18s ease;
+}
+
+.workspace-chevron.collapsed {
+  transform: rotate(0deg);
+}
+
+.workspace-chevron:not(.collapsed) {
+  transform: rotate(90deg);
+}
+
+.workspace-title-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.workspace-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fbff;
+  line-height: 1.25;
+}
+
+.workspace-path-line {
+  margin-top: 1px;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.workspace-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  min-width: 180px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(8, 13, 25, 0.98);
+  box-shadow: 0 20px 42px rgba(2, 6, 23, 0.44);
+}
+
+.workspace-menu-item {
+  display: flex;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  text-align: left;
+  color: #e2e8f0;
+}
+
+.workspace-menu-item:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.workspace-menu-item.danger {
+  color: #fecaca;
+}
+
+.workspace-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 20px;
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+}
+
+.session-row:hover {
+  background: rgba(148, 163, 184, 0.06);
+}
+
+.session-row.active {
+  background: rgba(30, 41, 59, 0.7);
+  box-shadow: inset 0 0 0 1px rgba(68, 199, 245, 0.22);
+}
+
+.session-main-button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.session-delete-button {
+  flex-shrink: 0;
+  width: 28px;
+  height: 22px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.08);
+  color: #94a3b8;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+.session-row:hover .session-delete-button,
+.session-delete-button.confirm {
+  opacity: 1;
+}
+
+.session-delete-button:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+.session-delete-button.confirm {
+  background: rgba(248, 113, 113, 0.22);
+  color: #fee2e2;
+}
+
+.session-overflow-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: fit-content;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: #8ad5ff;
+  cursor: pointer;
+  margin-left: 8px;
+}
+
+.session-overflow-button:hover {
+  background: rgba(68, 199, 245, 0.12);
+}
+
+.settings-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  justify-content: flex-end;
+  padding: 20px;
+  background: rgba(2, 6, 23, 0.62);
+  backdrop-filter: blur(14px);
+}
+
+.settings-panel {
+  width: min(680px, calc(100vw - 40px));
+  height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 24px;
+  border-radius: 28px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background:
+    radial-gradient(circle at top right, rgba(56, 189, 248, 0.16), transparent 24%),
+    linear-gradient(180deg, rgba(8, 15, 30, 0.98) 0%, rgba(12, 20, 38, 0.98) 100%);
+  box-shadow: 0 28px 90px rgba(2, 6, 23, 0.45);
+}
+
+.settings-panel-header,
+.settings-section-header,
+.settings-roadmap-title-row,
+.settings-option-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-panel-copy,
+.settings-section-copy,
+.settings-option-body p,
+.settings-roadmap-item p {
+  color: #bfd0f5;
+}
+
+.settings-panel-copy,
+.settings-section-copy {
+  margin: 8px 0 0;
+}
+
+.settings-section,
+.settings-roadmap {
+  margin-top: 24px;
+  padding: 20px;
+  border-radius: 22px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.66);
+}
+
+.settings-option-list,
+.settings-roadmap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.settings-option-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(9, 14, 28, 0.7);
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.15s ease, background 0.2s ease;
+}
+
+.settings-option-card:hover {
+  border-color: rgba(125, 211, 252, 0.28);
+  background: rgba(15, 23, 42, 0.88);
+}
+
+.settings-option-card.selected {
+  border-color: rgba(68, 199, 245, 0.45);
+  box-shadow: 0 12px 28px rgba(14, 165, 233, 0.12);
+}
+
+.settings-option-card.danger.selected {
+  border-color: rgba(251, 113, 133, 0.4);
+  box-shadow: 0 12px 28px rgba(244, 63, 94, 0.12);
+}
+
+.settings-option-card input {
+  margin-top: 4px;
+}
+
+.settings-option-body {
+  min-width: 0;
+}
+
+.settings-option-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.settings-option-risk {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #fda4af;
+}
+
+.settings-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-badge.active {
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.12);
+}
+
+.settings-badge.planned {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.settings-badge.danger {
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.14);
+}
+
+.settings-roadmap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.settings-roadmap-card {
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(9, 14, 28, 0.62);
+}
+
+.settings-roadmap-card h4,
+.settings-section h3 {
+  margin: 0;
+}
+
+.settings-roadmap-item {
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.settings-roadmap-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-roadmap-item-title {
+  font-weight: 600;
+  color: #e2e8f0;
 }
 
 .section-header {
@@ -929,9 +1361,51 @@ textarea {
 .composer {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   padding: 0 20px 20px;
   width: 100%;
+}
+
+.composer-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.composer-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgba(68, 199, 245, 0.28);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(68, 199, 245, 0.2), rgba(29, 155, 240, 0.24));
+  color: #d8f3ff;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.18s ease, border-color 0.18s ease;
+}
+
+.composer-action-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+  border-color: rgba(125, 211, 252, 0.4);
+}
+
+.composer-action-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.composer-action-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.composer-action-button-stop {
+  width: auto;
+  min-width: 58px;
+  padding: 0 10px;
+  border-color: rgba(248, 113, 113, 0.3);
+  background: rgba(127, 29, 29, 0.18);
+  color: #fecaca;
 }
 
 .composer textarea {
@@ -1158,6 +1632,21 @@ textarea {
   }
 
   .workspace-panels {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-backdrop {
+    padding: 12px;
+  }
+
+  .settings-panel {
+    width: 100%;
+    height: calc(100vh - 24px);
+    padding: 18px;
+    border-radius: 24px;
+  }
+
+  .settings-roadmap-grid {
     grid-template-columns: 1fr;
   }
 

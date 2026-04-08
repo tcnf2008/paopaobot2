@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
 import { usePaopaoRuntime } from "./hooks/usePaopaoRuntime";
 import { Sidebar } from "./components/Sidebar";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { ChatPanel } from "./components/chat/ChatPanel";
 import { LandingPanel } from "./components/chat/LandingPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -9,6 +10,8 @@ import { TaskPanel } from "./components/tasks/TaskPanel";
 
 export function App() {
   const {
+    appSettings,
+    sidebar,
     workspace,
     session,
     sessions,
@@ -24,9 +27,18 @@ export function App() {
     handleWorkspaceOpen,
     handleSendMessage,
     handleCreateSession,
-    handleSelectSession
+    handleSelectSession,
+    handleDeleteSession,
+    handleCancelSession,
+    handleCloseWorkspace,
+    handleOpenWorkspaceInFinder,
+    handleReorderWorkspaces,
+    handleSetWorkspaceCollapsed,
+    handleSetWorkspaceOverflowExpanded,
+    handleUpdateAppSettings
   } = usePaopaoRuntime();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -34,12 +46,35 @@ export function App() {
       if (event.key === "b" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setIsSidebarOpen((current) => !current);
+        return;
+      }
+
+      if (event.key.toLowerCase() === "n" && event.shiftKey && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        if (workspace) {
+          void handleCreateSession(workspace.id);
+        }
       }
     };
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, []);
+  }, [handleCreateSession, workspace]);
+
+  useEffect(() => {
+    if (!isSettingsOpen) {
+      return;
+    }
+
+    const handleEscapeKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsSettingsOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleEscapeKey);
+    return () => window.removeEventListener("keydown", handleEscapeKey);
+  }, [isSettingsOpen]);
 
   useEffect(() => {
     if (tasks.length === 0) {
@@ -57,15 +92,25 @@ export function App() {
       <Toaster theme="dark" position="bottom-right" />
       <div className={`app-shell ${!isSidebarOpen ? "sidebar-closed" : ""}`}>
         <Sidebar
+          sidebar={sidebar}
           workspace={workspace}
           session={session}
-          sessions={sessions}
-          tasks={tasks}
           busyLabel={busyLabel}
           errorText={errorText}
           onOpenWorkspace={() => void handleWorkspaceOpen()}
-          onCreateSession={() => void handleCreateSession()}
-          onSelectSession={(sessionId) => void handleSelectSession(sessionId)}
+          onCreateSession={(workspaceId) => void handleCreateSession(workspaceId)}
+          onSelectSession={(workspaceId, sessionId) => void handleSelectSession(workspaceId, sessionId)}
+          onDeleteSession={(workspaceId, sessionId) => void handleDeleteSession(workspaceId, sessionId)}
+          onCloseWorkspace={(workspaceId) => void handleCloseWorkspace(workspaceId)}
+          onOpenWorkspaceInFinder={(workspaceId) => void handleOpenWorkspaceInFinder(workspaceId)}
+          onReorderWorkspaces={(workspaceIds) => void handleReorderWorkspaces(workspaceIds)}
+          onSetWorkspaceCollapsed={(workspaceId, isCollapsed) =>
+            void handleSetWorkspaceCollapsed(workspaceId, isCollapsed)
+          }
+          onSetWorkspaceOverflowExpanded={(workspaceId, isExpanded) =>
+            void handleSetWorkspaceOverflowExpanded(workspaceId, isExpanded)
+          }
+          onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
         <main className="main-grid">
@@ -81,6 +126,9 @@ export function App() {
                   isStreaming={isStreaming}
                   disabled={disabled}
                   onSendMessage={handleSendMessage}
+                  onCancelSession={() =>
+                    workspace && session ? handleCancelSession(workspace.id, session.id) : Promise.resolve()
+                  }
                   onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
                 />
               </ErrorBoundary>
@@ -91,7 +139,9 @@ export function App() {
                   sessions={sessions}
                   selectedTaskId={selectedTaskId}
                   onSelectTask={setSelectedTaskId}
-                  onSelectSession={(sessionId) => void handleSelectSession(sessionId)}
+                  onSelectSession={(sessionId) =>
+                    workspace ? void handleSelectSession(workspace.id, sessionId) : undefined
+                  }
                 />
               </ErrorBoundary>
             </div>
@@ -100,6 +150,13 @@ export function App() {
           )}
         </main>
       </div>
+      {isSettingsOpen ? (
+        <SettingsPanel
+          settings={appSettings}
+          onClose={() => setIsSettingsOpen(false)}
+          onUpdateSettings={handleUpdateAppSettings}
+        />
+      ) : null}
     </>
   );
 }

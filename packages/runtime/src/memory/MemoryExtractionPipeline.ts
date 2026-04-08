@@ -9,6 +9,7 @@ import { buildMemoryExtractionPrompt, parseMemoryProposals } from "../planning/m
 import { StorageLayout } from "../persistence/storageLayout.ts";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
 import type { MemoryConsolidationPipeline } from "./MemoryConsolidationPipeline.ts";
+import type { CoreMemoryRewritePipeline } from "./CoreMemoryRewritePipeline.ts";
 import type { MemoryLocation } from "./types.ts";
 import type { ModelTextGenerationPurpose } from "../model/gateway.ts";
 
@@ -16,6 +17,7 @@ type MemoryExtractionPipelineOptions = {
   modelGateway: ModelGateway;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
+  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   storageLayout: StorageLayout;
   logger: Logger;
 };
@@ -60,6 +62,24 @@ export class MemoryExtractionPipeline {
     if (location.scope === "agent" && !targetAgentType) {
       return;
     }
+
+    const currentAgentType = location.scope === "agent"
+      ? targetAgentType
+      : session.kind === "sidechain"
+        ? "general-purpose"
+        : "primary";
+
+    if (location.scope === "user" || location.scope === "agent" || location.scope === "global") {
+      await this.options.coreMemoryRewritePipeline.rewriteFromTranscript({
+        rootPath: workspace.rootPath,
+        location,
+        sessionId: session.id,
+        currentAgentType,
+        transcriptMessages: messages
+      });
+      return;
+    }
+
     const manifestPath = this.getManifestPath(workspace.rootPath, location, targetAgentType);
     const existingManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf8") : "";
 
@@ -67,21 +87,28 @@ export class MemoryExtractionPipeline {
       const agentDefinition = targetAgentType
         ? getAgentDefinition(targetAgentType)
         : null;
+      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
+        workspace.rootPath,
+        currentAgentType
+      );
       const raw = await this.options.modelGateway.generateText({
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
         purpose: this.getGenerationPurpose(location),
-        messages: buildMemoryExtractionPrompt({
-          messages,
-          existingManifest,
-          target: targetAgentType
-            ? {
-                scope: "agent",
-                agentType: agentDefinition?.agentType ?? targetAgentType,
-                whenToUse: agentDefinition?.whenToUse
-              }
-            : this.getNonAgentTarget(location)
-        }),
+        messages: [
+          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
+          ...buildMemoryExtractionPrompt({
+            messages,
+            existingManifest,
+            target: targetAgentType
+              ? {
+                  scope: "agent",
+                  agentType: agentDefinition?.agentType ?? targetAgentType,
+                  whenToUse: agentDefinition?.whenToUse
+                }
+              : this.getNonAgentTarget(location)
+          })
+        ],
         maxOutputTokens: 2_048
       });
       const proposals = parseMemoryProposals(raw);

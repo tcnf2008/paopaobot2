@@ -1,5 +1,6 @@
 import type { QueryProtocolMessage, QueryTurnPrompt } from "../planning/prompt.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
+import type { AppAccessPermission } from "@paopao/shared";
 
 export type QueryTurnStreamEvent =
   | {
@@ -108,6 +109,7 @@ export type QueryTurnProviderEvent =
 export type QueryTurnProviderRequest = {
   prompt: QueryTurnPrompt;
   workspaceRoot: string;
+  accessPermission: AppAccessPermission;
   sessionId?: string | null;
 };
 

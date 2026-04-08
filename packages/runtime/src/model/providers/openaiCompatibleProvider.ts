@@ -954,6 +954,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     return buildQueryTurnDecisionFromToolCalls({
       workspaceRoot: input.workspaceRoot,
+      accessPermission: input.accessPermission,
       toolCalls: aggregation.toolCalls,
       assistantText: aggregation.assistantText || null,
       finishReason: aggregation.finishReason,
