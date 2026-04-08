@@ -5,6 +5,10 @@ import { OpenAICompatibleAgentTurnProvider } from "./openaiCompatibleProvider.ts
 import type { QueryTurnProviderRequest } from "../types.ts";
 import type { ModelToolDefinition } from "../../tooling/types.ts";
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function createLoggerSpy() {
   const infoLogs: Array<{ payload: Record<string, unknown>; message: string }> = [];
   const warnLogs: Array<{ payload: Record<string, unknown>; message: string }> = [];
@@ -25,6 +29,54 @@ function createLoggerSpy() {
   };
 }
 
+function getMergedResponse(
+  payload: Record<string, unknown> | undefined
+): Record<string, unknown> | null {
+  const mergedResponse = payload?.mergedResponse;
+  return mergedResponse && typeof mergedResponse === "object"
+    ? mergedResponse as Record<string, unknown>
+    : null;
+}
+
+function createStreamingResponse(
+  chunks: Array<{ text: string; delayMs?: number }>,
+  signal?: AbortSignal | null
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const abortHandler = () => {
+        controller.error(signal?.reason ?? new Error("aborted"));
+      };
+      signal?.addEventListener("abort", abortHandler, { once: true });
+
+      void (async () => {
+        try {
+          for (const chunk of chunks) {
+            if (chunk.delayMs) {
+              await wait(chunk.delayMs);
+            }
+            if (signal?.aborted) {
+              return;
+            }
+            controller.enqueue(encoder.encode(chunk.text));
+          }
+          controller.close();
+        } finally {
+          signal?.removeEventListener("abort", abortHandler);
+        }
+      })();
+    }
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream"
+    }
+  });
+}
+
 function createRequest(): QueryTurnProviderRequest {
   const tool: ModelToolDefinition = {
     name: "Glob",
@@ -42,6 +94,7 @@ function createRequest(): QueryTurnProviderRequest {
 
   return {
     workspaceRoot: "/tmp/workspace",
+    sessionId: "session_test_123",
     prompt: {
       systemPrompt: "system",
       iterationNo: 4,
@@ -71,18 +124,13 @@ test("provider logs raw request and response for normal streamed responses", asy
 
   globalThis.fetch = async (_input, init) => {
     requestBodies.push(String(init?.body ?? ""));
-    return new Response(
+    return createStreamingResponse(
       [
         'data: {"choices":[{"delta":{"content":"分析完成。"}}]}\n\n',
         'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
         "data: [DONE]\n\n"
-      ].join(""),
-      {
-        status: 200,
-        headers: {
-          "Content-Type": "text/event-stream"
-        }
-      }
+      ].map((text) => ({ text })),
+      init?.signal
     );
   };
 
@@ -100,14 +148,84 @@ test("provider logs raw request and response for normal streamed responses", asy
     const decision = await provider.runTurn(createRequest());
 
     assert.equal(requestBodies.length, 1);
-    assert.equal(infoLogs.length, 2);
+    assert.equal(infoLogs.length, 3);
     assert.equal(infoLogs[0]?.message, "LLM request");
     assert.equal(infoLogs[1]?.message, "LLM response");
+    assert.equal(infoLogs[2]?.message, "LLM response merged");
+    assert.equal(infoLogs[0]?.payload.sessionId, "session_test_123");
+    assert.equal(infoLogs[1]?.payload.sessionId, "session_test_123");
+    assert.equal(infoLogs[2]?.payload.sessionId, "session_test_123");
+    assert.equal(infoLogs[0]?.payload.purpose, null);
+    assert.equal(infoLogs[1]?.payload.purpose, null);
+    assert.equal(infoLogs[2]?.payload.purpose, null);
     assert.equal(warnLogs.length, 0);
     assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"stream":true/);
     assert.match(String(infoLogs[1]?.payload.responseBodyText ?? ""), /分析完成/);
+    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "分析完成。");
     assert.equal(decision.trace.request.transportRequestBodyJson, undefined);
     assert.equal(decision.trace.response.transportResponseBodyText, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider logs sessionId and purpose for streamed generateText requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const { logger, infoLogs } = createLoggerSpy();
+
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"content":"session memory "}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"summary"}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider(
+      {
+        baseUrl: "https://example.test/v2",
+        apiKey: "secret",
+        model: "astron-code-latest",
+        timeoutMs: 5_000
+      },
+      logger
+    );
+
+    const response = await provider.generateText({
+      workspaceRoot: "/tmp/workspace",
+      sessionId: "session_memory_test",
+      purpose: "session_memory",
+      messages: [
+        {
+          role: "system",
+          content: "system"
+        },
+        {
+          role: "user",
+          content: "summarize session"
+        }
+      ]
+    });
+
+    assert.equal(response, "session memory summary");
+    assert.equal(infoLogs.length, 3);
+    assert.equal(infoLogs[0]?.message, "LLM request");
+    assert.equal(infoLogs[1]?.message, "LLM response");
+    assert.equal(infoLogs[2]?.message, "LLM response merged");
+    assert.equal(infoLogs[0]?.payload.sessionId, "session_memory_test");
+    assert.equal(infoLogs[1]?.payload.sessionId, "session_memory_test");
+    assert.equal(infoLogs[2]?.payload.sessionId, "session_memory_test");
+    assert.equal(infoLogs[0]?.payload.purpose, "session_memory");
+    assert.equal(infoLogs[1]?.payload.purpose, "session_memory");
+    assert.equal(infoLogs[2]?.payload.purpose, "session_memory");
+    assert.equal(infoLogs[0]?.payload.stream, true);
+    assert.equal(infoLogs[1]?.payload.stream, true);
+    assert.equal(infoLogs[2]?.payload.stream, true);
+    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "session memory summary");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -117,19 +235,14 @@ test("provider persists raw request and response in trace for malformed tool-lik
   const originalFetch = globalThis.fetch;
   const { logger, infoLogs, warnLogs } = createLoggerSpy();
 
-  globalThis.fetch = async () =>
-    new Response(
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
       [
         'data: {"choices":[{"delta":{"content":"Calling Glob: files matching \\"**/*task*\\"</arg_value>"}}]}\n\n',
         'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
         "data: [DONE]\n\n"
-      ].join(""),
-      {
-        status: 200,
-        headers: {
-          "Content-Type": "text/event-stream"
-        }
-      }
+      ].map((text) => ({ text })),
+      init?.signal
     );
 
   try {
@@ -145,7 +258,8 @@ test("provider persists raw request and response in trace for malformed tool-lik
 
     const decision = await provider.runTurn(createRequest());
 
-    assert.equal(infoLogs.length, 2);
+    assert.equal(infoLogs.length, 3);
+    assert.equal(infoLogs[2]?.message, "LLM response merged");
     assert.equal(warnLogs.length, 1);
     assert.match(decision.trace.request.transportRequestBodyJson ?? "", /"tools":\[/);
     assert.equal(decision.trace.response.transportResponseStatus, 200);
@@ -154,6 +268,129 @@ test("provider persists raw request and response in trace for malformed tool-lik
       /Calling Glob: files matching/
     );
     assert.equal(decision.trace.response.assistantText, 'Calling Glob: files matching "**/*task*"</arg_value>');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider logs merged streamed tool call response", async () => {
+  const originalFetch = globalThis.fetch;
+  const { logger, infoLogs } = createLoggerSpy();
+
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"content":"继续阅读","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\\"file_path\\":\\"/tmp/demo.txt\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider(
+      {
+        baseUrl: "https://example.test/v2",
+        apiKey: "secret",
+        model: "astron-code-latest",
+        timeoutMs: 5_000
+      },
+      logger
+    );
+
+    await provider.runTurn(createRequest());
+
+    assert.equal(infoLogs[2]?.message, "LLM response merged");
+    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "继续阅读");
+    assert.deepEqual(getMergedResponse(infoLogs[2]?.payload)?.toolCalls, [
+      {
+        id: "call_1",
+        type: "function",
+        function: {
+          name: "Read",
+          arguments: '{"file_path":"/tmp/demo.txt"}'
+        }
+      }
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider streaming idle timeout allows long streams when chunks keep arriving", async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      [
+        {
+          text: 'data: {"choices":[{"delta":{"content":"第1段"}}]}\n\n',
+          delayMs: 10
+        },
+        {
+          text: 'data: {"choices":[{"delta":{"content":"第2段"}}]}\n\n',
+          delayMs: 20
+        },
+        {
+          text: 'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
+          delayMs: 20
+        },
+        {
+          text: "data: [DONE]\n\n",
+          delayMs: 20
+        }
+      ],
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "astron-code-latest",
+      timeoutMs: 25
+    });
+
+    const decision = await provider.runTurn(createRequest());
+    assert.equal(decision.assistantText, "第1段第2段");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider streaming idle timeout aborts when no chunk arrives before timeout", async () => {
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      [
+        {
+          text: 'data: {"choices":[{"delta":{"content":"开头"}}]}\n\n',
+          delayMs: 5
+        },
+        {
+          text: 'data: {"choices":[{"delta":{"content":"过慢"}}]}\n\n',
+          delayMs: 40
+        }
+      ],
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "astron-code-latest",
+      timeoutMs: 20
+    });
+
+    await assert.rejects(
+      () => provider.runTurn(createRequest()),
+      (error: unknown) =>
+        error instanceof Error &&
+        error.name === "TimeoutError" &&
+        error.message.includes("inactivity")
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

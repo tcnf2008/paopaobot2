@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { createPaopaoRuntime } from "./index.ts";
-import { ModelGateway } from "./model/gateway.ts";
+import { ModelGateway, type ModelTextGenerationPurpose } from "./model/gateway.ts";
 import { createToolPlanFromInput } from "./tooling/registry.ts";
 import type {
   QueryTurnDecision,
@@ -75,6 +75,8 @@ class ScriptedGateway extends ModelGateway {
         workspaceRoot: string;
         messages: QueryProtocolMessage[];
         maxOutputTokens?: number;
+        sessionId?: string | null;
+        purpose?: ModelTextGenerationPurpose;
       }) => Promise<string | null> | string | null;
       contextBudget?: Partial<ContextBudgetSettings>;
     }
@@ -103,6 +105,8 @@ class ScriptedGateway extends ModelGateway {
     workspaceRoot: string;
     messages: QueryProtocolMessage[];
     maxOutputTokens?: number;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
   }): Promise<string | null> {
     if (!this.options?.textResponder) {
       return null;
@@ -172,6 +176,52 @@ test("gateway streamQueryTurn falls back to the final decision path for scripted
   }
 
   assert.deepEqual(events, ["decision"]);
+});
+
+test("runtime forwards sessionId to the query turn provider", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const seenSessionIds: Array<string | null | undefined> = [];
+
+  const gateway = new ScriptedGateway((input) => {
+    seenSessionIds.push(input.sessionId);
+    return {
+      plan: null,
+      turnLabel: "session-id-forwarding",
+      finishReason: "stop",
+      assistantText: "Session forwarded.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Session forwarded.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Say hello."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  assert.deepEqual(seenSessionIds, [opened.currentSession.id]);
 });
 
 test("query loop stops consuming the current turn after tool_call_completed", async () => {
@@ -657,6 +707,10 @@ test("runtime extracts durable memories and injects them on later turns", async 
   const workspaceRoot = createTempDir("paopao-workspace-");
   const targetFile = path.join(workspaceRoot, "memory-note.txt");
   let sawDurableMemoryNote = false;
+  const memoryGenerationCalls: Array<{
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
+  }> = [];
 
   const gateway = new ScriptedGateway(
     (input) => {
@@ -739,27 +793,36 @@ test("runtime extracts durable memories and injects them on later turns", async 
       };
     },
     {
-      textResponder: (input) =>
-        input.messages.some(
-          (message) =>
-            message.role === "system" &&
-            typeof message.content === "string" &&
-            message.content.includes("You extract durable memories")
-        )
-          ? JSON.stringify({
-              proposals: [
-                {
-                  action: "create",
-                  type: "project",
-                  slug: "durable-memory-policy",
-                  title: "Durable Memory Policy",
-                  description: "How paopao should store stable project memory.",
-                  content: "Prefer durable markdown memory for stable project conventions.",
-                  reason: "The user provided a reusable project memory convention."
-                }
-              ]
-            })
-          : null
+      textResponder: (input) => {
+        if (
+          input.messages.some(
+            (message) =>
+              message.role === "system" &&
+              typeof message.content === "string" &&
+              message.content.includes("You extract durable memories")
+          )
+        ) {
+          memoryGenerationCalls.push({
+            sessionId: input.sessionId,
+            purpose: input.purpose
+          });
+          return JSON.stringify({
+            proposals: [
+              {
+                action: "create",
+                type: "project",
+                slug: "durable-memory-policy",
+                title: "Durable Memory Policy",
+                description: "How paopao should store stable project memory.",
+                content: "Prefer durable markdown memory for stable project conventions.",
+                reason: "The user provided a reusable project memory convention."
+              }
+            ]
+          });
+        }
+
+        return null;
+      }
     }
   );
 
@@ -789,6 +852,14 @@ test("runtime extracts durable memories and injects them on later turns", async 
   assert.match(
     fs.readFileSync(path.join(projectDirFromRoot(dataRoot, workspaceRoot), "memory", "MEMORY.md"), "utf8"),
     /\[Durable Memory Policy\]\(durable-memory-policy\.md\)/
+  );
+  assert.deepEqual(
+    memoryGenerationCalls.map((call) => call.sessionId),
+    [opened.currentSession.id, opened.currentSession.id]
+  );
+  assert.deepEqual(
+    memoryGenerationCalls.map((call) => call.purpose).sort(),
+    ["project_memory", "user_memory"]
   );
 
   await runtime.sendMessage({
@@ -2505,6 +2576,10 @@ test("runtime compacts long transcript context using a model-generated summary",
     );
   }
   fs.writeFileSync(path.join(workspaceDir, "transcripts", `${sessionId}.jsonl`), `${transcriptLines.join("\n")}\n`);
+  const sessionMemoryCalls: Array<{
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
+  }> = [];
 
   const gateway = new ScriptedGateway(
     () => ({
@@ -2525,39 +2600,48 @@ test("runtime compacts long transcript context using a model-generated summary",
       }
     }),
     {
-      textResponder: (input) =>
-        input.messages.some(
-          (message) =>
-            message.role === "user" &&
-            typeof message.content === "string" &&
-            message.content.includes("Update the session memory")
-        )
-          ? [
-              "# Session Title",
-              "Compaction Session",
-              "",
-              "# Current State",
-              "- Session memory captured completed earlier requests and example files.",
-              "",
-              "# Task Specification",
-              "- Continue after the previous work.",
-              "",
-              "# Files and Functions",
-              "- /tmp/example files were touched.",
-              "",
-              "# Workflow",
-              "- Continue from the compacted context.",
-              "",
-              "# Errors and Corrections",
-              "- None yet.",
-              "",
-              "# Open Questions",
-              "- None yet.",
-              "",
-              "# Worklog",
-              "- Earlier requests were completed."
-            ].join("\n")
-          : "Legacy compact summary should not be used when session memory is available.",
+      textResponder: (input) => {
+        if (
+          input.messages.some(
+            (message) =>
+              message.role === "user" &&
+              typeof message.content === "string" &&
+              message.content.includes("Update the session memory")
+          )
+        ) {
+          sessionMemoryCalls.push({
+            sessionId: input.sessionId,
+            purpose: input.purpose
+          });
+          return [
+            "# Session Title",
+            "Compaction Session",
+            "",
+            "# Current State",
+            "- Session memory captured completed earlier requests and example files.",
+            "",
+            "# Task Specification",
+            "- Continue after the previous work.",
+            "",
+            "# Files and Functions",
+            "- /tmp/example files were touched.",
+            "",
+            "# Workflow",
+            "- Continue from the compacted context.",
+            "",
+            "# Errors and Corrections",
+            "- None yet.",
+            "",
+            "# Open Questions",
+            "- None yet.",
+            "",
+            "# Worklog",
+            "- Earlier requests were completed."
+          ].join("\n");
+        }
+
+        return "Legacy compact summary should not be used when session memory is available.";
+      },
       contextBudget: {
         contextWindowTokens: 2_048,
         reservedOutputTokens: 256,
@@ -2596,6 +2680,12 @@ test("runtime compacts long transcript context using a model-generated summary",
   );
   assert.match(sessionMemory, /paopao-session-memory/);
   assert.match(sessionMemory, /Session memory captured completed earlier requests/);
+  assert.ok(sessionMemoryCalls.length >= 1);
+  assert.ok(
+    sessionMemoryCalls.every(
+      (call) => call.sessionId === sessionId && call.purpose === "session_memory"
+    )
+  );
   const selected = runtime.selectSession({
     workspaceId: opened.workspace.id,
     sessionId

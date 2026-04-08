@@ -22,6 +22,11 @@ export type ModelGatewayOptions = {
   logger?: Logger;
 };
 
+export type ModelTextGenerationPurpose =
+  | "session_memory"
+  | "project_memory"
+  | "user_memory";
+
 export class ModelGateway {
   private readonly queryTurnProvider: QueryTurnProvider | null;
 
@@ -93,6 +98,8 @@ export class ModelGateway {
     workspaceRoot: string;
     messages: QueryProtocolMessage[];
     maxOutputTokens?: number;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
   }): Promise<string | null> {
     if (!this.textProvider) {
       return null;

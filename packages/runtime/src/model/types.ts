@@ -108,6 +108,7 @@ export type QueryTurnProviderEvent =
 export type QueryTurnProviderRequest = {
   prompt: QueryTurnPrompt;
   workspaceRoot: string;
+  sessionId?: string | null;
 };
 
 export interface QueryTurnProvider {

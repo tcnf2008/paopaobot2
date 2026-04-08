@@ -15,6 +15,7 @@ import {
   type AggregatedToolCall
 } from "../providerProtocol.ts";
 import type { Logger } from "pino";
+import type { ModelTextGenerationPurpose } from "../gateway.ts";
 
 export type OpenAICompatibleAgentTurnConfig = {
   baseUrl: string;
@@ -103,8 +104,25 @@ type ParsedChatCompletionResult = {
   requestBodyJson: string;
 };
 
+type StreamIdleTimeoutController = {
+  signal: AbortSignal;
+  refresh: () => void;
+  dispose: () => void;
+};
+
+type ProviderLogContext = {
+  sessionId?: string | null;
+  purpose?: ModelTextGenerationPurpose;
+};
+
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
+}
+
+function createStreamIdleTimeoutError(timeoutMs: number): Error {
+  const error = new Error(`Streaming request aborted due to timeout after ${timeoutMs}ms of inactivity.`);
+  error.name = "TimeoutError";
+  return error;
 }
 
 export function readOpenAICompatibleAgentTurnConfig(
@@ -146,26 +164,37 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     workspaceRoot: string;
     messages: QueryProtocolMessage[];
     maxOutputTokens?: number;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
   }): Promise<string | null> {
-    const response = await this.createChatCompletion({
+    const aggregation = this.createEmptyAggregation();
+    for await (const _event of this.streamChatCompletion({
       model: this.config.model,
       temperature: 0,
       messages: input.messages,
       max_tokens: input.maxOutputTokens
-    });
+    }, aggregation, {
+      sessionId: input.sessionId,
+      purpose: input.purpose
+    })) {
+      // Text-generation callers only need the fully aggregated response.
+    }
 
-    return response.parsed.choices?.[0]?.message?.content?.trim() || null;
+    return aggregation.assistantText.trim() || null;
   }
 
   private async createChatCompletion(
-    payload: ChatCompletionRequestPayload
+    payload: ChatCompletionRequestPayload,
+    logContext: ProviderLogContext = {}
   ): Promise<ParsedChatCompletionResult> {
     const requestId = randomUUID();
     const requestBodyJson = JSON.stringify(payload);
     this.logTransportRequest({
       requestId,
       requestBodyJson,
-      stream: Boolean(payload.stream)
+      stream: Boolean(payload.stream),
+      sessionId: logContext.sessionId,
+      purpose: logContext.purpose
     });
     const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
       method: "POST",
@@ -182,7 +211,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       requestId,
       responseStatus: response.status,
       responseBodyText: bodyText,
-      stream: Boolean(payload.stream)
+      stream: Boolean(payload.stream),
+      sessionId: logContext.sessionId,
+      purpose: logContext.purpose
     });
     let parsed: OpenAICompatibleChatCompletionResponse;
 
@@ -226,10 +257,51 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     aggregation.transportResponseBodyText += chunkText;
   }
 
+  private createStreamIdleTimeoutController(): StreamIdleTimeoutController {
+    const controller = new AbortController();
+    let timeoutHandle: NodeJS.Timeout | null = null;
+
+    const schedule = () => {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+      timeoutHandle = setTimeout(() => {
+        controller.abort(createStreamIdleTimeoutError(this.config.timeoutMs));
+      }, this.config.timeoutMs);
+    };
+
+    schedule();
+
+    return {
+      signal: controller.signal,
+      refresh: () => {
+        if (!controller.signal.aborted) {
+          schedule();
+        }
+      },
+      dispose: () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+      }
+    };
+  }
+
+  private rethrowStreamAbortReason(signal: AbortSignal, error: unknown): never {
+    if (signal.aborted && signal.reason instanceof Error) {
+      throw signal.reason;
+    }
+
+    throw error;
+  }
+
   private logTransportRequest(input: {
     requestId: string;
     requestBodyJson: string;
     stream: boolean;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
   }): void {
     this.logger?.info(
       {
@@ -237,6 +309,8 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         model: this.config.model,
         baseUrl: this.config.baseUrl,
         stream: input.stream,
+        sessionId: input.sessionId ?? null,
+        purpose: input.purpose ?? null,
         requestBodyJson: input.requestBodyJson
       },
       "LLM request"
@@ -248,6 +322,8 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     responseStatus: number | null;
     responseBodyText: string;
     stream: boolean;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
   }): void {
     this.logger?.info(
       {
@@ -255,10 +331,47 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         model: this.config.model,
         baseUrl: this.config.baseUrl,
         stream: input.stream,
+        sessionId: input.sessionId ?? null,
+        purpose: input.purpose ?? null,
         responseStatus: input.responseStatus,
         responseBodyText: input.responseBodyText
       },
       "LLM response"
+    );
+  }
+
+  private logMergedStreamResponse(input: {
+    requestId: string;
+    aggregation: StreamAggregation;
+    sessionId?: string | null;
+    purpose?: ModelTextGenerationPurpose;
+  }): void {
+    this.logger?.info(
+      {
+        requestId: input.requestId,
+        model: this.config.model,
+        baseUrl: this.config.baseUrl,
+        stream: true,
+        sessionId: input.sessionId ?? null,
+        purpose: input.purpose ?? null,
+        responseStatus: input.aggregation.transportResponseStatus,
+        mergedResponse: {
+          finishReason: input.aggregation.finishReason,
+          assistantText: input.aggregation.assistantText || null,
+          toolCalls: input.aggregation.toolCalls
+            .filter((toolCall) => Boolean(toolCall.function.name))
+            .map((toolCall) => ({
+              id: toolCall.id,
+              type: toolCall.type,
+              function: {
+                name: toolCall.function.name,
+                arguments: toolCall.function.arguments
+              }
+            })),
+          blocks: input.aggregation.blocks
+        }
+      },
+      "LLM response merged"
     );
   }
 
@@ -468,9 +581,11 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
   private async *streamChatCompletion(
     payload: ChatCompletionRequestPayload,
-    aggregation: StreamAggregation
+    aggregation: StreamAggregation,
+    logContext: ProviderLogContext = {}
   ): AsyncGenerator<QueryTurnStreamEvent, StreamAggregation, void> {
     const requestId = randomUUID();
+    const idleTimeout = this.createStreamIdleTimeoutController();
     const requestBodyJson = JSON.stringify({
       ...payload,
       stream: true
@@ -479,17 +594,25 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     this.logTransportRequest({
       requestId,
       requestBodyJson,
-      stream: true
+      stream: true,
+      sessionId: logContext.sessionId,
+      purpose: logContext.purpose
     });
-    const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${this.config.apiKey}`
-      },
-      body: requestBodyJson,
-      signal: AbortSignal.timeout(this.config.timeoutMs)
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.config.apiKey}`
+        },
+        body: requestBodyJson,
+        signal: idleTimeout.signal
+      });
+    } catch (error) {
+      idleTimeout.dispose();
+      this.rethrowStreamAbortReason(idleTimeout.signal, error);
+    }
     aggregation.transportResponseStatus = response.status;
 
     if (!response.ok) {
@@ -499,7 +622,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         requestId,
         responseStatus: response.status,
         responseBodyText: bodyText,
-        stream: true
+        stream: true,
+        sessionId: logContext.sessionId,
+        purpose: logContext.purpose
       });
       let parsed: OpenAICompatibleChatCompletionResponse | null = null;
       try {
@@ -514,7 +639,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     }
 
     if (!response.body) {
-      const fallbackAggregation = await this.createAggregationFromNonStream(payload);
+      const fallbackAggregation = await this.createAggregationFromNonStream(payload, logContext);
       for (const block of fallbackAggregation.blocks) {
         aggregation.blocks.push({ ...block });
       }
@@ -548,12 +673,19 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        let done: boolean;
+        let value: Uint8Array | undefined;
+        try {
+          ({ done, value } = await reader.read());
+        } catch (error) {
+          this.rethrowStreamAbortReason(idleTimeout.signal, error);
+        }
         if (done) {
           this.appendTransportResponseText(aggregation, decoder.decode());
           break;
         }
 
+        idleTimeout.refresh();
         const chunkText = decoder.decode(value, { stream: true });
         this.appendTransportResponseText(aggregation, chunkText);
         buffer += chunkText;
@@ -649,6 +781,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       };
       return aggregation;
     } finally {
+      idleTimeout.dispose();
       if (!streamFinished) {
         try {
           await reader.cancel();
@@ -660,18 +793,27 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         requestId,
         responseStatus: aggregation.transportResponseStatus,
         responseBodyText: aggregation.transportResponseBodyText,
-        stream: true
+        stream: true,
+        sessionId: logContext.sessionId,
+        purpose: logContext.purpose
+      });
+      this.logMergedStreamResponse({
+        requestId,
+        aggregation,
+        sessionId: logContext.sessionId,
+        purpose: logContext.purpose
       });
     }
   }
 
   private async createAggregationFromNonStream(
-    payload: ChatCompletionRequestPayload
+    payload: ChatCompletionRequestPayload,
+    logContext: ProviderLogContext = {}
   ): Promise<StreamAggregation> {
     const completion = await this.createChatCompletion({
       ...payload,
       stream: false
-    });
+    }, logContext);
     const aggregation = this.createEmptyAggregation();
     aggregation.transportRequestBodyJson = completion.requestBodyJson;
     aggregation.transportResponseStatus = completion.status;
@@ -819,7 +961,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     };
 
     const aggregation = this.createEmptyAggregation();
-    for await (const event of this.streamChatCompletion(payload, aggregation)) {
+    for await (const event of this.streamChatCompletion(payload, aggregation, {
+      sessionId: input.sessionId ?? null
+    })) {
       yield {
         type: "stream_event",
         event

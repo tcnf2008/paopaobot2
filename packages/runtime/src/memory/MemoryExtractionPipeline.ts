@@ -10,6 +10,7 @@ import { StorageLayout } from "../persistence/storageLayout.ts";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
 import type { MemoryConsolidationPipeline } from "./MemoryConsolidationPipeline.ts";
 import type { MemoryLocation } from "./types.ts";
+import type { ModelTextGenerationPurpose } from "../model/gateway.ts";
 
 type MemoryExtractionPipelineOptions = {
   modelGateway: ModelGateway;
@@ -68,6 +69,8 @@ export class MemoryExtractionPipeline {
         : null;
       const raw = await this.options.modelGateway.generateText({
         workspaceRoot: workspace.rootPath,
+        sessionId: session.id,
+        purpose: this.getGenerationPurpose(location),
         messages: buildMemoryExtractionPrompt({
           messages,
           existingManifest,
@@ -94,6 +97,17 @@ export class MemoryExtractionPipeline {
         "Memory extraction failed"
       );
     }
+  }
+
+  private getGenerationPurpose(location: MemoryLocation): ModelTextGenerationPurpose | undefined {
+    if (location.scope === "project") {
+      return "project_memory";
+    }
+    if (location.scope === "user") {
+      return "user_memory";
+    }
+
+    return undefined;
   }
 
   private resolveLocations(

@@ -230,7 +230,8 @@ export class QueryLoop {
           if (this.options.modelGateway.hasQueryTurn) {
             for await (const event of this.options.modelGateway.streamQueryTurn({
               prompt,
-              workspaceRoot: input.workspace.rootPath
+              workspaceRoot: input.workspace.rootPath,
+              sessionId: input.sessionId
             })) {
               if (event.type === "stream_event") {
                 this.options.onStreamEvent(input.workspace.id, input.sessionId, event.event);
@@ -467,6 +468,7 @@ export class QueryLoop {
     );
     const summaryText = await this.generateCompactionSummary(
       workspace.rootPath,
+      session.id,
       messagesToCompact,
       structuredSummary,
       existingCompaction,
@@ -524,6 +526,7 @@ export class QueryLoop {
 
   private async generateCompactionSummary(
     workspaceRoot: string,
+    sessionId: string,
     messagesToCompact: TranscriptMessageSnapshot[],
     structuredSummary: SessionCompactionSnapshot["structuredSummary"],
     existingCompaction: SessionCompactionSnapshot | null,
@@ -547,6 +550,7 @@ export class QueryLoop {
     try {
       const generatedSummary = await this.options.modelGateway.generateText({
         workspaceRoot,
+        sessionId,
         messages: buildCompactSummaryPrompt({
           messages: normalized.messages,
           structuredSummary,
@@ -604,6 +608,8 @@ export class QueryLoop {
     try {
       content = await this.options.modelGateway.generateText({
         workspaceRoot: workspace.rootPath,
+        sessionId: session.id,
+        purpose: "session_memory",
         messages: buildSessionMemoryUpdatePrompt({
           session,
           existingMemory,

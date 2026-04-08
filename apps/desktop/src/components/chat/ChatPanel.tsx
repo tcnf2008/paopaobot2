@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import type {
   SessionSnapshot,
   TranscriptDisplayDiffHunk,
@@ -236,6 +237,14 @@ function compactText(value: string, maxLength = 100): string {
     return normalized;
   }
   return `${normalized.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+}
+
+function normalizeProcessText(value: string): string {
+  return value.trim();
+}
+
+function formatActivityLine(entry: Extract<ProcessEntry, { type: "activity" }>): string {
+  return normalizeProcessText(entry.detail ? `${entry.title}：${entry.detail}` : entry.title);
 }
 
 function getToolTarget(
@@ -838,6 +847,7 @@ export function ChatPanel({
   const [expandedFileChanges, setExpandedFileChanges] = useState<Record<string, boolean>>({});
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
+  const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
   const renderItems = buildRenderItems(messages, session?.status);
   const hasLiveStreamingContent = Boolean(
     isStreaming || streamingText || streamingToolName || streamingToolArguments
@@ -875,6 +885,7 @@ export function ChatPanel({
     setExpandedFileChanges({});
     setIsPinnedToBottom(true);
     setHasUnseenUpdates(false);
+    setCopiedSessionId(null);
     element.scrollTop = element.scrollHeight;
   }, [session?.id]);
 
@@ -976,11 +987,27 @@ export function ChatPanel({
     }));
   }
 
+  async function handleCopySessionId(): Promise<void> {
+    if (!session?.id) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(session.id);
+      setCopiedSessionId(session.id);
+      window.setTimeout(() => {
+        setCopiedSessionId((current) => (current === session.id ? null : current));
+      }, 1_500);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "复制 session id 失败。");
+    }
+  }
+
   return (
     <section className="panel panel-chat">
       <div className="panel-header">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+        <div className="chat-panel-header-row">
+          <div className="chat-panel-header-main">
             {onToggleSidebar ? (
               <button
                 onClick={onToggleSidebar}
@@ -990,9 +1017,25 @@ export function ChatPanel({
                 <PanelLeftIcon />
               </button>
             ) : null}
-            <div>
+            <div className="chat-panel-title-block">
               <div className="section-label">Session</div>
               <h2>{session?.title ?? "Conversation"}</h2>
+              {session?.id ? (
+                <div className="session-id-row">
+                  <button
+                    type="button"
+                    className="session-id-button"
+                    onClick={() => void handleCopySessionId()}
+                    title="复制 Session ID"
+                  >
+                    <span className="session-id-label">ID</span>
+                    <span className="session-id-value">{session.id}</span>
+                  </button>
+                  <span className={`session-id-feedback ${copiedSessionId === session.id ? "visible" : ""}`}>
+                    已复制
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
           <div className="section-label">{session?.status ?? "idle"}</div>
@@ -1060,17 +1103,11 @@ export function ChatPanel({
                           return (
                             <article
                               key={entry.key}
-                              className={`execution-thought execution-thought-${entry.tone}`}
+                              className={`execution-process-line execution-process-line-thought execution-process-line-${entry.tone}`}
                             >
-                              <div className="execution-thought-head">
-                                <span className="execution-thought-label">
-                                  {entry.label ?? "中间思路"}
-                                </span>
-                                <span className="execution-step-time">
-                                  {formatMessageTime(entry.message.createdAt)}
-                                </span>
+                              <div className="execution-process-text">
+                                {normalizeProcessText(entry.message.contentText)}
                               </div>
-                              <MessageContent content={entry.message.contentText} />
                             </article>
                           );
                         }
@@ -1151,15 +1188,9 @@ export function ChatPanel({
                         return (
                           <article
                             key={entry.key}
-                            className={`execution-summary execution-summary-${entry.tone}`}
+                            className={`execution-process-line execution-process-line-activity execution-process-line-${entry.tone}`}
                           >
-                            <div className="execution-summary-head">
-                              <span className="execution-summary-title">{entry.title}</span>
-                              <span className="execution-step-time">{entry.time}</span>
-                            </div>
-                            {entry.detail ? (
-                              <div className="execution-summary-detail">{entry.detail}</div>
-                            ) : null}
+                            <div className="execution-process-text">{formatActivityLine(entry)}</div>
                           </article>
                         );
                       })}
@@ -1187,29 +1218,24 @@ export function ChatPanel({
 
               <div className="execution-steps">
                 {streamingToolName || streamingToolArguments ? (
-                  <article className="execution-summary execution-summary-running">
-                    <div className="execution-summary-head">
-                      <span className="execution-summary-title">
-                        {streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}
-                      </span>
+                  <article className="execution-process-line execution-process-line-activity execution-process-line-running">
+                    <div className="execution-process-text">
+                      {normalizeProcessText(
+                        streamingToolArguments
+                          ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
+                          : streamingToolName
+                            ? `正在准备 ${streamingToolName}`
+                            : "正在准备工具调用"
+                      )}
                     </div>
-                    {streamingToolArguments ? (
-                      <div className="execution-summary-detail">
-                        {compactText(streamingToolArguments, 120)}
-                      </div>
-                    ) : null}
                   </article>
                 ) : null}
               </div>
             </div>
 
             {streamingText ? (
-              <article className="execution-thought execution-thought-normal">
-                <div className="execution-thought-head">
-                  <span className="execution-thought-label">中间思路</span>
-                  <span className="execution-step-time">实时</span>
-                </div>
-                <MessageContent content={streamingText} />
+              <article className="execution-process-line execution-process-line-thought execution-process-line-normal">
+                <div className="execution-process-text">{normalizeProcessText(streamingText)}</div>
               </article>
             ) : null}
           </section>
