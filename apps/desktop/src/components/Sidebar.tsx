@@ -81,11 +81,7 @@ function formatRelativeTime(value: string): string {
   return new Date(value).toLocaleDateString();
 }
 
-function formatSessionSecondaryText(session: SessionSnapshot): string {
-  const statusLabel = session.status.replace(/_/g, " ");
-  const timeLabel = formatRelativeTime(session.updatedAt);
-  return [statusLabel, timeLabel].filter(Boolean).join(" · ");
-}
+
 
 function WorkspaceGroupItem({
   activeSessionId,
@@ -254,33 +250,32 @@ function WorkspaceGroupItem({
                       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
                     </svg>
                   </div>
-                  <div className="session-item-body">
-                    <div className="session-item-title">{item.title}</div>
-                    <div className="session-item-meta">
-                      <span className={`status-dot status-${item.status}`} />
-                      <span>{formatSessionSecondaryText(item)}</span>
-                    </div>
-                  </div>
+                  <div className="session-item-title">{item.title}</div>
                   {item.messageCount > 0 ? (
                     <div className="session-item-badge">{item.messageCount}</div>
                   ) : null}
                 </button>
 
-                <button
-                  type="button"
-                  className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
-                  title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
-                  onClick={async () => {
-                    if (!isPendingDelete) {
-                      setPendingDeleteKey(deleteKey);
-                      return;
-                    }
-                    setPendingDeleteKey(null);
-                    await onDeleteSession(group.workspace.id, item.id);
-                  }}
-                >
-                  {isPendingDelete ? "确认" : "删"}
-                </button>
+                <div className="session-actions">
+                  <span className={`session-time ${isPendingDelete ? "hidden" : ""}`}>
+                    {formatRelativeTime(item.updatedAt)}
+                  </span>
+                  <button
+                    type="button"
+                    className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
+                    title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
+                    onClick={async () => {
+                      if (!isPendingDelete) {
+                        setPendingDeleteKey(deleteKey);
+                        return;
+                      }
+                      setPendingDeleteKey(null);
+                      await onDeleteSession(group.workspace.id, item.id);
+                    }}
+                  >
+                    {isPendingDelete ? "确认" : "删"}
+                  </button>
+                </div>
               </div>
             );
           })}

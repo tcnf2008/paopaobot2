@@ -719,31 +719,51 @@ textarea {
 
 .session-main-button {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 9px 8px;
+  padding: 8px;
   cursor: pointer;
   text-align: left;
+  flex: 1;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-right: 4px;
+}
+
+.session-time {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.session-row:hover .session-time,
+.session-time.hidden {
+  display: none;
 }
 
 .session-delete-button {
   flex-shrink: 0;
   width: 28px;
   height: 22px;
-  margin-right: 4px;
   border: 0;
+  border-radius: 4px;
   background: rgba(148, 163, 184, 0.08);
   color: #94a3b8;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.18s ease, background 0.18s ease, color 0.18s ease;
+  display: none;
 }
 
 .session-row:hover .session-delete-button,
 .session-delete-button.confirm {
-  opacity: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .session-delete-button:hover {
@@ -1175,27 +1195,13 @@ textarea {
   color: #7dd3fc;
 }
 
-.session-item-body {
-  flex: 1;
-  min-width: 0;
-}
-
 .session-item-title {
+  flex: 1;
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.session-item-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: #64748b;
-  margin-top: 2px;
-  text-transform: capitalize;
 }
 
 .session-item-badge {
