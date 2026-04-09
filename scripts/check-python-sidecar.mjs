@@ -11,6 +11,7 @@ const sidecarRoot = path.join(repoRoot, "python_sidecar");
 const pythonPath = process.platform === "win32"
   ? path.join(sidecarRoot, ".venv", "Scripts", "python.exe")
   : path.join(sidecarRoot, ".venv", "bin", "python");
+const selfcheckUrl = process.env.PAOPAO_PYTHON_SIDECAR_SELFCHECK_URL ?? "http://example.com";
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -94,7 +95,7 @@ async function main() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         payload: {
-          url: "https://example.com",
+          url: selfcheckUrl,
           max_chars: 1000
         },
         session: {

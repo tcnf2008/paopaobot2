@@ -9,3 +9,5 @@ dist-electron
 !.env.example
 runtime-test-output.txt
 tmp/
+__pycache__/
+.venv/
