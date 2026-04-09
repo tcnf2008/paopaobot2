@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import type {
+  ActiveSkillSnapshot,
   AppSettings,
   SessionCompactionSnapshot,
   SessionSnapshot,
+  SkillListFilterInput,
+  SkillLoadInput,
+  SkillSelectionCandidateSnapshot,
+  SkillSnapshot,
   TaskSnapshot,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
@@ -90,6 +95,48 @@ type QueryLoopOptions = {
     reason?: string;
   }) => TaskSnapshot;
   consumeCancellationRequest: (sessionId: string) => string | null;
+  listSkills: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
+  selectSkills: (input: {
+    workspace: WorkspaceSnapshot;
+    session: SessionSnapshot;
+    latestUserPrompt: string;
+    activeTaskText: string | null;
+    activeFilePaths: string[];
+    activeSkillIds: string[];
+    maxCandidates: number;
+  }) => {
+    candidates: SkillSelectionCandidateSnapshot[];
+    autoActivatedSkillIds: string[];
+  };
+  loadSkill: (workspaceRoot: string, input: SkillLoadInput) => import("@paopao/shared").SkillContentSnapshot | null;
+  listActiveSkills: (workspaceRoot: string, sessionId: string) => ActiveSkillSnapshot[];
+  activateSkill: (input: {
+    rootPath: string;
+    workspaceId: string;
+    sessionId: string;
+    skillId: string;
+    triggerMode: "explicit" | "suggested" | "auto" | "manual";
+    selectionReasons: string[];
+  }) => ActiveSkillSnapshot;
+  recordSkillLoad: (input: {
+    rootPath: string;
+    sessionId: string;
+    skillId: string;
+    loadLevel: import("@paopao/shared").SkillLoadLevel;
+    loadedSections?: import("@paopao/shared").SkillSectionName[];
+    loadedResourcePaths?: string[];
+  }) => ActiveSkillSnapshot | null;
+  runSkillScript: (input: {
+    workspaceRoot: string;
+    skillId: string;
+    scriptPath: string;
+    args?: string[];
+  }) => Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    command: string;
+  }>;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -145,6 +192,11 @@ export class QueryLoop {
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
+      listSkills: options.listSkills,
+      loadSkill: options.loadSkill,
+      activateSkill: options.activateSkill,
+      recordSkillLoad: options.recordSkillLoad,
+      runSkillScript: options.runSkillScript,
       cancelTask: options.cancelTask,
       spawnSubagent: options.spawnSubagent
     });
@@ -206,6 +258,35 @@ export class QueryLoop {
         const activeTask = refreshedSession.taskId
           ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
           : null;
+        const activeSkills = this.options.listActiveSkills(input.workspace.rootPath, refreshedSession.id);
+        const skillSelection = this.selectSkillsForTurn(
+          input.workspace,
+          refreshedSession,
+          activeTask,
+          input.initialUserPrompt,
+          refreshedCompaction,
+          activeSkills,
+          visibleMessages
+        );
+        for (const candidate of skillSelection.candidates.filter((candidate) =>
+          skillSelection.autoActivatedSkillIds.includes(candidate.skillId)
+        )) {
+          this.options.activateSkill({
+            rootPath: input.workspace.rootPath,
+            workspaceId: input.workspace.id,
+            sessionId: refreshedSession.id,
+            skillId: candidate.skillId,
+            triggerMode: "auto",
+            selectionReasons: candidate.reasons
+          });
+          this.options.recordSkillLoad({
+            rootPath: input.workspace.rootPath,
+            sessionId: refreshedSession.id,
+            skillId: candidate.skillId,
+            loadLevel: "overview"
+          });
+        }
+        const updatedActiveSkills = this.options.listActiveSkills(input.workspace.rootPath, refreshedSession.id);
         const agentDefinition = this.getSessionAgentDefinition(
           input.workspace.rootPath,
           refreshedSession
@@ -243,7 +324,9 @@ export class QueryLoop {
             visibleRepair.hadTrailingUserMessage,
             coreMemoryNotes,
             projectMemoryManifest,
-            relevantMemories
+            relevantMemories,
+            this.buildCandidateSkillContextNotes(input.workspace.rootPath, skillSelection.candidates),
+            updatedActiveSkills
           )
         });
 
@@ -484,6 +567,14 @@ export class QueryLoop {
     }
 
     const structuredSummary = deriveStructuredCompaction(messagesToCompact);
+    const existingStructuredSummary = existingCompaction
+      ? {
+          ...existingCompaction.structuredSummary,
+          skillsUsed: existingCompaction.structuredSummary.skillsUsed ?? [],
+          skillConstraints: existingCompaction.structuredSummary.skillConstraints ?? [],
+          skillResourcesLoaded: existingCompaction.structuredSummary.skillResourcesLoaded ?? []
+        }
+      : null;
     const agentType = this.getSessionAgentType(workspace.rootPath, session);
     const sessionMemory = await this.updateSessionMemory(
       workspace,
@@ -508,22 +599,34 @@ export class QueryLoop {
         ? `${existingCompaction.summaryText}\n\n${summaryText}`
         : summaryText,
       summaryVersion: 3,
-      structuredSummary: existingCompaction
+      structuredSummary: existingStructuredSummary
         ? {
-          facts: [...existingCompaction.structuredSummary.facts, ...structuredSummary.facts].slice(-12),
+          facts: [...existingStructuredSummary.facts, ...structuredSummary.facts].slice(-12),
           completedActions: [
-            ...existingCompaction.structuredSummary.completedActions,
+            ...existingStructuredSummary.completedActions,
             ...structuredSummary.completedActions
           ].slice(-12),
           openQuestions: [
-            ...existingCompaction.structuredSummary.openQuestions,
+            ...existingStructuredSummary.openQuestions,
             ...structuredSummary.openQuestions
           ].slice(-12),
           filesTouched: [
-            ...existingCompaction.structuredSummary.filesTouched,
+            ...existingStructuredSummary.filesTouched,
             ...structuredSummary.filesTouched
           ].slice(-12),
-          taskState: [...existingCompaction.structuredSummary.taskState, ...structuredSummary.taskState].slice(-12)
+          taskState: [...existingStructuredSummary.taskState, ...structuredSummary.taskState].slice(-12),
+          skillsUsed: [
+            ...existingStructuredSummary.skillsUsed,
+            ...structuredSummary.skillsUsed
+          ].slice(-12),
+          skillConstraints: [
+            ...existingStructuredSummary.skillConstraints,
+            ...structuredSummary.skillConstraints
+          ].slice(-12),
+          skillResourcesLoaded: [
+            ...existingStructuredSummary.skillResourcesLoaded,
+            ...structuredSummary.skillResourcesLoaded
+          ].slice(-12)
         }
         : structuredSummary,
       createdAt: new Date().toISOString()
@@ -907,7 +1010,9 @@ export class QueryLoop {
     hadTrailingUserMessage: boolean,
     coreMemoryNotes: string[],
     projectMemoryManifest: string | null,
-    relevantMemories: MemoryTopic[] = []
+    relevantMemories: MemoryTopic[] = [],
+    skillCandidateNotes: string[] = [],
+    activeSkills: ActiveSkillSnapshot[] = []
   ): string[] {
     const notes: string[] = [...coreMemoryNotes];
 
@@ -942,6 +1047,14 @@ export class QueryLoop {
       notes.push(this.buildMemoryContextNote(relevantMemories));
     }
 
+    if (skillCandidateNotes.length > 0) {
+      notes.push(...skillCandidateNotes);
+    }
+
+    if (activeSkills.length > 0) {
+      notes.push(this.buildActiveSkillsNote(activeSkills));
+    }
+
     if (
       normalization.droppedDuplicateToolUses > 0 ||
       normalization.droppedOrphanToolResults > 0 ||
@@ -967,6 +1080,105 @@ export class QueryLoop {
     }
 
     return notes;
+  }
+
+  private selectSkillsForTurn(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    activeTask: TaskSnapshot | null,
+    latestUserPrompt: string,
+    compaction: SessionCompactionSnapshot | null,
+    activeSkills: ActiveSkillSnapshot[],
+    visibleMessages: TranscriptMessageSnapshot[]
+  ): {
+    candidates: SkillSelectionCandidateSnapshot[];
+    autoActivatedSkillIds: string[];
+  } {
+    return this.options.selectSkills({
+      workspace,
+      session,
+      latestUserPrompt: session.latestUserPrompt ?? latestUserPrompt,
+      activeTaskText: activeTask?.input ?? null,
+      activeFilePaths: this.extractActiveFilePaths(visibleMessages, compaction),
+      activeSkillIds: activeSkills.map((skill) => skill.skillId),
+      maxCandidates: 5
+    });
+  }
+
+  private extractActiveFilePaths(
+    messages: TranscriptMessageSnapshot[],
+    compaction: SessionCompactionSnapshot | null
+  ): string[] {
+    const filePaths = new Set<string>(compaction?.structuredSummary.filesTouched ?? []);
+    for (const message of messages) {
+      const inputJson =
+        message.contentJson?.input && typeof message.contentJson.input === "object"
+          ? (message.contentJson.input as Record<string, unknown>)
+          : null;
+      const filePath = typeof inputJson?.file_path === "string" ? inputJson.file_path : null;
+      if (filePath) {
+        filePaths.add(filePath);
+      }
+    }
+    return [...filePaths];
+  }
+
+  private buildCandidateSkillContextNotes(
+    workspaceRoot: string,
+    candidates: SkillSelectionCandidateSnapshot[]
+  ): string[] {
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    const loaded = candidates
+      .map((candidate) => {
+        const overview = this.options.loadSkill(workspaceRoot, {
+          skillId: candidate.skillId,
+          mode: "overview"
+        });
+        if (!overview) {
+          return null;
+        }
+        const preview = overview.sections.map((section) => `## ${section.title}\n${section.content}`).join("\n\n");
+        return [
+          `Candidate skill: ${candidate.skillId}`,
+          `score: ${candidate.score.toFixed(2)}`,
+          candidate.reasons.length > 0 ? `reasons: ${candidate.reasons.join(" | ")}` : null,
+          preview
+        ]
+          .filter(Boolean)
+          .join("\n");
+      })
+      .filter((item): item is string => Boolean(item));
+
+    if (loaded.length === 0) {
+      return [];
+    }
+
+    return [[
+      "Candidate skills for this turn. Use them when clearly relevant, and only load more detail if the task warrants it.",
+      ...loaded
+    ].join("\n\n")];
+  }
+
+  private buildActiveSkillsNote(activeSkills: ActiveSkillSnapshot[]): string {
+    const lines = activeSkills.map((skill) =>
+      [
+        `skill_id: ${skill.skillId}`,
+        `trigger: ${skill.triggerMode}`,
+        `load_level: ${skill.loadLevel}`,
+        skill.loadedSections.length > 0 ? `sections: ${skill.loadedSections.join(", ")}` : null,
+        skill.loadedResourcePaths.length > 0 ? `resources: ${skill.loadedResourcePaths.join(", ")}` : null
+      ]
+        .filter(Boolean)
+        .join(" | ")
+    );
+
+    return [
+      "Active skills already in use for this session. Preserve consistency with them unless the current task clearly requires a different approach.",
+      ...lines
+    ].join("\n");
   }
 
   private buildProjectMemoryManifestNote(projectMemoryManifest: string): string {

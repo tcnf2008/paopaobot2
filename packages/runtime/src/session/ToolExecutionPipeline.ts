@@ -1,5 +1,6 @@
 import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
 import type {
+  ActiveSkillSnapshot,
   AppSettings,
   SessionSnapshot,
   TaskSnapshot,
@@ -46,6 +47,35 @@ type ToolExecutionPipelineOptions = {
     message: TranscriptMessageSnapshot
   ) => void;
   onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
+  listSkills: (workspaceRoot: string, input?: import("@paopao/shared").SkillListFilterInput) => import("@paopao/shared").SkillSnapshot[];
+  loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillLoadInput) => import("@paopao/shared").SkillContentSnapshot | null;
+  activateSkill: (input: {
+    rootPath: string;
+    workspaceId: string;
+    sessionId: string;
+    skillId: string;
+    triggerMode: "explicit" | "suggested" | "auto" | "manual";
+    selectionReasons: string[];
+  }) => ActiveSkillSnapshot;
+  recordSkillLoad: (input: {
+    rootPath: string;
+    sessionId: string;
+    skillId: string;
+    loadLevel: import("@paopao/shared").SkillLoadLevel;
+    loadedSections?: import("@paopao/shared").SkillSectionName[];
+    loadedResourcePaths?: string[];
+  }) => ActiveSkillSnapshot | null;
+  runSkillScript: (input: {
+    workspaceRoot: string;
+    skillId: string;
+    scriptPath: string;
+    args?: string[];
+  }) => Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    command: string;
+  }>;
   cancelTask: (input: {
     workspaceRoot: string;
     taskId: string;
@@ -204,6 +234,7 @@ export class ToolExecutionPipeline {
 
       const executionContext = {
         workspaceRoot: workspace.rootPath,
+        workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
         sessionId: session.id,
         agentType,
@@ -213,6 +244,13 @@ export class ToolExecutionPipeline {
         pythonSidecarClient: this.options.pythonSidecarClient,
         taskStore: this.options.taskStore,
         subagentStore: this.options.subagentStore,
+        listSkills: (workspaceRoot: string, input?: import("@paopao/shared").SkillListFilterInput) =>
+          this.options.listSkills(workspaceRoot, input),
+        loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillLoadInput) =>
+          this.options.loadSkill(workspaceRoot, input),
+        activateSkill: this.options.activateSkill,
+        recordSkillLoad: this.options.recordSkillLoad,
+        runSkillScript: this.options.runSkillScript,
         cancelTask: this.options.cancelTask,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,

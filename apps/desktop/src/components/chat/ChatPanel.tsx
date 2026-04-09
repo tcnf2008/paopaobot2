@@ -854,6 +854,7 @@ function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {
 export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const session = usePaopaoSelector((state) => state.session);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
+  const skillLibrary = usePaopaoSelector((state) => state.skillLibrary);
   const messages = usePaopaoSelector((state) => state.messages);
   const streamingText = usePaopaoSelector((state) => state.streamingText);
   const streamingToolName = usePaopaoSelector((state) => state.streamingToolName);
@@ -869,6 +870,14 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const activeSkillDetails = useMemo(
+    () =>
+      skillLibrary.activeSkills.map((activeSkill) => ({
+        activeSkill,
+        snapshot: skillLibrary.skills.find((skill) => skill.id === activeSkill.skillId) ?? null
+      })),
+    [skillLibrary]
+  );
   const renderItems = useMemo<PreparedRenderItem[]>(() => {
     return buildRenderItems(messages, session?.status).map((item) =>
       item.type === "turn"
@@ -1268,6 +1277,69 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
           </div>
           <div className="section-label">{session?.status ?? "idle"}</div>
         </div>
+        {activeSkillDetails.length > 0 ? (
+          <div className="active-skills-row">
+            <div className="section-label">Active Skills</div>
+            <div className="active-skills-list">
+              {activeSkillDetails.map(({ activeSkill, snapshot }) => (
+                <div key={activeSkill.skillId} className="active-skill-chip">
+                  <div className="active-skill-chip-main">
+                    <span className="active-skill-chip-title">{snapshot?.title ?? activeSkill.skillId}</span>
+                    <span className="active-skill-chip-meta">
+                      {activeSkill.triggerMode} · {activeSkill.loadLevel}
+                    </span>
+                  </div>
+                  {workspaceId && session ? (
+                    <div className="active-skill-feedback">
+                      <button
+                        type="button"
+                        className="icon-button mini-action"
+                        title="Skill helpful"
+                        onClick={() => {
+                          void actions
+                            .submitSkillFeedback({
+                              workspaceId,
+                              sessionId: session.id,
+                              skillId: activeSkill.skillId,
+                              rating: "helpful"
+                            })
+                            .then(() => toast.success("已记录 helpful skill 反馈。"))
+                            .catch(() => {});
+                        }}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M7 10v12" />
+                          <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.98 2.26l-1.17 8A2 2 0 0 1 18.66 22H4a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h3l3.43-6.87A2 2 0 0 1 12.22 0c.64 0 1.18.48 1.25 1.11z" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button mini-action"
+                        title="Skill unhelpful"
+                        onClick={() => {
+                          void actions
+                            .submitSkillFeedback({
+                              workspaceId,
+                              sessionId: session.id,
+                              skillId: activeSkill.skillId,
+                              rating: "unhelpful"
+                            })
+                            .then(() => toast.success("已记录 unhelpful skill 反馈。"))
+                            .catch(() => {});
+                        }}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M17 14V2" />
+                          <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.98-2.26l1.17-8A2 2 0 0 1 5.34 2H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-3l-3.43 6.87A2 2 0 0 1 11.78 24c-.64 0-1.18-.48-1.25-1.11z" />
+                        </svg>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div ref={messageListRef} className="message-list" onScroll={handleMessageListScroll}>

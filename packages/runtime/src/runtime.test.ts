@@ -236,6 +236,21 @@ test("runtime forwards sessionId to the query turn provider", async () => {
   assert.deepEqual(seenSessionIds, [opened.currentSession.id]);
 });
 
+test("runtime app snapshots include the visible skill library", () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const runtime = createPaopaoRuntime({
+    dataRoot,
+    repoRoot: process.cwd()
+  });
+
+  const snapshot = runtime.openWorkspaceForApp(workspaceRoot);
+
+  assert.ok(snapshot.skillLibrary.skills.length > 0);
+  assert.ok(snapshot.skillLibrary.skills.some((skill) => skill.id === "skill:builtin:repo-onboarding"));
+  assert.deepEqual(snapshot.skillLibrary.activeSkills, []);
+});
+
 test("query loop stops consuming the current turn after tool_call_completed", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");

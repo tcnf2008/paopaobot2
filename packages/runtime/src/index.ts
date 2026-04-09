@@ -2,9 +2,12 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { config as loadDotenv } from "dotenv";
 import type {
+  ActiveSkillSnapshot,
   AppSettings,
   AppStateSnapshot,
   CancelSessionInput,
@@ -14,12 +17,17 @@ import type {
   CreateSessionInput,
   CreateSessionResult,
   DeleteSessionInput,
+  ExportSkillInput,
+  ImportSkillInput,
   OpenWorkspaceResult,
+  ReloadSkillsInput,
   ReorderWorkspacesInput,
   RuntimeEvent,
   SelectSessionInput,
   SessionSnapshot,
   SelectSessionResult,
+  SkillLibrarySnapshot,
+  SubmitSkillFeedbackInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
   SendMessageInput,
@@ -58,6 +66,13 @@ import { PythonSidecarManager } from "./integrations/pythonSidecar/PythonSidecar
 import { PythonSidecarClient } from "./integrations/pythonSidecar/PythonSidecarClient.ts";
 import type { PythonSidecarClientLike } from "./integrations/pythonSidecar/types.ts";
 import type { Logger } from "pino";
+import {
+  SkillCatalogService,
+  SkillFeedbackStore,
+  SkillLoader,
+  SkillSelector,
+  SkillUsageStore
+} from "./skills/index.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -78,6 +93,7 @@ type WorkspaceCache = {
 };
 
 const APP_DIR_NAME = ".paopao";
+const execFileAsync = promisify(execFile);
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -138,6 +154,16 @@ export class PaopaoRuntime {
 
   private readonly workspaceRegistryStore: WorkspaceRegistryStore;
 
+  private readonly skillCatalogService: SkillCatalogService;
+
+  private readonly skillLoader: SkillLoader;
+
+  private readonly skillSelector: SkillSelector;
+
+  private readonly skillUsageStore: SkillUsageStore;
+
+  private readonly skillFeedbackStore: SkillFeedbackStore;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly workspaceCache = new Map<string, WorkspaceCache>();
@@ -187,6 +213,30 @@ export class PaopaoRuntime {
     this.workspaceRegistryStore = new WorkspaceRegistryStore({
       path: storageLayout.getWorkspaceRegistryPath()
     });
+    this.skillFeedbackStore = new SkillFeedbackStore({
+      storageLayout,
+      nowIso
+    });
+    this.skillUsageStore = new SkillUsageStore({
+      storageLayout,
+      nowIso
+    });
+    this.skillCatalogService = new SkillCatalogService({
+      builtinRoots: options.repoRoot
+        ? [path.join(options.repoRoot, "packages", "runtime", "skills", "builtin")]
+        : [],
+      userRoot: storageLayout.getSkillsDir(),
+      storageLayout,
+      nowIso,
+      readFeedbackSummary: (skillId) => this.skillFeedbackStore.readSummary(skillId),
+      readLastUsedAt: (skillId) => {
+        const activeWorkspaceId = this.workspaceRegistryStore.read().lastActiveWorkspaceId;
+        const activeWorkspaceRoot = activeWorkspaceId ? this.resolveWorkspaceRoot(activeWorkspaceId) : null;
+        return activeWorkspaceRoot ? this.skillUsageStore.getLastUsedAt(activeWorkspaceRoot, skillId) : null;
+      }
+    });
+    this.skillLoader = new SkillLoader(this.skillCatalogService);
+    this.skillSelector = new SkillSelector();
     this.transcriptStore = new TranscriptStore({
       createId,
       nowIso,
@@ -290,6 +340,42 @@ export class PaopaoRuntime {
           taskId,
           reason
         }),
+      listSkills: (workspaceRoot, input) => this.skillCatalogService.listSkills(workspaceRoot, input),
+      selectSkills: ({ workspace, session, latestUserPrompt, activeTaskText, activeFilePaths, activeSkillIds, maxCandidates }) =>
+        this.skillSelector.selectCandidates(
+          {
+            workspaceId: workspace.id,
+            workspaceRoot: workspace.rootPath,
+            sessionId: session.id,
+            agentType: session.kind === "sidechain" ? "general-purpose" : "primary",
+            latestUserPrompt,
+            activeTaskText,
+            activeFilePaths,
+            activeSkillIds,
+            maxCandidates
+          },
+          this.skillCatalogService.listSkills(workspace.rootPath, { enabledOnly: true })
+        ),
+      loadSkill: (workspaceRoot, input) => this.skillLoader.load(workspaceRoot, input),
+      listActiveSkills: (workspaceRoot, sessionId) =>
+        this.skillUsageStore.listActiveForSession(workspaceRoot, sessionId),
+      activateSkill: (input) => {
+        const activeSkill = this.skillUsageStore.activate(input);
+        this.emitActiveSkillsUpdated(input.workspaceId, input.rootPath, input.sessionId);
+        this.skillCatalogService.reload(input.rootPath);
+        this.emitSkillLibraryUpdated(input.rootPath, input.workspaceId);
+        return activeSkill;
+      },
+      recordSkillLoad: (input) => {
+        const activeSkill = this.skillUsageStore.recordLoad(input);
+        if (activeSkill) {
+          this.emitActiveSkillsUpdated(activeSkill.workspaceId, input.rootPath, input.sessionId);
+          this.skillCatalogService.reload(input.rootPath);
+          this.emitSkillLibraryUpdated(input.rootPath, activeSkill.workspaceId);
+        }
+        return activeSkill;
+      },
+      runSkillScript: (input) => this.runSkillScript(input),
       consumeCancellationRequest: (sessionId) => this.consumeCancellationRequest(sessionId),
       spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType, contextMode, executionMode }) => {
         const agentDefinition = getAgentDefinition(agentType);
@@ -372,7 +458,8 @@ export class PaopaoRuntime {
           workspaceId: workspace.id,
           payload: {
             session: updatedChildSession,
-            sessions: this.sessionStore.listSessions(workspace.rootPath)
+            sessions: this.sessionStore.listSessions(workspace.rootPath),
+            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, childSession.id)
           }
         });
         this.emitEvent({
@@ -529,7 +616,8 @@ export class PaopaoRuntime {
       workspaceId: input.workspaceId,
       payload: {
         session,
-        sessions: this.ensureWorkspaceCacheById(input.workspaceId).sessions
+        sessions: this.ensureWorkspaceCacheById(input.workspaceId).sessions,
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
       }
     });
     return this.buildAppStateSnapshot();
@@ -640,6 +728,60 @@ export class PaopaoRuntime {
     return this.buildAppStateSnapshot();
   }
 
+  reloadSkillsForApp(input: ReloadSkillsInput = {}): AppStateSnapshot {
+    const workspaceRoot = input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : this.buildAppStateSnapshot().workspace?.rootPath ?? null;
+    this.skillCatalogService.reload(workspaceRoot);
+    this.emitSkillLibraryUpdated(workspaceRoot, input.workspaceId ?? null);
+    return this.buildAppStateSnapshot();
+  }
+
+  importSkillForApp(input: ImportSkillInput): AppStateSnapshot {
+    const activeWorkspace = this.buildAppStateSnapshot().workspace;
+    if (input.scope === "workspace" && !input.workspaceId && !activeWorkspace) {
+      throw new Error("A workspace must be open to import a workspace skill.");
+    }
+    const workspaceRoot = input.scope === "workspace"
+      ? this.getWorkspaceRoot(input.workspaceId ?? activeWorkspace?.id ?? "")
+      : (input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : activeWorkspace?.rootPath ?? null);
+    if (!input.sourcePath) {
+      throw new Error("sourcePath is required.");
+    }
+    this.skillCatalogService.importSkill({
+      workspaceRoot: input.scope === "workspace" ? workspaceRoot : workspaceRoot ?? null,
+      sourcePath: input.sourcePath,
+      scope: input.scope
+    });
+    this.emitSkillLibraryUpdated(workspaceRoot ?? null, input.workspaceId ?? null);
+    return this.buildAppStateSnapshot();
+  }
+
+  exportSkillForApp(input: ExportSkillInput): AppStateSnapshot {
+    const workspaceRoot = input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : this.buildAppStateSnapshot().workspace?.rootPath ?? null;
+    if (!input.destinationPath) {
+      throw new Error("destinationPath is required.");
+    }
+    this.skillCatalogService.exportSkill({
+      workspaceRoot: workspaceRoot ?? null,
+      skillId: input.skillId,
+      destinationPath: input.destinationPath
+    });
+    return this.buildAppStateSnapshot();
+  }
+
+  submitSkillFeedbackForApp(input: SubmitSkillFeedbackInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    this.skillFeedbackStore.submit({
+      skillId: input.skillId,
+      rating: input.rating,
+      note: input.note,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId
+    });
+    this.skillCatalogService.reload(workspaceRoot);
+    this.emitSkillLibraryUpdated(workspaceRoot, input.workspaceId);
+    return this.buildAppStateSnapshot();
+  }
+
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
@@ -659,7 +801,8 @@ export class PaopaoRuntime {
         workspace,
         currentSession,
         sessions,
-        tasks
+        tasks,
+        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, currentSession.id)
       }
     });
 
@@ -704,7 +847,8 @@ export class PaopaoRuntime {
       workspaceId: input.workspaceId,
       payload: {
         session,
-        sessions
+        sessions,
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
       }
     });
 
@@ -714,7 +858,8 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions,
-        messages: []
+        messages: [],
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
       }
     });
 
@@ -738,7 +883,8 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions,
-        messages
+        messages,
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, input.sessionId)
       }
     });
 
@@ -1065,6 +1211,60 @@ export class PaopaoRuntime {
     this.workspaceRoots.delete(workspaceId);
   }
 
+  private getActiveSkillsSnapshot(
+    workspaceRoot: string | null,
+    sessionId: string | null
+  ): ActiveSkillSnapshot[] {
+    if (!workspaceRoot || !sessionId) {
+      return [];
+    }
+
+    return this.skillUsageStore.listActiveForSession(workspaceRoot, sessionId);
+  }
+
+  private getSkillLibrarySnapshot(
+    workspaceRoot: string | null,
+    sessionId: string | null
+  ): SkillLibrarySnapshot {
+    return this.skillCatalogService.readLibrarySnapshot(
+      workspaceRoot,
+      this.getActiveSkillsSnapshot(workspaceRoot, sessionId)
+    );
+  }
+
+  private emitSkillLibraryUpdated(
+    workspaceRoot: string | null,
+    workspaceId: string | null
+  ): void {
+    this.emitEvent({
+      eventType: "skill.library.updated",
+      workspaceId,
+      payload: {
+        skillLibrary: this.getSkillLibrarySnapshot(
+          workspaceRoot,
+          workspaceId && workspaceRoot
+            ? this.sessionStore.getCurrentSessionId(workspaceRoot)
+            : null
+        )
+      }
+    });
+  }
+
+  private emitActiveSkillsUpdated(
+    workspaceId: string,
+    workspaceRoot: string,
+    sessionId: string
+  ): void {
+    this.emitEvent({
+      eventType: "session.skills.updated",
+      workspaceId,
+      payload: {
+        sessionId,
+        activeSkills: this.getActiveSkillsSnapshot(workspaceRoot, sessionId)
+      }
+    });
+  }
+
   private buildAppStateSnapshot(registryState = this.workspaceRegistryStore.read()): AppStateSnapshot {
     const groups: WorkspaceSidebarGroup[] = [];
     const invalidWorkspaceIds: string[] = [];
@@ -1127,6 +1327,7 @@ export class PaopaoRuntime {
           (candidate) => candidate.id === resolvedActiveSessionId
         ) ?? activeGroup.sessions[0] ?? null
       : null;
+    const skillLibrary = this.getSkillLibrarySnapshot(workspace?.rootPath ?? null, session?.id ?? null);
 
     return {
       sidebar: {
@@ -1138,7 +1339,8 @@ export class PaopaoRuntime {
       session,
       sessions: activeGroup?.sessions ?? [],
       tasks: workspace ? this.ensureWorkspaceCacheById(workspace.id).tasks : [],
-      messages: workspace && session ? this.getCachedMessages(workspace.id, session.id) : []
+      messages: workspace && session ? this.getCachedMessages(workspace.id, session.id) : [],
+      skillLibrary
     };
   }
 
@@ -1167,6 +1369,83 @@ export class PaopaoRuntime {
     status: string;
   }): boolean {
     return !["idle", "waiting_user", "requires_action", "error"].includes(session.status);
+  }
+
+  private async runSkillScript(input: {
+    workspaceRoot: string;
+    skillId: string;
+    scriptPath: string;
+    args?: string[];
+  }): Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    command: string;
+  }> {
+    const skill = this.skillCatalogService.getSkill(input.workspaceRoot, input.skillId);
+    if (!skill) {
+      throw new Error(`Skill not found: ${input.skillId}`);
+    }
+
+    const normalizedRelativePath = input.scriptPath.replace(/\\/g, "/");
+    if (!normalizedRelativePath.startsWith("scripts/")) {
+      throw new Error("Only scripts/ resources can be executed.");
+    }
+
+    const script = skill.resourceIndex.find(
+      (resource) => resource.relativePath === normalizedRelativePath && resource.kind === "script"
+    );
+    if (!script) {
+      throw new Error(`Skill script not found: ${input.scriptPath}`);
+    }
+
+    const extension = path.extname(script.absolutePath).toLowerCase();
+    const args = input.args ?? [];
+    let command: string;
+    let commandArgs: string[];
+
+    if (extension === ".sh") {
+      command = "bash";
+      commandArgs = [script.absolutePath, ...args];
+    } else if (extension === ".py") {
+      command = "python3";
+      commandArgs = [script.absolutePath, ...args];
+    } else if (extension === ".js" || extension === ".mjs" || extension === ".cjs") {
+      command = "node";
+      commandArgs = [script.absolutePath, ...args];
+    } else {
+      throw new Error(`Unsupported skill script type: ${extension || "(no extension)"}`);
+    }
+
+    try {
+      const { stdout, stderr } = await execFileAsync(command, commandArgs, {
+        cwd: input.workspaceRoot,
+        env: {
+          ...process.env,
+          PAOPAO_WORKSPACE_ROOT: input.workspaceRoot,
+          PAOPAO_SKILL_ID: input.skillId
+        },
+        maxBuffer: 1024 * 1024
+      });
+      return {
+        stdout,
+        stderr,
+        exitCode: 0,
+        command: [command, ...commandArgs].join(" ")
+      };
+    } catch (error) {
+      const executionError = error as {
+        stdout?: string;
+        stderr?: string;
+        code?: number;
+      };
+      return {
+        stdout: executionError.stdout ?? "",
+        stderr: executionError.stderr ?? "",
+        exitCode: typeof executionError.code === "number" ? executionError.code : 1,
+        command: [command, ...commandArgs].join(" ")
+      };
+    }
   }
 
   private consumeCancellationRequest(sessionId: string): string | null {

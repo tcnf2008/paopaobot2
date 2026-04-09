@@ -14,11 +14,15 @@ import type {
   ContinueSessionInput,
   CreateSessionInput,
   DeleteSessionInput,
+  ExportSkillInput,
+  ImportSkillInput,
+  ReloadSkillsInput,
   ReorderWorkspacesInput,
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
-  SendMessageInput
+  SendMessageInput,
+  SubmitSkillFeedbackInput
 } from "@paopao/shared";
 
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -200,6 +204,52 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:workspace-overflow", (input: SetWorkspaceOverflowExpandedInput) => {
     return runtime.setWorkspaceOverflowExpandedForApp(input);
+  });
+
+  handleIpc("paopao:skills-reload", (input: ReloadSkillsInput = {}) => {
+    return runtime.reloadSkillsForApp(input);
+  });
+
+  handleIpc("paopao:skills-import", async (input: ImportSkillInput) => {
+    let sourcePath = input.sourcePath?.trim() ?? "";
+    if (!sourcePath) {
+      const result = await dialog.showOpenDialog({
+        title: "Import Skill",
+        properties: ["openDirectory"]
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return runtime.bootstrapApp();
+      }
+      sourcePath = result.filePaths[0];
+    }
+
+    return runtime.importSkillForApp({
+      ...input,
+      sourcePath
+    });
+  });
+
+  handleIpc("paopao:skills-export", async (input: ExportSkillInput) => {
+    let destinationPath = input.destinationPath?.trim() ?? "";
+    if (!destinationPath) {
+      const result = await dialog.showOpenDialog({
+        title: "Export Skill",
+        properties: ["openDirectory", "createDirectory"]
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return runtime.bootstrapApp();
+      }
+      destinationPath = result.filePaths[0];
+    }
+
+    return runtime.exportSkillForApp({
+      ...input,
+      destinationPath
+    });
+  });
+
+  handleIpc("paopao:skills-feedback", (input: SubmitSkillFeedbackInput) => {
+    return runtime.submitSkillFeedbackForApp(input);
   });
 
   ipcMain.on(

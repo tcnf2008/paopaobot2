@@ -187,6 +187,9 @@ function buildQuerySystemPrompt(
 }
 
 function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryProtocolMessage {
+  const skillsUsed = compaction.structuredSummary.skillsUsed ?? [];
+  const skillConstraints = compaction.structuredSummary.skillConstraints ?? [];
+  const skillResourcesLoaded = compaction.structuredSummary.skillResourcesLoaded ?? [];
   return {
     role: "system",
     content: [
@@ -197,6 +200,9 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
       `未解决问题：${compaction.structuredSummary.openQuestions.join(" | ") || "(无)"}`,
       `涉及文件：${compaction.structuredSummary.filesTouched.join(" | ") || "(无)"}`,
       `任务状态：${compaction.structuredSummary.taskState.join(" | ") || "(无)"}`,
+      `使用过的 skills：${skillsUsed.join(" | ") || "(无)"}`,
+      `skill 约束：${skillConstraints.join(" | ") || "(无)"}`,
+      `已加载 skill 资源：${skillResourcesLoaded.join(" | ") || "(无)"}`,
       compaction.summaryText
     ].join("\n")
   };
@@ -295,6 +301,9 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
   const openQuestions: string[] = [];
   const filesTouched: string[] = [];
   const taskState: string[] = [];
+  const skillsUsed: string[] = [];
+  const skillConstraints: string[] = [];
+  const skillResourcesLoaded: string[] = [];
 
   for (const message of messages) {
     const normalized = message.contentText.trim().replace(/\s+/g, " ").slice(0, 220);
@@ -328,6 +337,32 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
     if (message.kind === "error") {
       taskState.push(`Error observed: ${normalized}`);
     }
+    if (message.role === "tool" && message.kind === "tool_result") {
+      const toolName =
+        typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+      if (toolName === "SkillLoad" || toolName === "SkillRun") {
+        const llmContent =
+          message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
+            ? (message.contentJson.llmContent as Record<string, unknown>)
+            : null;
+        const skillId = typeof llmContent?.skill_id === "string" ? llmContent.skill_id : null;
+        if (skillId) {
+          skillsUsed.push(skillId);
+        }
+        if (toolName === "SkillLoad") {
+          const mode = typeof llmContent?.mode === "string" ? llmContent.mode : null;
+          if (skillId && mode) {
+            skillConstraints.push(`${skillId} loaded as ${mode}`);
+          }
+        }
+        if (toolName === "SkillRun") {
+          const scriptPath = typeof llmContent?.script_path === "string" ? llmContent.script_path : null;
+          if (skillId && scriptPath) {
+            skillResourcesLoaded.push(`${skillId}:${scriptPath}`);
+          }
+        }
+      }
+    }
   }
 
   return {
@@ -335,6 +370,9 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
     completedActions: takeUnique(completedActions),
     openQuestions: takeUnique(openQuestions),
     filesTouched: takeUnique(filesTouched),
-    taskState: takeUnique(taskState)
+    taskState: takeUnique(taskState),
+    skillsUsed: takeUnique(skillsUsed),
+    skillConstraints: takeUnique(skillConstraints),
+    skillResourcesLoaded: takeUnique(skillResourcesLoaded)
   };
 }

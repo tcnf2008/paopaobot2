@@ -1,0 +1,186 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { SkillCatalogService } from "./SkillCatalogService.ts";
+
+function createTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeSkill(input: {
+  rootDir: string;
+  name: string;
+  title: string;
+  description: string;
+  tags?: string[];
+  extraFrontmatter?: string[];
+  body?: string;
+  resources?: Array<{ relativePath: string; content: string }>;
+}): string {
+  const skillDir = path.join(input.rootDir, input.name);
+  fs.mkdirSync(skillDir, { recursive: true });
+
+  const frontmatter = [
+    "---",
+    `name: ${input.name}`,
+    `title: ${input.title}`,
+    `description: ${input.description}`,
+    `tags: [${(input.tags ?? []).join(", ")}]`,
+    ...(input.extraFrontmatter ?? []),
+    "---"
+  ].join("\n");
+
+  const body = input.body ?? [
+    "# Skill",
+    "",
+    "## Use When",
+    "- Default use case",
+    "",
+    "## Avoid When",
+    "- Default avoid case",
+    "",
+    "## Quick Start",
+    "1. Read the nearest file.",
+    "",
+    "## Workflow",
+    "Follow the local evidence."
+  ].join("\n");
+
+  fs.writeFileSync(path.join(skillDir, "SKILL.md"), `${frontmatter}\n${body}\n`, "utf8");
+
+  for (const resource of input.resources ?? []) {
+    const resourcePath = path.join(skillDir, resource.relativePath);
+    fs.mkdirSync(path.dirname(resourcePath), { recursive: true });
+    fs.writeFileSync(resourcePath, resource.content, "utf8");
+  }
+
+  return skillDir;
+}
+
+test("SkillCatalogService scans skills across scopes and preserves shadowed entries", () => {
+  const builtinRoot = createTempDir("skill-builtin-");
+  const userRoot = createTempDir("skill-user-");
+  const workspaceRoot = createTempDir("skill-workspace-");
+  const workspaceSkillsRoot = path.join(workspaceRoot, ".paopao", "skills");
+
+  writeSkill({
+    rootDir: builtinRoot,
+    name: "shared-skill",
+    title: "Shared Skill Builtin",
+    description: "Builtin shared skill.",
+    tags: ["builtin"]
+  });
+  writeSkill({
+    rootDir: userRoot,
+    name: "user-helper",
+    title: "User Helper",
+    description: "User scoped helper.",
+    tags: ["user"]
+  });
+  writeSkill({
+    rootDir: workspaceSkillsRoot,
+    name: "shared-skill",
+    title: "Shared Skill Workspace",
+    description: "Workspace override.",
+    tags: ["workspace"],
+    resources: [
+      {
+        relativePath: "scripts/check.sh",
+        content: "#!/usr/bin/env bash\necho workspace\n"
+      }
+    ]
+  });
+
+  const service = new SkillCatalogService({
+    builtinRoots: [builtinRoot],
+    userRoot,
+    nowIso: () => "2026-04-09T10:00:00.000Z"
+  });
+
+  const skills = service.listSkills(workspaceRoot);
+  assert.equal(skills.length, 3);
+
+  const workspaceSkill = skills.find((skill) => skill.id === "skill:workspace:shared-skill");
+  const builtinSkill = skills.find((skill) => skill.id === "skill:builtin:shared-skill");
+  const userSkill = skills.find((skill) => skill.id === "skill:user:user-helper");
+
+  assert.ok(workspaceSkill);
+  assert.ok(builtinSkill);
+  assert.ok(userSkill);
+  assert.equal(workspaceSkill.status, "enabled");
+  assert.equal(builtinSkill.status, "shadowed");
+  assert.equal(builtinSkill.shadowedBySkillId, workspaceSkill.id);
+  assert.equal(workspaceSkill.resourceIndex[0]?.relativePath, "scripts/check.sh");
+
+  const overview = service.load(workspaceRoot, {
+    skillId: workspaceSkill.id,
+    mode: "overview"
+  });
+  assert.ok(overview);
+  assert.deepEqual(
+    overview.sections.map((section) => section.section),
+    ["use_when", "avoid_when", "quick_start"]
+  );
+
+  const resource = service.load(workspaceRoot, {
+    skillId: workspaceSkill.id,
+    mode: "resource",
+    resourcePath: "scripts/check.sh"
+  });
+  assert.ok(resource);
+  assert.equal(resource.resources.length, 1);
+  assert.equal(resource.resources[0]?.kind, "script");
+});
+
+test("SkillCatalogService imports and exports workspace skills", () => {
+  const builtinRoot = createTempDir("skill-builtin-");
+  const userRoot = createTempDir("skill-user-");
+  const workspaceRoot = createTempDir("skill-workspace-");
+  const sourceRoot = createTempDir("skill-import-source-");
+  const exportRoot = createTempDir("skill-export-root-");
+
+  writeSkill({
+    rootDir: builtinRoot,
+    name: "builtin-skill",
+    title: "Builtin Skill",
+    description: "Builtin catalog entry."
+  });
+  const importedSkillDir = writeSkill({
+    rootDir: sourceRoot,
+    name: "workspace-imported",
+    title: "Workspace Imported",
+    description: "Imported into workspace scope.",
+    resources: [
+      {
+        relativePath: "templates/summary.md",
+        content: "# Template\n"
+      }
+    ]
+  });
+
+  const service = new SkillCatalogService({
+    builtinRoots: [builtinRoot],
+    userRoot
+  });
+
+  const imported = service.importSkill({
+    workspaceRoot,
+    sourcePath: importedSkillDir,
+    scope: "workspace"
+  });
+
+  assert.equal(imported.id, "skill:workspace:workspace-imported");
+  assert.ok(fs.existsSync(path.join(workspaceRoot, ".paopao", "skills", "workspace-imported", "SKILL.md")));
+
+  const exportedPath = service.exportSkill({
+    workspaceRoot,
+    skillId: imported.id,
+    destinationPath: exportRoot
+  });
+
+  assert.equal(exportedPath, path.join(exportRoot, "workspace-imported"));
+  assert.ok(fs.existsSync(path.join(exportedPath, "SKILL.md")));
+  assert.ok(fs.existsSync(path.join(exportedPath, "templates", "summary.md")));
+});

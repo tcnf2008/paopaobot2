@@ -1,3 +1,12 @@
+import type {
+  ActiveSkillSnapshot,
+  ExportSkillInput,
+  ImportSkillInput,
+  ReloadSkillsInput,
+  SkillLibrarySnapshot,
+  SubmitSkillFeedbackInput
+} from "./skills.ts";
+
 export type ToolName =
   | "Read"
   | "Edit"
@@ -12,6 +21,9 @@ export type ToolName =
   | "Subagent"
   | "TaskRead"
   | "TaskCancel"
+  | "SkillList"
+  | "SkillLoad"
+  | "SkillRun"
   | "WebFetch"
   | "WebSearch";
 
@@ -29,6 +41,9 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Subagent",
   "TaskRead",
   "TaskCancel",
+  "SkillList",
+  "SkillLoad",
+  "SkillRun",
   "WebFetch",
   "WebSearch"
 ];
@@ -186,6 +201,9 @@ export type SessionCompactionSnapshot = {
     openQuestions: string[];
     filesTouched: string[];
     taskState: string[];
+    skillsUsed: string[];
+    skillConstraints: string[];
+    skillResourcesLoaded: string[];
   };
   createdAt: string;
 };
@@ -219,6 +237,7 @@ export type AppStateSnapshot = {
   sessions: SessionSnapshot[];
   tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
+  skillLibrary: SkillLibrarySnapshot;
 };
 
 export type SendMessageInput = {
@@ -339,6 +358,7 @@ export type RuntimeEvent =
         currentSession: SessionSnapshot;
         sessions: SessionSnapshot[];
         tasks: TaskSnapshot[];
+        skillLibrary: SkillLibrarySnapshot;
       };
     }
   | {
@@ -349,6 +369,7 @@ export type RuntimeEvent =
       payload: {
         session: SessionSnapshot;
         sessions: SessionSnapshot[];
+        skillLibrary?: SkillLibrarySnapshot;
       };
     }
   | {
@@ -369,6 +390,7 @@ export type RuntimeEvent =
         session: SessionSnapshot;
         sessions: SessionSnapshot[];
         messages: TranscriptMessageSnapshot[];
+        skillLibrary: SkillLibrarySnapshot;
       };
     }
   | {
@@ -399,6 +421,25 @@ export type RuntimeEvent =
       payload: {
         task: TaskSnapshot;
       };
+    }
+  | {
+      eventId: string;
+      eventType: "skill.library.updated";
+      workspaceId: string | null;
+      occurredAt: string;
+      payload: {
+        skillLibrary: SkillLibrarySnapshot;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "session.skills.updated";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        sessionId: string;
+        activeSkills: ActiveSkillSnapshot[];
+      };
     };
 
 export interface DesktopApi {
@@ -417,6 +458,10 @@ export interface DesktopApi {
   reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;
   setWorkspaceCollapsed(input: SetWorkspaceCollapsedInput): Promise<AppStateSnapshot>;
   setWorkspaceOverflowExpanded(input: SetWorkspaceOverflowExpandedInput): Promise<AppStateSnapshot>;
+  reloadSkills(input?: ReloadSkillsInput): Promise<AppStateSnapshot>;
+  importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
+  exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;
+  submitSkillFeedback(input: SubmitSkillFeedbackInput): Promise<AppStateSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

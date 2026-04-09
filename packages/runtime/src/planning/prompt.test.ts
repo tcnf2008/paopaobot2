@@ -59,7 +59,10 @@ test("compaction and session memory prompts preserve material web sources", () =
       completedActions: [],
       openQuestions: [],
       filesTouched: [],
-      taskState: []
+      taskState: [],
+      skillsUsed: [],
+      skillConstraints: [],
+      skillResourcesLoaded: []
     },
     existingCompaction: null
   });

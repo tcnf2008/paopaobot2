@@ -3,8 +3,12 @@ import type {
   ContinueSessionInput,
   CreateSessionInput,
   DesktopApi,
+  ExportSkillInput,
+  ImportSkillInput,
+  ReloadSkillsInput,
   RuntimeEvent,
   SelectSessionInput,
+  SubmitSkillFeedbackInput,
   SendMessageInput
 } from "@paopao/shared";
 
@@ -53,6 +57,18 @@ const api: DesktopApi = {
   },
   setWorkspaceOverflowExpanded(input) {
     return ipcRenderer.invoke("paopao:workspace-overflow", input);
+  },
+  reloadSkills(input: ReloadSkillsInput = {}) {
+    return ipcRenderer.invoke("paopao:skills-reload", input);
+  },
+  importSkill(input: ImportSkillInput) {
+    return ipcRenderer.invoke("paopao:skills-import", input);
+  },
+  exportSkill(input: ExportSkillInput) {
+    return ipcRenderer.invoke("paopao:skills-export", input);
+  },
+  submitSkillFeedback(input: SubmitSkillFeedbackInput) {
+    return ipcRenderer.invoke("paopao:skills-feedback", input);
   },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {

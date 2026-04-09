@@ -5,6 +5,7 @@ type CommandPaletteProps = {
   isOpen: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
+  onOpenSkillsLibrary: () => void;
 };
 
 type CommandItem = {
@@ -28,7 +29,12 @@ function normalizeSearchText(value: string): string {
   return value.trim().toLowerCase();
 }
 
-export function CommandPalette({ isOpen, onClose, onOpenSettings }: CommandPaletteProps) {
+export function CommandPalette({
+  isOpen,
+  onClose,
+  onOpenSettings,
+  onOpenSkillsLibrary
+}: CommandPaletteProps) {
   const sidebar = usePaopaoSelector((state) => state.sidebar);
   const workspace = usePaopaoSelector((state) => state.workspace);
   const session = usePaopaoSelector((state) => state.session);
@@ -63,6 +69,18 @@ export function CommandPalette({ isOpen, onClose, onOpenSettings }: CommandPalet
           onClose();
           onOpenSettings();
         }
+      },
+      {
+        id: "open-skills-library",
+        title: "打开 Skills Library",
+        subtitle: "查看当前可见的 builtin、user、workspace skills",
+        keywords: "skills library catalog reload import export active",
+        group: "actions",
+        badge: "Action",
+        run: () => {
+          onClose();
+          onOpenSkillsLibrary();
+        }
       }
     ];
 
@@ -91,6 +109,18 @@ export function CommandPalette({ isOpen, onClose, onOpenSettings }: CommandPalet
             onClose();
             void actions.openWorkspaceInFinder(workspace.id);
           }
+        },
+        {
+          id: `reload-skills:${workspace.id}`,
+          title: "重新扫描当前 Skills",
+          subtitle: workspace.name,
+          keywords: `reload skills ${workspace.name} skill catalog`,
+          group: "actions",
+          badge: "Current",
+          run: () => {
+            onClose();
+            void actions.reloadSkills(workspace.id);
+          }
         }
       );
     }
@@ -116,7 +146,7 @@ export function CommandPalette({ isOpen, onClose, onOpenSettings }: CommandPalet
     }
 
     return commandItems;
-  }, [actions, onClose, onOpenSettings, session?.id, sidebar.groups, workspace]);
+  }, [actions, onClose, onOpenSettings, onOpenSkillsLibrary, session?.id, sidebar.groups, workspace]);
 
   const filteredItems = useMemo(() => {
     const normalizedQuery = normalizeSearchText(query);
@@ -299,4 +329,3 @@ export function CommandPalette({ isOpen, onClose, onOpenSettings }: CommandPalet
     </div>
   );
 }
-

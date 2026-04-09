@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { SkillIndexRecord, SkillIndexSnapshot } from "./types.ts";
 
 function createEmptySnapshot(): SkillIndexSnapshot {
@@ -10,8 +12,34 @@ function createEmptySnapshot(): SkillIndexSnapshot {
 export class SkillIndexStore {
   private snapshot: SkillIndexSnapshot;
 
-  constructor(initialSnapshot?: SkillIndexSnapshot) {
-    this.snapshot = initialSnapshot ?? createEmptySnapshot();
+  constructor(private readonly path?: string, initialSnapshot?: SkillIndexSnapshot) {
+    this.snapshot = initialSnapshot ?? this.readFromDisk() ?? createEmptySnapshot();
+  }
+
+  private readFromDisk(): SkillIndexSnapshot | null {
+    if (!this.path || !fs.existsSync(this.path)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.path, "utf8")) as SkillIndexSnapshot;
+      if (parsed.version === 1 && Array.isArray(parsed.records)) {
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  private persist(): void {
+    if (!this.path) {
+      return;
+    }
+
+    fs.mkdirSync(path.dirname(this.path), { recursive: true });
+    fs.writeFileSync(this.path, JSON.stringify(this.snapshot, null, 2));
   }
 
   read(): SkillIndexSnapshot {
@@ -26,6 +54,7 @@ export class SkillIndexStore {
       version: 1,
       records: [...records]
     };
+    this.persist();
     return this.read();
   }
 
@@ -36,6 +65,7 @@ export class SkillIndexStore {
         ...this.snapshot,
         records: [...this.snapshot.records, record]
       };
+      this.persist();
       return this.read();
     }
 
@@ -44,6 +74,7 @@ export class SkillIndexStore {
       ...this.snapshot,
       records: nextRecords
     };
+    this.persist();
     return this.read();
   }
 
@@ -52,6 +83,7 @@ export class SkillIndexStore {
       ...this.snapshot,
       records: this.snapshot.records.filter((item) => item.skill.id !== skillId)
     };
+    this.persist();
     return this.read();
   }
 }

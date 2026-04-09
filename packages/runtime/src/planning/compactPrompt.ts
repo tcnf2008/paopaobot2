@@ -15,7 +15,10 @@ function buildStructuredHints(input: SessionCompactionSnapshot["structuredSummar
     `已完成动作：${input.completedActions.join(" | ") || "(无)"}`,
     `未解决问题：${input.openQuestions.join(" | ") || "(无)"}`,
     `涉及文件：${input.filesTouched.join(" | ") || "(无)"}`,
-    `任务状态：${input.taskState.join(" | ") || "(无)"}`
+    `任务状态：${input.taskState.join(" | ") || "(无)"}`,
+    `使用过的 skills：${input.skillsUsed.join(" | ") || "(无)"}`,
+    `skill 约束：${input.skillConstraints.join(" | ") || "(无)"}`,
+    `已加载 skill 资源：${input.skillResourcesLoaded.join(" | ") || "(无)"}`
   ].join("\n");
 }
 

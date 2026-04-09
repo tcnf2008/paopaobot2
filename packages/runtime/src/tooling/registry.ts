@@ -14,6 +14,9 @@ import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
 import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
+import { SkillListTool } from "./tools/SkillListTool.ts";
+import { SkillLoadTool } from "./tools/SkillLoadTool.ts";
+import { SkillRunTool } from "./tools/SkillRunTool.ts";
 import { WebFetchTool } from "./tools/WebFetchTool.ts";
 import { WebSearchTool } from "./tools/WebSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
@@ -41,7 +44,10 @@ const runtimeTools = [
   WebSearchTool,
   SubagentTool,
   TaskReadTool,
-  TaskCancelTool
+  TaskCancelTool,
+  SkillListTool,
+  SkillLoadTool,
+  SkillRunTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(

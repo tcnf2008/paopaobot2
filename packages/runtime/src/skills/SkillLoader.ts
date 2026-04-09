@@ -1,14 +1,11 @@
-import type {
-  SkillContentSnapshot,
-  SkillDocumentSectionSnapshot,
-  SkillLoadInput
-} from "@paopao/shared";
-import { isSkillOverviewLoadLevel, type SkillLoaderOptions } from "./types.ts";
+import type { SkillContentSnapshot, SkillLoadInput } from "@paopao/shared";
+import { type SkillCatalogService } from "./SkillCatalogService.ts";
+import type { SkillLoaderOptions } from "./types.ts";
 
 function takeSections(
-  sections: SkillDocumentSectionSnapshot[],
+  sections: SkillContentSnapshot["sections"],
   limit: number
-): SkillDocumentSectionSnapshot[] {
+): SkillContentSnapshot["sections"] {
   return sections.slice(0, Math.max(limit, 0));
 }
 
@@ -17,53 +14,35 @@ export class SkillLoader {
 
   private readonly maxFullSections: number;
 
-  private readonly contentBySkillId = new Map<string, SkillContentSnapshot>();
-
-  constructor(options: SkillLoaderOptions = {}) {
+  constructor(
+    private readonly catalogService: SkillCatalogService,
+    options: SkillLoaderOptions = {}
+  ) {
     this.maxOverviewSections = options.maxOverviewSections ?? 4;
     this.maxFullSections = options.maxFullSections ?? 12;
   }
 
-  registerContent(content: SkillContentSnapshot): void {
-    this.contentBySkillId.set(content.skillId, content);
-  }
-
-  load(input: SkillLoadInput): SkillContentSnapshot | null {
-    const content = this.contentBySkillId.get(input.skillId);
+  load(workspaceRoot: string | null, input: SkillLoadInput): SkillContentSnapshot | null {
+    const content = this.catalogService.load(workspaceRoot, input);
     if (!content) {
       return null;
     }
 
-    if (input.mode === "resource") {
-      const filteredResources = input.resourcePath
-        ? content.resources.filter((resource) => resource.relativePath === input.resourcePath)
-        : content.resources;
-
+    if (input.mode === "overview") {
       return {
         ...content,
-        loadLevel: "resource",
-        sections: [],
-        resources: filteredResources,
+        sections: takeSections(content.sections, this.maxOverviewSections),
         rawContent: null
       };
     }
 
-    if (!isSkillOverviewLoadLevel(input.mode)) {
-      return null;
+    if (input.mode === "full") {
+      return {
+        ...content,
+        sections: takeSections(content.sections, this.maxFullSections)
+      };
     }
 
-    const sections =
-      input.mode === "metadata"
-        ? []
-        : input.mode === "overview"
-          ? takeSections(content.sections, this.maxOverviewSections)
-          : takeSections(content.sections, this.maxFullSections);
-
-    return {
-      ...content,
-      loadLevel: input.mode,
-      sections,
-      rawContent: input.mode === "full" ? content.rawContent : null
-    };
+    return content;
   }
 }

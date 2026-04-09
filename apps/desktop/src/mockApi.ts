@@ -8,12 +8,16 @@ import type {
   ContinueSessionInput,
   ContinueSessionResult,
   CreateSessionInput,
+  ExportSkillInput,
+  ImportSkillInput,
   SelectSessionInput,
+  ReloadSkillsInput,
   DeleteSessionInput,
   CancelSessionInput,
   ReorderWorkspacesInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
+  SubmitSkillFeedbackInput,
   RuntimeEvent,
   DesktopApi,
   WorkspaceSnapshot,
@@ -47,7 +51,11 @@ const mockAppState: AppStateSnapshot = {
   session: null,
   sessions: [],
   tasks: [],
-  messages: []
+  messages: [],
+  skillLibrary: {
+    skills: [],
+    activeSkills: []
+  }
 };
 
 const mockSettings: AppSettings = {
@@ -78,6 +86,10 @@ export const createMockApi = (): DesktopApi => {
     reorderWorkspaces: async () => mockAppState,
     setWorkspaceCollapsed: async () => mockAppState,
     setWorkspaceOverflowExpanded: async () => mockAppState,
+    reloadSkills: async (_input: ReloadSkillsInput = {}) => mockAppState,
+    importSkill: async (_input: ImportSkillInput) => mockAppState,
+    exportSkill: async (_input: ExportSkillInput) => mockAppState,
+    submitSkillFeedback: async (_input: SubmitSkillFeedbackInput) => mockAppState,
     onRuntimeEvent: (listener) => {
       listeners.push(listener);
       return () => {

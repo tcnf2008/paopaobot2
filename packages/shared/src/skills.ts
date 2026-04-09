@@ -55,6 +55,7 @@ export type SkillSnapshot = {
   name: string;
   title: string;
   description: string;
+  schemaVersion: number;
   version: string | null;
   scope: SkillScope;
   status: SkillStatus;
@@ -71,6 +72,9 @@ export type SkillSnapshot = {
   updatedAt: string | null;
   lastIndexedAt: string | null;
   lastUsedAt: string | null;
+  helpfulCount: number;
+  unhelpfulCount: number;
+  qualityScore: number;
 };
 
 export type SkillContentSnapshot = {
@@ -118,4 +122,30 @@ export type SkillLoadInput = {
   skillId: string;
   mode: SkillLoadLevel;
   resourcePath?: string;
+};
+
+export type SkillFeedbackRating = "helpful" | "unhelpful";
+
+export type SubmitSkillFeedbackInput = {
+  workspaceId: string;
+  sessionId: string;
+  skillId: string;
+  rating: SkillFeedbackRating;
+  note?: string;
+};
+
+export type ReloadSkillsInput = {
+  workspaceId?: string;
+};
+
+export type ImportSkillInput = {
+  workspaceId?: string;
+  sourcePath?: string;
+  scope: Extract<SkillScope, "user" | "workspace">;
+};
+
+export type ExportSkillInput = {
+  workspaceId?: string;
+  skillId: string;
+  destinationPath?: string;
 };

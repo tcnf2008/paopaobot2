@@ -48,6 +48,26 @@ export class StorageLayout {
     return path.join(this.options.dataRoot, "workspace-registry.json");
   }
 
+  getSkillsDir(): string {
+    return path.join(this.options.dataRoot, "skills");
+  }
+
+  getSkillFeedbackPath(): string {
+    return path.join(this.getSkillsDir(), "feedback.json");
+  }
+
+  getSkillIndexPath(): string {
+    return path.join(this.getSkillsDir(), "skill-index.json");
+  }
+
+  getWorkspaceSkillsDir(rootPath: string): string {
+    return path.join(rootPath, ".paopao", "skills");
+  }
+
+  getSessionSkillsPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "skills", "usage.json");
+  }
+
   getLegacyWorkspaceDir(rootPath: string): string {
     return path.join(this.getLegacyWorkspacesDir(), this.options.workspaceIdFromRoot(rootPath));
   }

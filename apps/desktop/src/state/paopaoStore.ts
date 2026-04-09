@@ -6,6 +6,7 @@ import type {
   RuntimeStreamDelta,
   SessionSnapshot,
   SidebarSnapshot,
+  SkillLibrarySnapshot,
   TaskSnapshot,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
@@ -30,6 +31,7 @@ type PaopaoState = {
   sessions: SessionSnapshot[];
   tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
+  skillLibrary: SkillLibrarySnapshot;
   streamingText: string;
   streamingToolName: string | null;
   streamingToolArguments: string;
@@ -54,6 +56,10 @@ const INITIAL_STATE: PaopaoState = {
   sessions: [],
   tasks: [],
   messages: [],
+  skillLibrary: {
+    skills: [],
+    activeSkills: []
+  },
   streamingText: "",
   streamingToolName: null,
   streamingToolArguments: "",
@@ -256,6 +262,7 @@ class PaopaoStore {
       sessions: snapshot.sessions,
       tasks: snapshot.tasks,
       messages: snapshot.messages,
+      skillLibrary: snapshot.skillLibrary,
       busyLabel: null
     });
     this.state = nextState;
@@ -308,14 +315,15 @@ class PaopaoStore {
           };
         }
 
-        return {
-          ...this.resetStreamingState(current),
-          sidebar,
-          workspace: event.payload.workspace,
-          session: event.payload.currentSession,
-          sessions: event.payload.sessions,
-          tasks: event.payload.tasks
-        };
+          return {
+            ...this.resetStreamingState(current),
+            sidebar,
+            workspace: event.payload.workspace,
+            session: event.payload.currentSession,
+            sessions: event.payload.sessions,
+            tasks: event.payload.tasks,
+            skillLibrary: event.payload.skillLibrary
+          };
       }
 
       if (event.eventType === "session.created") {
@@ -324,7 +332,8 @@ class PaopaoStore {
           ? {
               ...current,
               sidebar,
-              sessions: event.payload.sessions
+              sessions: event.payload.sessions,
+              skillLibrary: event.payload.skillLibrary ?? current.skillLibrary
             }
           : {
               ...current,
@@ -360,7 +369,8 @@ class PaopaoStore {
           ...current,
           session: event.payload.session,
           sessions: event.payload.sessions,
-          messages: event.payload.messages
+          messages: event.payload.messages,
+          skillLibrary: event.payload.skillLibrary
         });
       }
 
@@ -394,6 +404,34 @@ class PaopaoStore {
           return this.resetStreamingState(nextState);
         }
         return nextState;
+      }
+
+      if (event.eventType === "skill.library.updated") {
+        if (event.workspaceId !== null && event.workspaceId !== current.workspace?.id) {
+          return current;
+        }
+
+        return {
+          ...current,
+          skillLibrary: event.payload.skillLibrary
+        };
+      }
+
+      if (event.eventType === "session.skills.updated") {
+        if (
+          event.workspaceId !== current.workspace?.id ||
+          event.payload.sessionId !== current.session?.id
+        ) {
+          return current;
+        }
+
+        return {
+          ...current,
+          skillLibrary: {
+            ...current.skillLibrary,
+            activeSkills: event.payload.activeSkills
+          }
+        };
       }
 
       return current;
@@ -611,6 +649,85 @@ class PaopaoStore {
         this.setError(error instanceof Error ? error.message : "Failed to update app settings.");
         throw error;
       }
+    },
+    reloadSkills: async (workspaceId?: string): Promise<void> => {
+      this.setState((current) => ({
+        ...current,
+        busyLabel: "Reloading skills...",
+        errorText: null
+      }));
+
+      try {
+        const snapshot = await window.paopao.reloadSkills(workspaceId ? { workspaceId } : {});
+        this.hydrateAppState(snapshot);
+      } catch (error) {
+        this.setState((current) => ({
+          ...current,
+          busyLabel: null,
+          errorText: error instanceof Error ? error.message : "Failed to reload skills."
+        }));
+      }
+    },
+    importSkill: async (input: {
+      scope: "user" | "workspace";
+      workspaceId?: string;
+      sourcePath?: string;
+    }): Promise<void> => {
+      this.setState((current) => ({
+        ...current,
+        busyLabel: `Importing ${input.scope} skill...`,
+        errorText: null
+      }));
+
+      try {
+        const snapshot = await window.paopao.importSkill(input);
+        this.hydrateAppState(snapshot);
+      } catch (error) {
+        this.setState((current) => ({
+          ...current,
+          busyLabel: null,
+          errorText: error instanceof Error ? error.message : "Failed to import skill."
+        }));
+      }
+    },
+    exportSkill: async (input: {
+      skillId: string;
+      workspaceId?: string;
+      destinationPath?: string;
+    }): Promise<void> => {
+      this.setState((current) => ({
+        ...current,
+        busyLabel: "Exporting skill...",
+        errorText: null
+      }));
+
+      try {
+        const snapshot = await window.paopao.exportSkill(input);
+        this.hydrateAppState(snapshot);
+      } catch (error) {
+        this.setState((current) => ({
+          ...current,
+          busyLabel: null,
+          errorText: error instanceof Error ? error.message : "Failed to export skill."
+        }));
+      }
+    },
+    submitSkillFeedback: async (input: {
+      workspaceId: string;
+      sessionId: string;
+      skillId: string;
+      rating: "helpful" | "unhelpful";
+      note?: string;
+    }): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const snapshot = await window.paopao.submitSkillFeedback(input);
+        this.hydrateAppState(snapshot);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to submit skill feedback.");
+        throw error;
+      }
     }
   };
 }
@@ -649,4 +766,3 @@ export function selectDisabled(state: PaopaoState): boolean {
 
   return !state.workspace || !state.session || disabledStatuses.has(state.session.status) || !!state.busyLabel;
 }
-

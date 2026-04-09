@@ -25,6 +25,11 @@ const CommandPalette = lazy(() =>
     default: module.CommandPalette
   }))
 );
+const SkillsLibrary = lazy(() =>
+  import("./components/SkillsLibrary").then((module) => ({
+    default: module.SkillsLibrary
+  }))
+);
 
 function PanelLoadingFallback({
   title,
@@ -52,6 +57,7 @@ export function App() {
   const actions = usePaopaoActions();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSkillsLibraryOpen, setIsSkillsLibraryOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isTaskPanelCollapsed, setIsTaskPanelCollapsed] = useState(false);
 
@@ -91,19 +97,27 @@ export function App() {
 
         if (isSettingsOpen) {
           setIsSettingsOpen(false);
+          return;
+        }
+
+        if (isSkillsLibraryOpen) {
+          setIsSkillsLibraryOpen(false);
         }
       }
     };
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [actions, isCommandPaletteOpen, isSettingsOpen, workspaceId]);
+  }, [actions, isCommandPaletteOpen, isSettingsOpen, isSkillsLibraryOpen, workspaceId]);
 
   return (
     <>
       <Toaster theme="dark" position="bottom-right" />
       <div className={`app-shell ${!isSidebarOpen ? "sidebar-closed" : ""}`}>
-        <Sidebar onOpenSettings={() => setIsSettingsOpen(true)} />
+        <Sidebar
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenSkillsLibrary={() => setIsSkillsLibraryOpen(true)}
+        />
 
         <main className="main-grid">
           {workspace ? (
@@ -144,12 +158,18 @@ export function App() {
       </div>
 
       {isSettingsOpen ? <SettingsPanel onClose={() => setIsSettingsOpen(false)} /> : null}
+      {isSkillsLibraryOpen ? (
+        <Suspense fallback={null}>
+          <SkillsLibrary onClose={() => setIsSkillsLibraryOpen(false)} />
+        </Suspense>
+      ) : null}
       {isCommandPaletteOpen ? (
         <Suspense fallback={null}>
           <CommandPalette
             isOpen={isCommandPaletteOpen}
             onClose={() => setIsCommandPaletteOpen(false)}
             onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenSkillsLibrary={() => setIsSkillsLibraryOpen(true)}
           />
         </Suspense>
       ) : null}

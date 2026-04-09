@@ -14,6 +14,7 @@ export function buildSessionMemoryMarkdown(input: {
   currentState: string[];
   taskSpec: string[];
   filesAndFunctions: string[];
+  activeSkills: string[];
   workflow: string[];
   errorsAndCorrections: string[];
   openQuestions: string[];
@@ -30,6 +31,7 @@ export function buildSessionMemoryMarkdown(input: {
     section("Current State", input.currentState),
     section("Task Specification", input.taskSpec),
     section("Files and Functions", input.filesAndFunctions),
+    section("Active Skills", input.activeSkills),
     section("Workflow", input.workflow),
     section("Errors and Corrections", input.errorsAndCorrections),
     section("Open Questions", input.openQuestions),
@@ -56,6 +58,7 @@ export function deriveFallbackSessionMemory(input: {
   const toolActions: string[] = [];
   const files: string[] = [];
   const errors: string[] = [];
+  const activeSkills: string[] = [];
 
   for (const message of input.messages) {
     const text = normalize(message.contentText);
@@ -81,6 +84,15 @@ export function deriveFallbackSessionMemory(input: {
       if (filePath) {
         files.push(filePath);
       }
+      const skillId =
+        typeof inputJson.skill_id === "string"
+          ? inputJson.skill_id
+          : typeof inputJson.skillId === "string"
+            ? inputJson.skillId
+            : null;
+      if (skillId && (toolName === "SkillLoad" || toolName === "SkillRun" || toolName === "SkillList")) {
+        activeSkills.push(`${skillId} via ${toolName}`);
+      }
     }
     if (message.kind === "error") {
       errors.push(text);
@@ -95,6 +107,7 @@ export function deriveFallbackSessionMemory(input: {
     ], 3),
     taskSpec: takeUnique(userRequests, 8),
     filesAndFunctions: takeUnique(files, 10),
+    activeSkills: takeUnique(activeSkills, 8),
     workflow: takeUnique(toolActions, 10),
     errorsAndCorrections: takeUnique(errors, 8),
     openQuestions: [],
@@ -125,6 +138,7 @@ export function buildSessionMemoryUpdatePrompt(input: {
         "# Current State",
         "# Task Specification",
         "# Files and Functions",
+        "# Active Skills",
         "# Workflow",
         "# Errors and Corrections",
         "# Open Questions",
@@ -132,6 +146,7 @@ export function buildSessionMemoryUpdatePrompt(input: {
         "",
         "如果 WebSearch 或 WebFetch 对任务有影响，在它们仍然相关时，要保留精确的查询词、URL、页面标题或来源域名。不要写成“查过了”这种模糊描述。",
         "只记录那些对后续继续工作仍然重要的来源。",
+        "如果本轮或近期上下文依赖了 skill，要保留仍然影响执行方式的 skill 名称、加载层级和关键约束。",
         "",
         "项目 memory manifest（MEMORY.md）：",
         input.projectMemoryManifest?.trim() || "(无)",

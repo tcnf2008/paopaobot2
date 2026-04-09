@@ -1,7 +1,12 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type {
+  ActiveSkillSnapshot,
   AppAccessPermission,
   ArtifactKind,
+  SkillContentSnapshot,
+  SkillListFilterInput,
+  SkillLoadInput,
+  SkillSnapshot,
   ToolName,
   TranscriptDisplayPayload
 } from "@paopao/shared";
@@ -12,6 +17,8 @@ import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationP
 import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
+import type { SkillFeedbackStore } from "../skills/SkillFeedbackStore.ts";
+import type { SkillUsageStore } from "../skills/SkillUsageStore.ts";
 
 export type JsonSchema =
   | {
@@ -50,6 +57,7 @@ export type ToolExecutionContext = {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
   sessionId?: string;
+  workspaceId?: string;
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
   memoryConsolidationPipeline?: MemoryConsolidationPipeline;
@@ -58,6 +66,37 @@ export type ToolExecutionContext = {
   subagentStore?: SubagentStore;
   agentType?: string | null;
   pythonSidecarClient?: PythonSidecarClientLike;
+  skillUsageStore?: SkillUsageStore;
+  skillFeedbackStore?: SkillFeedbackStore;
+  listSkills?: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
+  loadSkill?: (workspaceRoot: string, input: SkillLoadInput) => SkillContentSnapshot | null;
+  runSkillScript?: (input: {
+    workspaceRoot: string;
+    skillId: string;
+    scriptPath: string;
+    args?: string[];
+  }) => Promise<{
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+    command: string;
+  }>;
+  activateSkill?: (input: {
+    rootPath: string;
+    workspaceId: string;
+    sessionId: string;
+    skillId: string;
+    triggerMode: "explicit" | "suggested" | "auto" | "manual";
+    selectionReasons: string[];
+  }) => ActiveSkillSnapshot;
+  recordSkillLoad?: (input: {
+    rootPath: string;
+    sessionId: string;
+    skillId: string;
+    loadLevel: import("@paopao/shared").SkillLoadLevel;
+    loadedSections?: import("@paopao/shared").SkillSectionName[];
+    loadedResourcePaths?: string[];
+  }) => ActiveSkillSnapshot | null;
   cancelTask?: (input: {
     workspaceRoot: string;
     taskId: string;
