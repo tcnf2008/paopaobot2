@@ -6,17 +6,17 @@ import type { WebFetchCapabilityResponseData } from "../../integrations/pythonSi
 type WebFetchToolInput = {
   url: string;
   max_chars?: number;
-  extraction_mode?: "article" | "technical_doc";
+  extraction_mode?: "article" | "technical_doc" | "portal";
 };
 
-function coerceExtractionMode(value: unknown): "article" | "technical_doc" | undefined {
+function coerceExtractionMode(value: unknown): "article" | "technical_doc" | "portal" | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "article" || value === "technical_doc") {
+  if (value === "article" || value === "technical_doc" || value === "portal") {
     return value;
   }
-  throw new Error("extraction_mode must be article or technical_doc.");
+  throw new Error("extraction_mode must be article, technical_doc, or portal.");
 }
 
 function buildRawOutput(data: WebFetchCapabilityResponseData, maxChars?: number): string {
@@ -38,30 +38,34 @@ function buildRawOutput(data: WebFetchCapabilityResponseData, maxChars?: number)
 
 export const WebFetchTool = buildTool({
   name: "WebFetch",
-  description: `Fetch a public web page and extract its main content via the local Python sidecar.
+  description: `抓取公开网页，并通过本地 Python sidecar 提取其主体内容。
 
-Usage:
-- Use after WebSearch or when you already know a specific URL.
-- The returned content is a cleaned markdown/text extraction rather than raw HTML.
-- extraction_mode can bias extraction toward technical documentation.`,
+用法：
+- 在 WebSearch 之后使用，或者在你已经知道具体 URL 时使用。
+- 抓取你计划真正依赖的那个页面，用于核实、引用或最终回答中的出处说明。
+- 返回的是清洗后的 markdown/text 提取结果，而不是原始 HTML。
+- 文档/参考页优先使用 extraction_mode=technical_doc；新闻、博客、文章类页面优先使用 article；首页、频道页或链接密集型索引页优先使用 portal。
+- 如果首页或列表页返回内容过薄，提取器可能会自动回退为结构化链接摘要。
+- 总结结论时应引用返回的 final_url，因为中间可能发生跳转。
+- 如果抓取到的页面内容太薄或不相关，就优化搜索 query，再抓取更好的来源。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       url: {
         type: "string",
-        description: "Public HTTP or HTTPS URL to fetch."
+        description: "要抓取的公开 HTTP 或 HTTPS URL。"
       },
       max_chars: {
         type: "integer",
         minimum: 200,
         maximum: 50000,
-        description: "Optional cap on returned extracted markdown length."
+        description: "可选的返回长度上限，用于限制提取后的 markdown 文本长度。"
       },
       extraction_mode: {
         type: "string",
-        enum: ["article", "technical_doc"],
-        description: "Bias extraction toward general article text or technical documentation."
+        enum: ["article", "technical_doc", "portal"],
+        description: "让提取更偏向通用文章文本、技术文档，或 portal/index 摘要。"
       }
     },
     required: ["url"]

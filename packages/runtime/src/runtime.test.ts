@@ -70,9 +70,9 @@ function hasCoreMemoryNotes(messages: QueryProtocolMessage[], agentType: string)
     .filter((message) => message.role === "system" && typeof message.content === "string")
     .map((message) => message.content as string);
   return (
-    systemMessages.some((content) => content.includes("User core memory. Treat this as durable always-on context.")) &&
-    systemMessages.some((content) => content.includes(`Agent core memory (${agentType}). Treat this as durable always-on context.`)) &&
-    systemMessages.some((content) => content.includes("Global core memory. Treat this as durable always-on context."))
+    systemMessages.some((content) => content.includes("User core memory。请将其视为持久、始终生效的上下文。")) &&
+    systemMessages.some((content) => content.includes(`Agent core memory (${agentType})。请将其视为持久、始终生效的上下文。`)) &&
+    systemMessages.some((content) => content.includes("Global core memory。请将其视为持久、始终生效的上下文。"))
   );
 }
 
@@ -822,7 +822,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
             (message) =>
               message.role === "system" &&
               typeof message.content === "string" &&
-              message.content.includes("You extract durable memories")
+              message.content.includes("你要为软件代理抽取持久 memory")
           )
         ) {
           memoryGenerationCalls.push({
@@ -850,7 +850,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
             (message) =>
               message.role === "system" &&
               typeof message.content === "string" &&
-              message.content.includes("You maintain a single durable core memory file")
+              message.content.includes("你要维护软件代理的一份单一、持久的 core memory 文件")
           )
         ) {
           memoryGenerationCalls.push({
@@ -884,7 +884,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
             (message) =>
               message.role === "system" &&
               typeof message.content === "string" &&
-              message.content.includes("You rewrite the core section of the project memory manifest")
+              message.content.includes("你要为软件代理重写项目 memory manifest 的 ## Core 部分")
           )
         ) {
           sawProjectManifestRewrite = true;
@@ -1744,7 +1744,7 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
         .filter((message) => message.role === "system" && typeof message.content === "string")
         .map((message) => message.content)
         .join("\n");
-      if (!systemPrompt.includes("You consolidate durable markdown memories")) {
+      if (!systemPrompt.includes("你要为软件代理整理持久的 markdown memory")) {
         return null;
       }
       return JSON.stringify({
@@ -2771,7 +2771,7 @@ test("runtime compacts long transcript context using a model-generated summary",
             (message) =>
               message.role === "user" &&
               typeof message.content === "string" &&
-              message.content.includes("Update the session memory")
+              message.content.includes("请更新 session memory")
           )
         ) {
           sessionMemoryCalls.push({
@@ -2782,7 +2782,7 @@ test("runtime compacts long transcript context using a model-generated summary",
               (message) =>
                 message.role === "user" &&
                 typeof message.content === "string" &&
-                message.content.includes("Project memory manifest (MEMORY.md):") &&
+                message.content.includes("项目 memory manifest（MEMORY.md）：") &&
                 message.content.includes("# Project Memory") &&
                 message.content.includes("[Repo Convention](repo-convention.md)")
             )
@@ -2844,7 +2844,7 @@ test("runtime compacts long transcript context using a model-generated summary",
     )
   );
   assert.equal(compaction.summaryVersion, 3);
-  assert.match(compaction.summaryText, /Session memory captured completed earlier requests/);
+  assert.match(compaction.summaryText, /Session memory 摘要：[\s\S]*Session memory captured completed earlier requests/);
   assert.doesNotMatch(compaction.summaryText, /Legacy compact summary/);
   assert.ok(compaction.structuredSummary.facts.length > 0);
   assert.ok(compaction.structuredSummary.completedActions.length >= 0);
@@ -2879,7 +2879,7 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   const workspaceRoot = createTempDir("paopao-workspace-");
   const gateway = new ScriptedGateway((input) => {
     const assistantText = getAssistantText(input.prompt.queryMessages);
-    const isSidechain = input.prompt.systemPrompt.includes("Session kind: sidechain.");
+    const isSidechain = input.prompt.systemPrompt.includes("Session 类型：sidechain。");
 
     if (isSidechain) {
       return {
@@ -3032,11 +3032,11 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
 
   const gateway = new ScriptedGateway((input) => {
     const assistantText = getAssistantText(input.prompt.queryMessages);
-    const isExplorerSidechain = input.prompt.systemPrompt.includes("Agent type: explorer.");
+    const isExplorerSidechain = input.prompt.systemPrompt.includes("Agent 类型：explorer。");
 
     if (isExplorerSidechain) {
       sawExplorerPrompt =
-        input.prompt.systemPrompt.includes("read-only codebase exploration agent") &&
+        input.prompt.systemPrompt.includes("只读的代码库探索 agent") &&
         input.prompt.availableToolNames.includes("Read") &&
         !input.prompt.availableToolNames.includes("Write") &&
         hasCoreMemoryNotes(input.prompt.queryMessages, "explorer");
@@ -3139,7 +3139,7 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
         .filter((message) => message.role === "system" && typeof message.content === "string")
         .map((message) => message.content)
         .join("\n");
-      if (!systemPrompt.includes("Target scope: agent:explorer.")) {
+      if (!systemPrompt.includes("目标范围：agent:explorer。")) {
         return null;
       }
 
@@ -3266,7 +3266,7 @@ test("runtime supports subagent context mode, structured handoff, and background
         .find((message) => message.role === "user" && typeof message.content === "string")
         ?.content ?? "";
     const assistantText = getAssistantText(input.prompt.queryMessages);
-    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent type: worker.");
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent 类型：worker。");
 
     if (isWorkerSidechain) {
       sawRecentContext =
@@ -3274,8 +3274,8 @@ test("runtime supports subagent context mode, structured handoff, and background
           (message) =>
             message.role === "system" &&
             typeof message.content === "string" &&
-            message.content.includes("Context mode: recent") &&
-            message.content.includes("## Parent recent transcript excerpt") &&
+            message.content.includes("上下文模式：recent") &&
+            message.content.includes("## 父 Session 最近的 transcript 摘录") &&
             message.content.includes("Use a background worker to inspect the module")
         );
 
@@ -3573,7 +3573,7 @@ test("runtime cancels a running background subagent task cooperatively", async (
         .find((message) => message.role === "user" && typeof message.content === "string")
         ?.content ?? "";
     const assistantText = getAssistantText(input.prompt.queryMessages);
-    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent type: worker.");
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent 类型：worker。");
 
     if (isWorkerSidechain) {
       await workerGate;
@@ -3778,7 +3778,7 @@ test("runtime recovers a running background subagent after workspace reopen", as
 
   const runtime1Gateway = new ScriptedGateway(async (input) => {
     const assistantText = getAssistantText(input.prompt.queryMessages);
-    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent type: worker.");
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent 类型：worker。");
 
     if (isWorkerSidechain && blockInitialWorker) {
       await new Promise(() => {});
@@ -3874,7 +3874,7 @@ test("runtime recovers a running background subagent after workspace reopen", as
 
   blockInitialWorker = false;
   const runtime2Gateway = new ScriptedGateway((input) => {
-    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent type: worker.");
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent 类型：worker。");
     if (isWorkerSidechain) {
       return {
         plan: null,
@@ -4183,8 +4183,8 @@ test("runtime microcompacts older long tool outputs before the next model turn",
   }, 10_000);
 
   assert.equal(observedToolContents.length, 5);
-  assert.match(observedToolContents[0] ?? "", /Older Bash result compacted for model context/);
-  assert.match(observedToolContents[0] ?? "", /Full output stored at/);
+  assert.match(observedToolContents[0] ?? "", /较早的 Bash 结果已为模型上下文做 compact/);
+  assert.match(observedToolContents[0] ?? "", /完整输出存储于/);
   assert.match(observedToolContents.at(-1) ?? "", /^step-5:/);
 });
 
@@ -4328,7 +4328,7 @@ test("runtime resumes from compacted context and continues after workspace reope
       sequenceNo: 9,
       role: "system",
       kind: "summary",
-      contentText: "Transcript compacted for model context.",
+      contentText: "已为模型上下文 compact transcript。",
       contentJson: {
         upToSequenceNo: 8,
         summaryVersion: 3,
@@ -4386,7 +4386,7 @@ test("runtime resumes from compacted context and continues after workspace reope
       (message) =>
         message.role === "system" &&
         typeof message.content === "string" &&
-        message.content.includes("Compacted transcript summary.")
+        message.content.includes("已 compact 的 transcript 摘要。")
     );
 
     return {

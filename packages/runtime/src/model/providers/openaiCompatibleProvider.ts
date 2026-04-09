@@ -118,9 +118,9 @@ type ProviderLogContext = {
 
 const MODEL_TEMPERATURE = 0.1;
 const SIMULATED_TOOL_CALL_RETRY_PROMPT = [
-  "Your previous attempt simulated a tool call in plain text.",
-  "Do not describe tool calls in content.",
-  "Either emit a valid structured tool call or answer normally."
+  "你在上一轮尝试中用纯文本模拟了工具调用。",
+  "不要在 assistant 内容里描述工具调用。",
+  "要么发出合法的结构化工具调用，要么正常直接回答。"
 ].join("\n");
 
 function trimTrailingSlash(value: string): string {

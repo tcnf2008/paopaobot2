@@ -172,32 +172,32 @@ function validateReadPreconditions(
 
 export const EditTool = buildTool({
   name: "Edit",
-  description: `Apply a targeted string replacement to an existing file.
+  description: `对现有文件执行定向字符串替换。
 
-Usage:
-- Edit uses Claude Code style arguments: file_path, old_string, new_string, replace_all.
-- You must fully Read the file in the current session before using Edit.
-- By default old_string must match exactly once.
-- Set replace_all only when every occurrence should change the same way.`,
+用法：
+- Edit 使用 Claude Code 风格参数：file_path、old_string、new_string、replace_all。
+- 在当前 session 中，使用 Edit 前必须先完整 Read 该文件。
+- 默认情况下，old_string 必须且只能精确匹配一次。
+- 只有当每一处匹配都应该按同样方式修改时，才设置 replace_all。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       file_path: {
         type: "string",
-        description: "Absolute path to the file inside the workspace."
+        description: "workspace 内目标文件的绝对路径。"
       },
       old_string: {
         type: "string",
-        description: "Exact existing content to replace."
+        description: "要被替换的精确现有内容。"
       },
       new_string: {
         type: "string",
-        description: "Replacement content. Must differ from old_string."
+        description: "替换后的内容。必须与 old_string 不同。"
       },
       replace_all: {
         type: "boolean",
-        description: "Whether to replace all exact occurrences."
+        description: "是否替换所有精确匹配项。"
       }
     },
     required: ["file_path", "old_string", "new_string"]

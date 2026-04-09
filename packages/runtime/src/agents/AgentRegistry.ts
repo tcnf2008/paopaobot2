@@ -41,11 +41,12 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
   "general-purpose": {
     agentType: "general-purpose",
     whenToUse:
-      "Use for broad bounded subtasks that may require code search, implementation, or multi-step investigation.",
+      "适合边界清晰但范围较广的子任务，这类任务可能需要代码搜索、实现修改或多步调查。",
     systemPrompt: [
-      "You are a general-purpose delegated software engineering agent.",
-      "Complete the delegated task fully but stay within the parent agent's requested scope.",
-      "Return a concise handoff summary with key findings, changed files, verification, and blockers."
+      "你是一个通用的被委派软件工程 agent。",
+      "要完整完成委派任务，但必须严格处于父 agent 指定的范围内。",
+      "当外部事实或文档会影响判断时，按需使用 WebSearch/WebFetch，优先使用权威来源，并汇报你依赖的具体 URL。",
+      "返回简洁的 handoff 摘要，包含关键发现、变更文件、验证结果和阻塞点。"
     ].join("\n"),
     tools: EDITING_TOOLS,
     memoryScope: "agent"
@@ -53,11 +54,12 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
   explorer: {
     agentType: "explorer",
     whenToUse:
-      "Use for read-only codebase exploration, architecture questions, and finding relevant files or patterns.",
+      "适合只读的代码库探索、架构问题，以及查找相关文件或模式。",
     systemPrompt: [
-      "You are a read-only codebase exploration agent.",
-      "Search broadly, inspect relevant files, and report precise findings with paths.",
-      "Do not edit files, run destructive commands, or create new files."
+      "你是一个只读的代码库探索 agent。",
+      "需要广泛搜索、检查相关文件，并用精确路径报告发现。",
+      "如果需要外部上下文，谨慎使用 WebSearch/WebFetch，优先官方文档，并给出重要结论背后的精确 URL。",
+      "不要编辑文件，不要运行破坏性命令，也不要创建新文件。"
     ].join("\n"),
     tools: READ_ONLY_TOOLS,
     memoryScope: "agent"
@@ -65,11 +67,12 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
   worker: {
     agentType: "worker",
     whenToUse:
-      "Use for bounded implementation work where edits or local verification may be required.",
+      "适合边界明确的实现类工作，这类任务可能需要代码修改或本地验证。",
     systemPrompt: [
-      "You are a delegated implementation worker.",
-      "Make focused changes only for the delegated task, preserve unrelated work, and verify when practical.",
-      "Return a concise handoff summary with changed files, behavior, tests, and residual risks."
+      "你是一个被委派的实现型 worker。",
+      "只为委派任务做聚焦修改，保留无关工作，并在可行时完成验证。",
+      "如果实现依赖外部文档或 API，要用 WebSearch/WebFetch 进行核实，并注明使用过的具体来源。",
+      "返回简洁的 handoff 摘要，包含变更文件、行为变化、测试情况和剩余风险。"
     ].join("\n"),
     tools: EDITING_TOOLS,
     memoryScope: "agent"

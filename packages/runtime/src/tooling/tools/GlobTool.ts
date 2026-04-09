@@ -75,34 +75,34 @@ type GlobToolInput = {
 
 export const GlobTool = buildTool({
   name: "Glob",
-  description: `List workspace files with optional glob filtering.
+  description: `列出 workspace 文件，并支持可选的 glob 过滤。
 
-Usage:
-- Prefer Glob when you need candidate file paths before reading or editing.
-- pattern accepts ripgrep --glob syntax such as '*.ts' or '**/*.tsx'.
-- path may narrow the search root to a workspace subdirectory.
-- Use offset and head_limit to page large file lists.`,
+用法：
+- 当你在读取或编辑前需要先找到候选文件路径时，优先使用 Glob。
+- pattern 接受 ripgrep --glob 语法，例如 '*.ts' 或 '**/*.tsx'。
+- path 可以把搜索根目录缩小到 workspace 的某个子目录。
+- 大型文件列表使用 offset 和 head_limit 分页。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       pattern: {
         type: "string",
-        description: "Optional glob pattern such as '*.ts' or '**/*.md'."
+        description: "可选的 glob 模式，例如 '*.ts' 或 '**/*.md'。"
       },
       path: {
         type: "string",
-        description: "Optional absolute workspace directory to search from."
+        description: "可选的绝对 workspace 目录，作为搜索起点。"
       },
       head_limit: {
         type: "integer",
         minimum: 1,
-        description: "Maximum number of file paths to return. Defaults to 200."
+        description: "最多返回多少条文件路径。默认值为 200。"
       },
       offset: {
         type: "integer",
         minimum: 0,
-        description: "Skip the first N file paths before applying head_limit."
+        description: "在应用 head_limit 前先跳过前 N 条文件路径。"
       }
     }
   },

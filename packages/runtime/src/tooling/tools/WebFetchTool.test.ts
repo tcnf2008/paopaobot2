@@ -6,6 +6,13 @@ import type {
   PythonSidecarClientLike
 } from "../../integrations/pythonSidecar/types.ts";
 
+test("WebFetchTool description explains verification and citation workflow", () => {
+  assert.match(WebFetchTool.description, /计划真正依赖的那个页面/);
+  assert.match(WebFetchTool.description, /extraction_mode=technical_doc/);
+  assert.match(WebFetchTool.description, /首页、频道页或链接密集型索引页优先使用 portal/);
+  assert.match(WebFetchTool.description, /引用返回的 final_url/);
+});
+
 test("WebFetchTool returns extracted content from the python sidecar client", async () => {
   let seenCapability: string | null = null;
   let seenPayload: Record<string, unknown> | null = null;
@@ -72,4 +79,16 @@ test("WebFetchTool returns extracted content from the python sidecar client", as
   });
   assert.match(output.rawOutputText, /Example Docs/);
   assert.equal(output.artifactKind, "web_extract");
+});
+
+test("WebFetchTool accepts portal extraction mode", () => {
+  const input = WebFetchTool.normalizeInput({
+    url: "https://example.com",
+    extraction_mode: "portal",
+  }, {
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only"
+  });
+
+  assert.equal(input.extraction_mode, "portal");
 });

@@ -92,17 +92,17 @@ type BashToolInput = {
   dangerouslyDisableSandbox?: boolean;
 };
 
-const BASH_TOOL_DESCRIPTION = `Execute a shell command inside the current workspace.
+const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令。
 
-Usage:
-- Use Bash for shell, git, build, test, and other command-line operations that are better expressed as terminal commands.
-- command should be the exact shell command to run.
-- The command runs with the workspace root as the current working directory.
-- Use description to record a short human-readable reason for the command when helpful.
-- Use timeout to bound long-running commands.
-- Do not append '&' for background execution. The run_in_background field is reserved for future support and should normally be left unset for now.
-- Prefer non-destructive commands unless the user has clearly asked for a destructive operation.
-- Some dangerous commands are blocked by the runtime.`;
+用法：
+- 当 shell、git、构建、测试或其他命令行操作更适合用终端表达时，使用 Bash。
+- command 应该是你要执行的精确 shell 命令。
+- 命令会以 workspace root 作为当前工作目录执行。
+- 如果有帮助，可以用 description 记录一条简短、便于人理解的命令目的说明。
+- 对可能运行较久的命令，用 timeout 限定时长。
+- 不要通过追加 '&' 来后台执行。run_in_background 预留给未来支持，当前通常应保持未设置。
+- 除非用户明确要求破坏性操作，否则优先使用非破坏性命令。
+- 某些危险命令会被 runtime 阻止。`;
 
 function parseBashCommand(argsText: string): BashToolInput | null {
   const trimmed = argsText.trim();
@@ -204,28 +204,28 @@ export const BashTool = buildTool({
       command: {
         type: "string",
         description:
-          "The exact shell command to execute in the workspace root."
+          "要在 workspace root 中执行的精确 shell 命令。"
       },
       timeout: {
         type: "integer",
         minimum: 1,
         description:
-          "Optional timeout in milliseconds. Use this to bound long-running commands."
+          "可选的超时时间，单位毫秒。用它限制长时间运行的命令。"
       },
       description: {
         type: "string",
         description:
-          "Short active-voice description of what the command does. Keep it brief for simple commands and use it when the shell command would be hard to understand at a glance."
+          "用主动语态简短说明该命令要做什么。简单命令保持简洁；当命令本身不易一眼看懂时再填写。"
       },
       run_in_background: {
         type: "boolean",
         description:
-          "Reserved for background execution. Do not use '&' in command when setting this. This runtime does not execute background tasks yet, so normally leave it unset."
+          "为后台执行预留的字段。设置它时不要在 command 里使用 '&'。当前 runtime 还不支持后台 Bash 任务，因此通常保持未设置。"
       },
       dangerouslyDisableSandbox: {
         type: "boolean",
         description:
-          "Compatibility field reserved for future sandbox control. Leave unset unless runtime policy explicitly requires it."
+          "为未来 sandbox 控制预留的兼容字段。除非 runtime 策略明确要求，否则保持未设置。"
       }
     },
     required: ["command"]

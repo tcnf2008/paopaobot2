@@ -532,7 +532,7 @@ export class QueryLoop {
     const summaryMessage = this.appendMessage(workspace, session.id, {
       role: "system",
       kind: "summary",
-      contentText: "Transcript compacted for model context.",
+      contentText: "已为模型上下文 compact transcript。",
       contentJson: {
         upToSequenceNo: compaction.upToSequenceNo,
         summaryVersion: compaction.summaryVersion,
@@ -562,7 +562,7 @@ export class QueryLoop {
   ): Promise<string> {
     if (sessionMemory && sessionMemory.upToSequenceNo >= messagesToCompact.at(-1)!.sequenceNo) {
       return [
-        "Session memory summary:",
+        "Session memory 摘要：",
         sessionMemory.content
       ].join("\n\n");
     }

@@ -191,17 +191,17 @@ type GrepToolInput = {
   multiline?: boolean;
 };
 
-const GREP_TOOL_DESCRIPTION = `A powerful search tool built on ripgrep for searching inside the workspace.
+const GREP_TOOL_DESCRIPTION = `基于 ripgrep 的强力搜索工具，用于在 workspace 内检索内容。
 
-Usage:
-- Always prefer Grep for codebase search tasks instead of running grep or rg through Bash.
-- pattern uses ripgrep-compatible regex syntax.
-- path must be an absolute workspace path when provided.
-- Use glob or type to narrow the search scope before reading files.
-- output_mode controls the result shape: content returns matching lines, files_with_matches returns only matching file paths, count returns match counts.
-- Use head_limit and offset to page through large result sets.
-- Use multiline: true only when the pattern needs to match across line boundaries.
-- A common workflow is: Grep to find candidate files, then Read the exact file segments you need.`;
+用法：
+- 做代码库搜索时，始终优先使用 Grep，而不是通过 Bash 运行 grep 或 rg。
+- pattern 使用兼容 ripgrep 的正则语法。
+- 提供 path 时，必须是 workspace 内的绝对路径。
+- 在读取文件前，优先使用 glob 或 type 缩小搜索范围。
+- output_mode 控制结果形态：content 返回匹配行，files_with_matches 只返回匹配文件路径，count 返回匹配数量。
+- 对于大型结果集，用 head_limit 和 offset 做分页。
+- 只有当 pattern 需要跨行匹配时，才设置 multiline: true。
+- 常见工作流是：先用 Grep 找候选文件，再用 Read 精确读取所需片段。`;
 
 function collectPattern(tokens: string[]): { pattern: string; remaining: string[] } | null {
   const flagStart = tokens.findIndex((token) => token.startsWith("-"));
@@ -232,78 +232,78 @@ export const GrepTool = buildTool({
       pattern: {
         type: "string",
         description:
-          "Ripgrep-compatible regex or plain-text pattern to search for in file contents."
+          "要在文件内容中搜索的 ripgrep 兼容正则或纯文本模式。"
       },
       path: {
         type: "string",
         description:
-          "Absolute file or directory path to search under. Defaults to the workspace root when omitted."
+          "要搜索的绝对文件或目录路径。省略时默认为 workspace root。"
       },
       glob: {
         type: "string",
         description:
-          "Optional glob filter, for example '*.js' or '**/*.tsx', to narrow which files are searched."
+          "可选的 glob 过滤条件，例如 '*.js' 或 '**/*.tsx'，用于缩小被搜索的文件范围。"
       },
       output_mode: {
         type: "string",
         enum: ["content", "files_with_matches", "count"],
         description:
-          "Result shape. content returns matching lines, files_with_matches returns matching file paths only, count returns match counts."
+          "结果形态。content 返回匹配行，files_with_matches 只返回匹配文件路径，count 返回匹配数量。"
       },
       "-B": {
         type: "integer",
         minimum: 0,
         description:
-          "Number of context lines to show before each match. Only meaningful when output_mode is content."
+          "每个匹配前要展示的上下文行数。只有 output_mode 为 content 时才有意义。"
       },
       "-A": {
         type: "integer",
         minimum: 0,
         description:
-          "Number of context lines to show after each match. Only meaningful when output_mode is content."
+          "每个匹配后要展示的上下文行数。只有 output_mode 为 content 时才有意义。"
       },
       "-C": {
         type: "integer",
         minimum: 0,
         description:
-          "Number of context lines to show before and after each match. Alias of context."
+          "每个匹配前后都要展示的上下文行数。是 context 的别名。"
       },
       context: {
         type: "integer",
         minimum: 0,
         description:
-          "Number of context lines to show before and after each match. Only meaningful when output_mode is content."
+          "每个匹配前后都要展示的上下文行数。只有 output_mode 为 content 时才有意义。"
       },
       "-n": {
         type: "boolean",
         description:
-          "Whether to include line numbers in content results. Ignored for files_with_matches."
+          "是否在 content 结果中包含行号。对于 files_with_matches 会被忽略。"
       },
       "-i": {
         type: "boolean",
-        description: "Whether to perform a case-insensitive search."
+        description: "是否进行大小写不敏感搜索。"
       },
       type: {
         type: "string",
         description:
-          "Ripgrep file type filter such as 'ts', 'py', or 'rust'. Use this instead of a broad glob when possible."
+          "ripgrep 文件类型过滤器，例如 'ts'、'py' 或 'rust'。可行时优先用它，而不是宽泛的 glob。"
       },
       head_limit: {
         type: "integer",
         minimum: 1,
         description:
-          "Maximum number of result lines or file entries to return after applying offset. Defaults to 50 in this runtime."
+          "应用 offset 之后，最多返回多少条结果行或文件项。此 runtime 中默认值为 50。"
       },
       offset: {
         type: "integer",
         minimum: 0,
         description:
-          "Skip the first N result lines or file entries before applying head_limit. Useful for pagination."
+          "在应用 head_limit 之前跳过前 N 条结果行或文件项。适合分页。"
       },
       multiline: {
         type: "boolean",
         description:
-          "Enable multiline matching when the pattern needs to span line boundaries. Leave false for normal single-line searches."
+          "当 pattern 需要跨越多行边界时开启多行匹配。普通单行搜索时保持 false。"
       }
     },
     required: ["pattern"]

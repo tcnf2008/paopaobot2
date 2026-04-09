@@ -3,10 +3,10 @@ import type { QueryProtocolMessage } from "./prompt.ts";
 import type { SessionMemorySnapshot } from "../persistence/SessionMemoryStore.ts";
 
 const SESSION_MEMORY_SYSTEM_PROMPT = [
-  "You maintain concise session memory for a software agent.",
-  "Return markdown only, with the exact section headers requested.",
-  "Preserve durable task continuity: current state, user intent, relevant files, commands, corrections, and open issues.",
-  "Do not mention this note-taking process. Do not include markdown fences."
+  "你要为软件代理维护简洁的 session memory。",
+  "只返回 markdown，并严格使用要求中的 section header。",
+  "保留能支撑任务连续推进的持久信息：当前状态、用户意图、相关文件、命令、已查阅的外部来源、修正记录和未解决问题。",
+  "不要提及这套记忆维护流程。不要输出 markdown code fence。"
 ].join(" ");
 
 export function buildSessionMemoryMarkdown(input: {
@@ -117,10 +117,10 @@ export function buildSessionMemoryUpdatePrompt(input: {
     {
       role: "user",
       content: [
-        `Session title: ${input.session.title}.`,
-        `Session kind: ${input.session.kind}.`,
-        `Update the session memory so it covers transcript messages through sequence ${input.upToSequenceNo}.`,
-        "Use exactly these markdown sections:",
+        `Session 标题：${input.session.title}。`,
+        `Session 类型：${input.session.kind}。`,
+        `请更新 session memory，使其覆盖到 sequence ${input.upToSequenceNo} 的 transcript 消息。`,
+        "严格使用以下 markdown sections：",
         "# Session Title",
         "# Current State",
         "# Task Specification",
@@ -130,18 +130,21 @@ export function buildSessionMemoryUpdatePrompt(input: {
         "# Open Questions",
         "# Worklog",
         "",
-        "Project memory manifest (MEMORY.md):",
-        input.projectMemoryManifest?.trim() || "(none)",
+        "如果 WebSearch 或 WebFetch 对任务有影响，在它们仍然相关时，要保留精确的查询词、URL、页面标题或来源域名。不要写成“查过了”这种模糊描述。",
+        "只记录那些对后续继续工作仍然重要的来源。",
         "",
-        "Existing session memory:",
-        input.existingMemory?.content ?? "(none yet)"
+        "项目 memory manifest（MEMORY.md）：",
+        input.projectMemoryManifest?.trim() || "(无)",
+        "",
+        "现有 session memory：",
+        input.existingMemory?.content ?? "(尚无)"
       ].join("\n")
     },
     ...input.messages,
     {
       role: "user",
       content:
-        "Return the updated session memory now. Keep it compact, specific, and continuation-oriented."
+        "现在返回更新后的 session memory。保持紧凑、具体，并便于后续继续推进。"
     }
   ];
 }

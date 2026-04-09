@@ -2,19 +2,20 @@ import type { SessionCompactionSnapshot, TranscriptMessageSnapshot } from "@paop
 import type { QueryProtocolMessage } from "./prompt.ts";
 
 const COMPACT_SYSTEM_PROMPT = [
-  "You compress earlier session history into durable working context for a coding agent.",
-  "Return plain text only.",
-  "Write a concise but information-dense summary that preserves user intent, key files, tool outcomes, open issues, and current state.",
-  "Do not mention that you are an AI model. Do not include markdown fences."
+  "你要把更早的 session 历史压缩成供编码代理继续工作的持久上下文。",
+  "只返回纯文本。",
+  "写出简洁但信息密度高的摘要，保留用户意图、关键文件、工具结果、未解决问题和当前状态。",
+  "如果 transcript 中使用了 WebSearch 或 WebFetch，要保留具体查询词、URL、来源标题/域名、各来源证明了什么，以及仍然重要的时效性说明或日期。",
+  "不要提及你是 AI 模型。不要输出 markdown code fence。"
 ].join(" ");
 
 function buildStructuredHints(input: SessionCompactionSnapshot["structuredSummary"]): string {
   return [
-    `Facts: ${input.facts.join(" | ") || "(none)"}`,
-    `Completed actions: ${input.completedActions.join(" | ") || "(none)"}`,
-    `Open questions: ${input.openQuestions.join(" | ") || "(none)"}`,
-    `Files touched: ${input.filesTouched.join(" | ") || "(none)"}`,
-    `Task state: ${input.taskState.join(" | ") || "(none)"}`
+    `事实：${input.facts.join(" | ") || "(无)"}`,
+    `已完成动作：${input.completedActions.join(" | ") || "(无)"}`,
+    `未解决问题：${input.openQuestions.join(" | ") || "(无)"}`,
+    `涉及文件：${input.filesTouched.join(" | ") || "(无)"}`,
+    `任务状态：${input.taskState.join(" | ") || "(无)"}`
   ].join("\n");
 }
 
@@ -34,7 +35,7 @@ export function buildCompactSummaryPrompt(input: {
     messages.push({
       role: "user",
       content: [
-        "Existing compacted context from earlier turns:",
+        "更早轮次已有的 compact 上下文：",
         input.existingCompaction.summaryText
       ].join("\n\n")
     });
@@ -43,7 +44,7 @@ export function buildCompactSummaryPrompt(input: {
   messages.push({
     role: "user",
     content: [
-      "Structured hints extracted from the transcript slice:",
+      "从这段 transcript 中提取的结构化提示：",
       buildStructuredHints(input.structuredSummary)
     ].join("\n\n")
   });
@@ -53,9 +54,9 @@ export function buildCompactSummaryPrompt(input: {
   messages.push({
     role: "user",
     content: [
-      "Summarize the earlier transcript slice for future model context.",
-      "Include: user goals, decisions taken, files touched, tool outcomes, and unresolved issues.",
-      "Keep it compact and continuation-oriented."
+      "请为后续模型上下文总结这段更早的 transcript。",
+      "需要包含：用户目标、已做决策、涉及文件、工具结果、重要的 Web 来源，以及未解决问题。",
+      "保持紧凑，并且便于后续继续推进。"
     ].join("\n")
   });
 
@@ -70,7 +71,7 @@ export function deriveFallbackCompactionSummary(messages: TranscriptMessageSnaps
   });
 
   return [
-    "Earlier transcript summary:",
+    "更早的 transcript 摘要：",
     ...normalized
   ].join("\n");
 }

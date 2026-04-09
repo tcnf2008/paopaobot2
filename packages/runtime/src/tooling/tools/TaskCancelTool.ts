@@ -8,18 +8,18 @@ type TaskCancelInput = {
 
 export const TaskCancelTool = buildTool({
   name: "TaskCancel",
-  description: "Cancel a running durable task, including background subagent tasks.",
+  description: "取消一条正在运行的持久 task，包括后台 subagent task。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       task_id: {
         type: "string",
-        description: "Task id to cancel."
+        description: "要取消的 task id。"
       },
       reason: {
         type: "string",
-        description: "Optional short reason to record with the cancellation."
+        description: "可选的简短原因，会随取消操作一起记录。"
       }
     },
     required: ["task_id"]

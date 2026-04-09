@@ -2,6 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WebSearchTool, parseWebSearchApiResponse, readWebSearchApiConfig } from "./WebSearchTool.ts";
 
+test("WebSearchTool description explains discovery and verification workflow", () => {
+  assert.match(WebSearchTool.description, /官方文档、外部 API、包行为/);
+  assert.match(WebSearchTool.description, /WebSearch 用于发现/);
+  assert.match(WebSearchTool.description, /优先选择权威来源/);
+});
+
 test("readWebSearchApiConfig returns null when configuration is incomplete", () => {
   assert.equal(readWebSearchApiConfig({}), null);
 });

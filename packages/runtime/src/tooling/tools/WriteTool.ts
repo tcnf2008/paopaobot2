@@ -84,28 +84,28 @@ function findLatestFullRead(
 
 export const WriteTool = buildTool({
   name: "Write",
-  description: `Write a full file to the workspace.
+  description: `向 workspace 写入完整文件。
 
-Usage:
-- Use Write when creating a new file or replacing an entire file intentionally.
-- file_path must be an absolute path in the workspace.
-- content is the complete final file contents.
-- Set create_directories when the target parent directory does not exist yet.`,
+用法：
+- 当你要新建文件，或有意整体替换整个文件时，使用 Write。
+- file_path 必须是 workspace 内的绝对路径。
+- content 必须是文件最终的完整内容。
+- 当目标父目录还不存在时，设置 create_directories。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       file_path: {
         type: "string",
-        description: "Absolute path to the target file inside the workspace."
+        description: "workspace 内目标文件的绝对路径。"
       },
       content: {
         type: "string",
-        description: "Complete final file contents."
+        description: "文件最终的完整内容。"
       },
       create_directories: {
         type: "boolean",
-        description: "Whether to create missing parent directories."
+        description: "是否创建缺失的父目录。"
       }
     },
     required: ["file_path", "content"]

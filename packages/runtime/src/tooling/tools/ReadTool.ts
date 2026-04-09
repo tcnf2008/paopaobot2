@@ -21,17 +21,17 @@ type ReadMode = "full_file" | "partial_preview";
 
 const DEFAULT_LIMIT = 200;
 const MAX_SEGMENT_CHARS = 120_000;
-const READ_TOOL_DESCRIPTION = `Read a file from the local workspace filesystem.
+const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 
-Usage:
-- The file_path parameter must be an absolute path, not a relative path.
-- By default this reads up to ${DEFAULT_LIMIT} lines starting from the beginning of the file.
-- Use offset and limit for targeted reads when you already know which section you need.
-- Read results explicitly report whether they are a full_file read or a partial_preview.
-- Only a full_file read satisfies Edit's read-before-write precondition.
-- Prefer narrower reads for large files instead of repeatedly reading the whole file.
-- This tool only reads files, not directories.
-- Read results are not automatically persisted as large tool_result artifacts. If the requested segment is too large, narrow the read range instead.`;
+用法：
+- file_path 必须是绝对路径，不能是相对路径。
+- 默认会从文件开头最多读取 ${DEFAULT_LIMIT} 行。
+- 当你已经知道需要哪个区段时，用 offset 和 limit 进行定向读取。
+- Read 结果会明确标出这是 full_file 还是 partial_preview。
+- 只有 full_file 读取才满足 Edit 的“先读后写”前置条件。
+- 对于大文件，优先做更窄的定向读取，而不是反复读取整个文件。
+- 这个工具只读取文件，不读取目录。
+- Read 结果不会自动作为大型 tool_result artifact 持久化。如果请求片段太大，应缩小读取范围。`;
 
 export const ReadTool = buildTool({
   name: "Read",
@@ -44,19 +44,19 @@ export const ReadTool = buildTool({
       file_path: {
         type: "string",
         description:
-          "Absolute path to the file to read. Do not use a relative path."
+          "要读取的文件的绝对路径。不要使用相对路径。"
       },
       offset: {
         type: "integer",
         minimum: 0,
         description:
-          "Zero-based starting line number. Omit this to start from the beginning of the file."
+          "从 0 开始的起始行号。省略时从文件开头开始读取。"
       },
       limit: {
         type: "integer",
         minimum: 1,
         description:
-          "Maximum number of lines to return. Use this with offset for targeted reads of large files. Defaults to 200."
+          `最多返回的行数。和 offset 配合使用可以定向读取大文件。默认值为 ${DEFAULT_LIMIT}。`
       }
     },
     required: ["file_path"]

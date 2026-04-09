@@ -187,35 +187,39 @@ function formatSearchResults(query: string, items: WebSearchResultItem[]): strin
 
 export const WebSearchTool = buildTool({
   name: "WebSearch",
-  description: `Search the web for public information relevant to the current task.
+  description: `在 Web 上搜索与当前任务相关的公开信息。
 
-Usage:
-- Use WebSearch to find candidate web pages before fetching or citing them.
-- query is required.
-- content_type controls whether the provider returns lightweight snippets or fuller summaries.
-- history is optional and can provide short search context when the provider benefits from it.
-- Prefer precise technical queries over broad natural-language requests.`,
+用法：
+- 当答案依赖 repo 或 transcript 之外的信息时使用，例如官方文档、外部 API、包行为、精确报错、标准规范、发布信息或近期公共事实。
+- 在抓取或引用页面之前，先用 WebSearch 找候选网页。
+- 优先使用聚焦查询词，例如包名、API 符号、精确报错文本、版本号或厂商/产品名。
+- 优先选择权威来源，例如官方文档、厂商页面、标准规范或上游仓库。
+- WebSearch 用于发现；在把页面当成已核实事实之前，先抓取你真正打算依赖的页面。
+- query 为必填。
+- content_type 用来控制 provider 返回轻量 snippet 还是更完整的 summary。
+- history 为可选项，可在 provider 受益时提供简短搜索上下文。
+- 优先使用精确的技术查询，而不是宽泛的自然语言请求。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       query: {
         type: "string",
-        description: "Search query."
+        description: "搜索查询词。"
       },
       query_rewrite: {
         type: "boolean",
-        description: "Whether the search backend may rewrite the query. Defaults to true."
+        description: "是否允许搜索后端改写 query。默认值为 true。"
       },
       top_k: {
         type: "integer",
         minimum: 1,
         maximum: MAX_TOP_K,
-        description: `Maximum number of search results to return. Defaults to ${DEFAULT_TOP_K}.`
+        description: `最多返回多少条搜索结果。默认值为 ${DEFAULT_TOP_K}。`
       },
       history: {
         type: "array",
-        description: "Optional short conversation history to help search query understanding.",
+        description: "可选的简短对话历史，用于帮助理解搜索 query。",
         items: {
           type: "object",
           additionalProperties: false,
@@ -223,11 +227,11 @@ Usage:
             role: {
               type: "string",
               enum: ["system", "user", "assistant"],
-              description: "Message role."
+              description: "消息角色。"
             },
             content: {
               type: "string",
-              description: "Message content."
+              description: "消息内容。"
             }
           },
           required: ["role", "content"]
@@ -236,7 +240,7 @@ Usage:
       content_type: {
         type: "string",
         enum: ["snippet", "summary"],
-        description: "snippet returns lightweight excerpts; summary may return longer summaries."
+        description: "snippet 返回轻量摘要片段；summary 可能返回更长的总结。"
       }
     },
     required: ["query"]

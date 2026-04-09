@@ -80,27 +80,27 @@ const scopeProperty = {
   type: "string" as const,
   enum: ["project", "agent", "user", "global"],
   description:
-    "Memory scope. Use project for shared project memory, agent for agent-type memory, user for cross-project user preferences, global for application-level memory."
+    "Memory 范围。project 表示共享项目记忆，agent 表示 agent 类型记忆，user 表示跨项目用户偏好，global 表示应用级记忆。"
 };
 
 const agentTypeProperty = {
   type: "string" as const,
-  description: "Agent type when scope is agent. Defaults to the current agent type."
+  description: "当 scope 为 agent 时对应的 Agent 类型。默认使用当前 Agent 类型。"
 };
 
 export const MemorySearchTool = buildTool({
   name: "MemorySearch",
-  description: `Search durable markdown memories for this workspace.
+  description: `搜索当前 workspace 的持久 markdown memory。
 
-Usage:
-- Use before making assumptions about durable project conventions or user preferences.
-- Search is read-only and returns matching memory topic previews.`,
+用法：
+- 在你对持久的项目约定或用户偏好做假设之前，先使用它。
+- 这是只读搜索，返回匹配 memory topic 的预览。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
-      query: { type: "string", description: "Search query." },
-      limit: { type: "integer", minimum: 1, maximum: 10, description: "Maximum result count." },
+      query: { type: "string", description: "搜索查询词。" },
+      limit: { type: "integer", minimum: 1, maximum: 10, description: "最多返回多少条结果。" },
       scope: scopeProperty,
       agent_type: agentTypeProperty
     },
@@ -158,12 +158,12 @@ Usage:
 
 export const MemoryReadTool = buildTool({
   name: "MemoryRead",
-  description: "Read a durable memory topic by slug.",
+  description: "根据 slug 读取一条持久 memory topic。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
-      slug: { type: "string", description: "Memory topic slug." },
+      slug: { type: "string", description: "Memory topic 的 slug。" },
       scope: scopeProperty,
       agent_type: agentTypeProperty
     },
@@ -213,23 +213,23 @@ export const MemoryReadTool = buildTool({
 
 export const MemoryWriteTool = buildTool({
   name: "MemoryWrite",
-  description: `Create or update a durable memory topic.
+  description: `创建或更新一条持久 memory topic。
 
-Usage:
-- Only save stable cross-session knowledge, user preferences, repeated corrections, or durable project/reference information.
-- Do not save secrets, temporary task progress, one-off command output, or facts that are already obvious from source files.`,
+用法：
+- 只保存稳定的跨 session 知识、用户偏好、重复修正，或持久的项目/引用信息。
+- 不要保存 secret、临时任务进展、一次性命令输出，或那些从源文件里已经显而易见的事实。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
-      slug: { type: "string", description: "Short kebab-case memory slug." },
-      title: { type: "string", description: "Short memory title." },
-      description: { type: "string", description: "One-line hook for MEMORY.md." },
-      content: { type: "string", description: "Markdown memory body." },
+      slug: { type: "string", description: "简短的 kebab-case memory slug。" },
+      title: { type: "string", description: "简短的 memory 标题。" },
+      description: { type: "string", description: "写入 MEMORY.md 的一句话简介。" },
+      content: { type: "string", description: "markdown 格式的 memory 正文。" },
       type: {
         type: "string",
         enum: ["project", "user", "feedback", "reference"],
-        description: "Memory type."
+        description: "Memory 类型。"
       },
       scope: scopeProperty,
       agent_type: agentTypeProperty
@@ -332,7 +332,7 @@ Usage:
 
 export const MemoryConsolidateTool = buildTool({
   name: "MemoryConsolidate",
-  description: "Run semantic consolidation for a memory scope, merging, rewriting, or deleting overlapping durable memories when useful.",
+  description: "对某个 memory 范围执行语义 consolidation；在有收益时 merge、rewrite 或 delete 相互重叠的持久 memories。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -341,7 +341,7 @@ export const MemoryConsolidateTool = buildTool({
       agent_type: agentTypeProperty,
       force: {
         type: "boolean",
-        description: "Force a semantic consolidation pass even if the normal threshold has not been reached."
+        description: "即使还没达到通常阈值，也强制执行一次语义 consolidation。"
       }
     }
   },

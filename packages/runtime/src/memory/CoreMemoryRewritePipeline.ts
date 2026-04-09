@@ -83,7 +83,7 @@ export class CoreMemoryRewritePipeline {
         migrateLegacy: true
       }) ?? buildCoreMemorySkeleton(location);
       notes.push([
-        `${getCoreMemoryNoteLabel(location)}. Treat this as durable always-on context.`,
+        `${getCoreMemoryNoteLabel(location)}。请将其视为持久、始终生效的上下文。`,
         truncateCoreMemory(content)
       ].join("\n\n"));
     }
@@ -173,4 +173,3 @@ export class CoreMemoryRewritePipeline {
     }
   }
 }
-

@@ -66,7 +66,7 @@ export type PythonCapabilityResponse<Data extends Record<string, unknown>> =
 export type WebFetchCapabilityRequest = {
   url: string;
   max_chars?: number;
-  extraction_mode?: "article" | "technical_doc";
+  extraction_mode?: "article" | "technical_doc" | "portal";
 };
 
 export type WebFetchCapabilityResponseData = {

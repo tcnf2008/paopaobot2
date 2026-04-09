@@ -18,7 +18,7 @@ export function buildMemoryConsolidationPrompt(input: {
     `title: ${memory.title}`,
     `type: ${memory.type}`,
     memory.description ? `description: ${memory.description}` : null,
-    `updatedAt: ${memory.updatedAt ?? "(unknown)"}`,
+    `updatedAt: ${memory.updatedAt ?? "(未知)"}`,
     "content:",
     memory.content.length > 3_000 ? `${memory.content.slice(0, 3_000).trim()}...` : memory.content
   ].filter(Boolean).join("\n"));
@@ -27,32 +27,32 @@ export function buildMemoryConsolidationPrompt(input: {
     {
       role: "system",
       content: [
-        "You consolidate durable markdown memories for a software agent.",
-        "Return JSON only.",
-        `Target memory scope: ${describeLocation(input.location)}.`,
-        "Your job is to reduce duplication and keep the memory set compact, stable, and useful for later retrieval.",
-        "Prefer keep unless there is a clear benefit from merge, rewrite, or delete.",
-        "Do not introduce new facts that are not already present in the memories.",
-        "Do not keep temporary task progress, transient logs, or outdated duplicate topics."
+        "你要为软件代理整理持久的 markdown memory。",
+        "只返回 JSON。",
+        `目标 memory 范围：${describeLocation(input.location)}。`,
+        "你的任务是减少重复，让 memory 集合保持紧凑、稳定，并且便于后续检索。",
+        "除非 merge、rewrite 或 delete 有明显收益，否则优先 keep。",
+        "不要引入 memories 中本来不存在的新事实。",
+        "不要保留临时任务进展、短期日志或过时的重复 topic。"
       ].join(" ")
     },
     {
       role: "user",
       content: [
-        "Existing manifest:",
-        input.existingManifest || "(none)",
+        "现有 manifest：",
+        input.existingManifest || "(无)",
         "",
-        "Current memory topics:",
-        topicSummaries.join("\n\n---\n\n") || "(none)",
+        "当前 memory topics：",
+        topicSummaries.join("\n\n---\n\n") || "(无)",
         "",
-        "Return exactly this JSON shape:",
+        "严格返回下面这个 JSON 结构：",
         '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","content":"markdown body","reason":"why"}]}',
-        "Rules:",
-        '- keep: only requires "slug"; optional "reason".',
-        '- rewrite: requires "slug", "title", "description", and "content".',
-        '- merge: requires "sourceSlugs", "targetSlug", "title", "description", and "content".',
-        '- delete: only requires "slug"; optional "reason".',
-        "Use an empty proposals array if no semantic consolidation is needed."
+        "规则：",
+        '- keep：只要求 "slug"；"reason" 可选。',
+        '- rewrite：要求提供 "slug"、"title"、"description" 和 "content"。',
+        '- merge：要求提供 "sourceSlugs"、"targetSlug"、"title"、"description" 和 "content"。',
+        '- delete：只要求 "slug"；"reason" 可选。',
+        "如果不需要做语义层 consolidation，就返回空的 proposals 数组。"
       ].join("\n")
     }
   ];

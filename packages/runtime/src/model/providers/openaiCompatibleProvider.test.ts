@@ -264,7 +264,7 @@ test("provider persists raw request and response in trace for malformed tool-lik
     const decision = await provider.runTurn(createRequest());
 
     assert.equal(requestBodies.length, 2);
-    assert.match(requestBodies[1] ?? "", /Your previous attempt simulated a tool call in plain text/);
+    assert.match(requestBodies[1] ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
     assert.equal(infoLogs.length, 6);
     assert.equal(infoLogs[5]?.message, "LLM response merged");
     assert.equal(warnLogs.length, 3);
@@ -321,8 +321,8 @@ test("provider retries once when a stream simulates a tool call in plain text", 
     const decision = await provider.runTurn(createRequest());
 
     assert.equal(requestBodies.length, 2);
-    assert.doesNotMatch(requestBodies[0] ?? "", /Your previous attempt simulated a tool call in plain text/);
-    assert.match(requestBodies[1] ?? "", /Your previous attempt simulated a tool call in plain text/);
+    assert.doesNotMatch(requestBodies[0] ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
+    assert.match(requestBodies[1] ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
     assert.equal(decision.plan?.toolName, "Glob");
     assert.equal(decision.assistantText, null);
     assert.deepEqual(decision.toolCalls, [

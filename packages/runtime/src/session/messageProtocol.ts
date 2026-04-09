@@ -72,28 +72,28 @@ function buildTargetHint(metadata: ToolUseMetadata): string | null {
 
   switch (metadata.toolName) {
     case "Read":
-      return typeof input.file_path === "string" ? `Target: ${input.file_path}.` : null;
+      return typeof input.file_path === "string" ? `目标：${input.file_path}。` : null;
     case "Bash":
       return typeof input.command === "string"
-        ? `Command: ${truncateText(input.command, 140)}.`
+        ? `命令：${truncateText(input.command, 140)}。`
         : null;
     case "Grep": {
       const parts = [
         typeof input.pattern === "string" ? `pattern=${truncateText(input.pattern, 80)}` : null,
         typeof input.path === "string" ? `path=${input.path}` : null
       ].filter(Boolean);
-      return parts.length > 0 ? `Search: ${parts.join(", ")}.` : null;
+      return parts.length > 0 ? `搜索：${parts.join(", ")}。` : null;
     }
     case "Glob":
-      return typeof input.pattern === "string" ? `Pattern: ${input.pattern}.` : null;
+      return typeof input.pattern === "string" ? `模式：${input.pattern}。` : null;
     case "WebFetch":
-      return typeof input.url === "string" ? `URL: ${input.url}.` : null;
+      return typeof input.url === "string" ? `URL：${input.url}。` : null;
     case "WebSearch":
       return typeof input.query === "string"
-        ? `Query: ${truncateText(input.query, 140)}.`
+        ? `查询：${truncateText(input.query, 140)}。`
         : null;
     default:
-      return metadata.inputSummary ? `Input: ${truncateText(metadata.inputSummary, 140)}.` : null;
+      return metadata.inputSummary ? `输入：${truncateText(metadata.inputSummary, 140)}。` : null;
   }
 }
 
@@ -130,10 +130,10 @@ function compactToolResultContent(
   const artifactPath = readArtifactPath(message);
 
   return [
-    `Older ${toolName} result compacted for model context.`,
+    `较早的 ${toolName} 结果已为模型上下文做 compact。`,
     targetHint,
-    preview ? `Preview: ${preview}` : null,
-    artifactPath ? `Full output stored at ${artifactPath}.` : null
+    preview ? `预览：${preview}` : null,
+    artifactPath ? `完整输出存储于 ${artifactPath}。` : null
   ]
     .filter(Boolean)
     .join(" ");

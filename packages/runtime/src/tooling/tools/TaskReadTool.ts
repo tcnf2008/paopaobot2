@@ -7,14 +7,14 @@ type TaskReadInput = {
 
 export const TaskReadTool = buildTool({
   name: "TaskRead",
-  description: "Read a durable task, including subagent background task status and handoff metadata when available.",
+  description: "读取一条持久 task；如果可用，还会包含 subagent 后台任务状态和 handoff 元数据。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       task_id: {
         type: "string",
-        description: "Task id to inspect."
+        description: "要查看的 task id。"
       }
     },
     required: ["task_id"]

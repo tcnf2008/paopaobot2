@@ -36,42 +36,42 @@ function parseExecutionMode(value: string | undefined): SubagentExecutionMode {
 
 export const SubagentTool = buildTool({
   name: "Subagent",
-  description: `Spawn a sidechain session to work on a bounded subtask.
+  description: `创建一个 sidechain session 来处理边界清晰的子任务。
 
-Usage:
-- Use Subagent only for self-contained side investigations or implementation tasks.
-- prompt should describe the delegated task clearly.
-- title is a short label for the sidechain session.
-- context_mode controls how much parent context is copied.
-- execution_mode can be background when the parent session should continue without waiting.`,
+用法：
+- 只有在任务足够自包含、适合侧边调查或独立实现时才使用 Subagent。
+- prompt 应清楚描述委派任务本身。
+- title 是 sidechain session 的简短标签。
+- context_mode 控制复制多少父上下文。
+- 当父 session 不需要等待时，可以把 execution_mode 设为 background。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       prompt: {
         type: "string",
-        description: "Self-contained instruction for the sidechain session."
+        description: "提供给 sidechain session 的自包含任务说明。"
       },
       title: {
         type: "string",
-        description: "Optional short title for the subagent session."
+        description: "subagent session 的可选短标题。"
       },
       agent_type: {
         type: "string",
         enum: listAgentTypes(),
         description:
-          "Agent type to spawn. Use explorer for read-only investigation, worker for bounded implementation, general-purpose for mixed tasks."
+          "要创建的 Agent 类型。explorer 适合只读调查，worker 适合边界明确的实现，general-purpose 适合混合任务。"
       },
       context_mode: {
         type: "string",
         enum: CONTEXT_MODES,
         description:
-          "Parent context to pass: none, summary, recent, or fork. Defaults to summary for explorer/general-purpose and recent for worker."
+          "要传递的父上下文：none、summary、recent 或 fork。explorer/general-purpose 默认是 summary，worker 默认是 recent。"
       },
       execution_mode: {
         type: "string",
         enum: EXECUTION_MODES,
-        description: "Use sync to wait for a handoff, or background to return a task id immediately."
+        description: "sync 表示等待 handoff；background 表示立即返回 task id。"
       }
     },
     required: ["prompt"]
