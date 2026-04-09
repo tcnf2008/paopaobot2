@@ -6,6 +6,8 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
+  DragOverlay,
+  type DragStartEvent,
   type DragEndEvent
 } from "@dnd-kit/core";
 import {
@@ -314,6 +316,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
   const actions = usePaopaoActions();
   const [menuWorkspaceId, setMenuWorkspaceId] = useState<string | null>(null);
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -355,6 +358,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
 
   function handleDragEnd(event: DragEndEvent): void {
     const { active, over } = event;
+    setActiveDragId(null);
     if (!over || active.id === over.id) {
       return;
     }
@@ -366,6 +370,10 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
     }
 
     void actions.reorderWorkspaces(arrayMove(orderedWorkspaceIds, oldIndex, newIndex));
+  }
+
+  function handleDragStart(event: DragStartEvent): void {
+    setActiveDragId(String(event.active.id));
   }
 
   return (
@@ -407,7 +415,7 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
         {sidebar.groups.length === 0 ? (
           <div className="workspace-placeholder">还没有打开的 workspace。</div>
         ) : (
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
             <SortableContext items={orderedWorkspaceIds} strategy={verticalListSortingStrategy}>
               <div className="workspace-group-list">
                 {sidebar.groups.map((group) => (
@@ -436,6 +444,27 @@ export function Sidebar({ onOpenSettings }: SidebarProps) {
                 ))}
               </div>
             </SortableContext>
+            <DragOverlay>
+              {activeDragId ? (
+                <WorkspaceGroupItem
+                  activeSessionId={activeSessionId}
+                  activeWorkspaceId={activeWorkspaceId}
+                  group={sidebar.groups.find(g => g.workspace.id === activeDragId)!}
+                  pendingDeleteKey={pendingDeleteKey}
+                  menuWorkspaceId={menuWorkspaceId}
+                  menuRef={menuRef}
+                  onCreateSession={() => {}}
+                  onSelectSession={() => {}}
+                  onDeleteSession={async () => {}}
+                  onCloseWorkspace={() => {}}
+                  onOpenWorkspaceInFinder={() => {}}
+                  onSetWorkspaceCollapsed={() => {}}
+                  onSetWorkspaceOverflowExpanded={() => {}}
+                  setMenuWorkspaceId={() => {}}
+                  setPendingDeleteKey={() => {}}
+                />
+              ) : null}
+            </DragOverlay>
           </DndContext>
         )}
       </div>

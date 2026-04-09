@@ -570,8 +570,10 @@ textarea {
 }
 
 .workspace-group.dragging {
-  opacity: 0.7;
+  opacity: 0.3;
   transform: scale(0.985);
+  border: 1px dashed var(--border-focus);
+  background: rgba(8, 13, 25, 0.4);
 }
 
 .workspace-group-header {
@@ -2298,4 +2300,119 @@ textarea {
   background: rgba(68, 199, 245, 0.1);
   border-color: rgba(68, 199, 245, 0.4);
   color: #7dd3fc;
+}
+
+/* Markdown Code Blocks */
+.code-block-wrapper {
+  background: rgba(11, 16, 26, 0.6);
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md);
+  margin: 16px 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.code-block-lang {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.code-block-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  transition: all 0.2s ease;
+}
+
+.code-block-action:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.code-block-content {
+  position: relative;
+}
+
+.code-block-content.collapsed {
+  max-height: 250px;
+  overflow: hidden;
+}
+
+.code-block-content pre {
+  margin: 0;
+  padding: 16px;
+  overflow-x: auto;
+  font-family: Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #e2e8f0;
+}
+
+.code-block-overlay {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, transparent, rgba(11, 16, 26, 0.95));
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 12px;
+}
+
+.code-block-overlay button {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--border-light);
+  color: var(--text-primary);
+  padding: 6px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: all 0.2s ease;
+}
+
+.code-block-overlay button:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: var(--border-focus);
+}
+
+.code-block-collapse-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: none;
+  border-top: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 8px 0;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.code-block-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
 }

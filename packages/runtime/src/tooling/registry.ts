@@ -14,6 +14,7 @@ import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
 import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
+import { WebSearchTool } from "./tools/WebSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
 import type {
   ModelToolDefinition,
@@ -35,6 +36,7 @@ const runtimeTools = [
   EditTool,
   WriteTool,
   BashTool,
+  WebSearchTool,
   SubagentTool,
   TaskReadTool,
   TaskCancelTool

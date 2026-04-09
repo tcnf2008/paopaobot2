@@ -15,6 +15,7 @@ const READ_ONLY_TOOLS: ToolName[] = [
   "Read",
   "Grep",
   "Glob",
+  "WebSearch",
   "MemorySearch",
   "MemoryRead",
   "TaskRead"
@@ -27,6 +28,7 @@ const EDITING_TOOLS: ToolName[] = [
   "Bash",
   "Grep",
   "Glob",
+  "WebSearch",
   "MemorySearch",
   "MemoryRead",
   "MemoryWrite",
