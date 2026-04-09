@@ -38,7 +38,10 @@ fi
 VENV_PYTHON="${VENV_DIR}/bin/python"
 VENV_PIP="${VENV_DIR}/bin/pip"
 
-"${VENV_PYTHON}" -m pip install --upgrade pip setuptools wheel
+# Some enterprise/private package mirrors do not mirror setuptools or wheel
+# as standalone artifacts. Upgrading pip alone is enough for this sidecar
+# because the runtime only installs predeclared requirements below.
+"${VENV_PYTHON}" -m pip install --upgrade pip
 "${VENV_PIP}" install -r "${SIDECAR_ROOT}/requirements.txt"
 
 echo "python_sidecar virtual environment is ready."

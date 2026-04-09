@@ -32,7 +32,7 @@ if (-not (Test-Path $venvDir)) {
 
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
 
-& $venvPython -m pip install --upgrade pip setuptools wheel
+& $venvPython -m pip install --upgrade pip
 & $venvPython -m pip install -r (Join-Path $sidecarRoot "requirements.txt")
 
 Write-Host "python_sidecar virtual environment is ready."
