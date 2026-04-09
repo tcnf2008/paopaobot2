@@ -521,6 +521,8 @@ export function parseTextualToolCallMarkup(
   };
 }
 
+export * from "./skills.ts";
+
 export function sanitizeAssistantTextForDisplay(
   text: string | null | undefined,
   hasToolCalls: boolean

@@ -1496,3 +1496,5 @@ export class PaopaoRuntime {
 export function createPaopaoRuntime(options?: RuntimeOptions): PaopaoRuntime {
   return new PaopaoRuntime(options);
 }
+
+export * from "./skills/index.ts";
