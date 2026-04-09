@@ -14,6 +14,7 @@ import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
 import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
+import { WebFetchTool } from "./tools/WebFetchTool.ts";
 import { WebSearchTool } from "./tools/WebSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
 import type {
@@ -29,6 +30,7 @@ const runtimeTools = [
   ReadTool,
   GrepTool,
   GlobTool,
+  WebFetchTool,
   MemorySearchTool,
   MemoryReadTool,
   MemoryWriteTool,

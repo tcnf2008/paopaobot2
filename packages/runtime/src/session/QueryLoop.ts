@@ -33,6 +33,7 @@ import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts"
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { MemoryTopic } from "../memory/types.ts";
+import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
 import { getAgentDefinition, type AgentDefinition } from "../agents/AgentRegistry.ts";
@@ -64,6 +65,7 @@ type QueryLoopOptions = {
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
   coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
+  pythonSidecarClient?: PythonSidecarClientLike;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
@@ -138,6 +140,7 @@ export class QueryLoop {
       memoryStore: options.memoryStore,
       memoryConsolidationPipeline: options.memoryConsolidationPipeline,
       coreMemoryRewritePipeline: options.coreMemoryRewritePipeline,
+      pythonSidecarClient: options.pythonSidecarClient,
       subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,

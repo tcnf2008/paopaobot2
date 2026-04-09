@@ -1,0 +1,6 @@
+beautifulsoup4==4.13.3
+fastapi==0.115.12
+httpx==0.28.1
+markdownify==0.14.1
+readability-lxml==0.8.4.1
+uvicorn==0.34.0

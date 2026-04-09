@@ -54,6 +54,9 @@ import { CoreMemoryRewritePipeline } from "./memory/CoreMemoryRewritePipeline.ts
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
 import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
+import { PythonSidecarManager } from "./integrations/pythonSidecar/PythonSidecarManager.ts";
+import { PythonSidecarClient } from "./integrations/pythonSidecar/PythonSidecarClient.ts";
+import type { PythonSidecarClientLike } from "./integrations/pythonSidecar/types.ts";
 import type { Logger } from "pino";
 
 type RuntimeOptions = {
@@ -62,6 +65,7 @@ type RuntimeOptions = {
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
+  pythonSidecarClient?: PythonSidecarClientLike;
 };
 
 type WorkspaceCache = {
@@ -122,6 +126,8 @@ export class PaopaoRuntime {
 
   private readonly memoryStore: MemoryStore;
 
+  private readonly pythonSidecarClient: PythonSidecarClientLike;
+
   private readonly memoryConsolidationPipeline: MemoryConsolidationPipeline;
 
   private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
@@ -157,6 +163,18 @@ export class PaopaoRuntime {
       new ModelGateway({
         llm: options.llm,
         logger: this.logger
+      });
+    const pythonSidecarManager = options.pythonSidecarClient
+      ? null
+      : new PythonSidecarManager({
+          repoRoot: options.repoRoot,
+          logger: this.logger.child({ component: "python-sidecar-manager" })
+        });
+    this.pythonSidecarClient =
+      options.pythonSidecarClient ??
+      new PythonSidecarClient({
+        manager: pythonSidecarManager!,
+        logger: this.logger.child({ component: "python-sidecar-client" })
       });
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const storageLayout = new StorageLayout({
@@ -228,6 +246,7 @@ export class PaopaoRuntime {
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
       coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
+      pythonSidecarClient: this.pythonSidecarClient,
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,

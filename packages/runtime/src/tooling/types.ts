@@ -11,6 +11,7 @@ import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
+import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 
 export type JsonSchema =
   | {
@@ -56,6 +57,7 @@ export type ToolExecutionContext = {
   taskStore?: TaskStore;
   subagentStore?: SubagentStore;
   agentType?: string | null;
+  pythonSidecarClient?: PythonSidecarClientLike;
   cancelTask?: (input: {
     workspaceRoot: string;
     taskId: string;
