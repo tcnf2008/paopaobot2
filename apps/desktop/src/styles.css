@@ -1,9 +1,31 @@
 :root {
-  color: #eef2ff;
-  background:
-    radial-gradient(circle at top left, rgba(80, 150, 255, 0.18), transparent 24%),
-    radial-gradient(circle at bottom right, rgba(34, 197, 94, 0.14), transparent 18%),
-    linear-gradient(180deg, #0b1020 0%, #11182d 52%, #0a1020 100%);
+  --app-bg: #03060a;
+  --app-bg-gradient: radial-gradient(circle at 10% 20%, rgba(56, 189, 248, 0.05) 0%, transparent 40%),
+                     radial-gradient(circle at 90% 80%, rgba(59, 130, 246, 0.08) 0%, transparent 30%),
+                     linear-gradient(180deg, #050810 0%, #03060a 100%);
+  --surface: rgba(255, 255, 255, 0.03);
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-active: rgba(255, 255, 255, 0.09);
+  --surface-heavy: rgba(11, 16, 26, 0.65);
+  --border-light: rgba(255, 255, 255, 0.08);
+  --border-heavy: rgba(255, 255, 255, 0.14);
+  --border-focus: rgba(56, 189, 248, 0.3);
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-tertiary: #64748b;
+  --primary-light: #7dd3fc;
+  --primary: #38bdf8;
+  --primary-dark: #0284c7;
+  --radius-xl: 20px;
+  --radius-lg: 16px;
+  --radius-md: 12px;
+  --radius-sm: 8px;
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.15);
+  --shadow-lg: 0 16px 48px -12px rgba(0, 0, 0, 0.6);
+
+  color: var(--text-primary);
+  background: var(--app-bg-gradient);
+  background-color: var(--app-bg);
   font-family:
     -apple-system,
     BlinkMacSystemFont,
@@ -12,9 +34,10 @@
     "Helvetica Neue",
     Arial,
     sans-serif;
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.6;
   font-weight: 400;
+  letter-spacing: 0.015em;
 }
 
 * {
@@ -27,6 +50,8 @@ body {
   min-height: 100vh;
   height: 100vh;
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 button,
@@ -45,7 +70,10 @@ textarea {
   min-height: 100vh;
   height: 100vh;
   overflow: hidden;
-  transition: grid-template-columns 0.3s ease;
+  transition: grid-template-columns 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  padding: 12px; /* Floating layout */
+  gap: 12px;
+  background: transparent;
 }
 
 .app-shell.sidebar-closed {
@@ -56,19 +84,24 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 12px;
-  background: rgba(6, 10, 20, 0.78);
-  border-right: 1px solid rgba(148, 163, 184, 0.16);
-  backdrop-filter: blur(16px);
+  padding: 24px 16px;
+  background: var(--surface-heavy);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xl);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
   min-height: 0;
   overflow: auto;
-  transition: opacity 0.2s ease, padding 0.3s ease, transform 0.24s ease;
+  transition: opacity 0.2s ease, padding 0.4s cubic-bezier(0.16, 1, 0.3, 1), transform 0.3s ease;
+  box-shadow: var(--shadow-sm);
 }
 
 .app-shell.sidebar-closed .sidebar {
   opacity: 0;
-  padding: 16px 0;
+  padding: 24px 0;
   overflow: hidden;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .sidebar-topbar {
@@ -114,14 +147,17 @@ textarea {
 .status-box,
 .panel,
 .task-detail {
-  background: rgba(15, 23, 42, 0.74);
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  box-shadow: 0 24px 60px rgba(3, 7, 18, 0.28);
+  background: var(--surface-heavy);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-xl);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: var(--shadow-lg);
 }
 
 .workspace-card,
 .status-box {
-  padding: 16px;
+  padding: 20px;
 }
 
 .workspace-path {
@@ -141,48 +177,54 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 0;
-  padding: 8px 16px;
-  background: linear-gradient(135deg, #44c7f5 0%, #1d9bf0 100%);
-  color: #04101d;
-  font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 10px 20px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 13.5px;
   cursor: pointer;
-  transition: transform 0.1s ease, filter 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 2px 12px rgba(2, 132, 199, 0.3);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .primary-button:not(:disabled):hover {
-  filter: brightness(1.1);
-  box-shadow: 0 4px 12px rgba(68, 199, 245, 0.4);
+  filter: brightness(1.15);
+  box-shadow: 0 6px 16px rgba(56, 189, 248, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  transform: translateY(-1px);
 }
 
 .primary-button:not(:disabled):active {
-  transform: scale(0.96);
+  transform: translateY(1px) scale(0.98);
+  box-shadow: 0 2px 8px rgba(2, 132, 199, 0.3);
 }
 
 .primary-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  filter: grayscale(0.5);
 }
 
 .main-grid {
   display: flex;
   flex: 1;
-  padding: 16px;
+  padding: 0; /* padding handled by app-shell in floating layout */
   min-height: 0;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
 }
 
 .workspace-panels {
   display: grid;
   grid-template-columns: minmax(0, 1.75fr) minmax(320px, 0.95fr);
-  gap: 20px;
+  gap: 16px;
   width: 100%;
   min-height: 0;
 }
 
 .workspace-panels.tasks-collapsed {
-  grid-template-columns: minmax(0, 1fr) 52px;
+  grid-template-columns: minmax(0, 1fr) 56px;
 }
 
 .panel {
@@ -245,18 +287,21 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  background: rgba(8, 13, 25, 0.64);
-  color: #bfd0f5;
-  padding: 8px 10px;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-secondary);
+  padding: 8px 12px;
   cursor: pointer;
-  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .task-panel-toggle:hover {
-  background: rgba(15, 23, 42, 0.92);
-  border-color: rgba(125, 211, 252, 0.24);
-  color: #eef2ff;
+  background: var(--surface-hover);
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px rgba(56, 189, 248, 0.15);
 }
 
 .task-panel-toggle-collapsed {
@@ -505,22 +550,23 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0 12px;
-  border-radius: 0;
-  border: 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  padding: 12px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
   background: transparent;
-  transition: border-color 0.2s ease, background 0.2s ease, transform 0.15s ease;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  margin-bottom: 4px;
 }
 
 .workspace-group:hover {
-  border-color: rgba(125, 211, 252, 0.18);
-  background: rgba(13, 20, 37, 0.28);
+  border-color: var(--border-light);
+  background: var(--surface-hover);
 }
 
 .workspace-group.active {
-  border-color: rgba(68, 199, 245, 0.3);
-  background: rgba(13, 20, 37, 0.34);
+  border-color: var(--border-focus);
+  background: var(--surface-active);
+  box-shadow: 0 4px 16px rgba(56, 189, 248, 0.08);
 }
 
 .workspace-group.dragging {
@@ -586,15 +632,16 @@ textarea {
 }
 
 .workspace-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: #f8fbff;
-  line-height: 1.25;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
 }
 
 .workspace-path-line {
-  margin-top: 1px;
-  font-size: 10px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -657,15 +704,17 @@ textarea {
   align-items: center;
   gap: 6px;
   padding-right: 4px;
+  border-radius: var(--radius-sm);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .session-row:hover {
-  background: rgba(148, 163, 184, 0.06);
+  background: var(--surface-hover);
 }
 
 .session-row.active {
-  background: rgba(30, 41, 59, 0.7);
-  box-shadow: inset 0 0 0 1px rgba(68, 199, 245, 0.22);
+  background: var(--surface-active);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .session-main-button {
@@ -1188,34 +1237,111 @@ textarea {
 .message-card {
   width: fit-content;
   max-width: min(88%, 920px);
-  padding: 12px 14px;
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  background: rgba(12, 18, 33, 0.88);
+  padding: 1px;
+  border-radius: var(--radius-lg);
+  border: none;
+  background: transparent;
   min-width: 0;
+  box-shadow: none;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.message-wrapper {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+
+.message-wrapper-user {
+  align-self: flex-end;
+  align-items: flex-end;
+  margin-left: auto;
+}
+
+.message-wrapper-assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+  margin-right: auto;
+}
+
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--text-tertiary);
+  margin-top: 1px;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  transform: translateY(-4px);
+}
+
+.message-wrapper:hover .message-actions {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.message-copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  transition: color 0.15s ease;
+}
+
+.message-copy-button:hover {
+  color: var(--primary);
 }
 
 .message-user {
-  align-self: flex-end;
-  background: rgba(14, 116, 144, 0.3);
-  border-color: rgba(103, 232, 249, 0.2);
+  text-align: left;
+  background: #2ba245;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border-top-right-radius: 2px;
+}
+
+.message-user .message-content,
+.message-user .message-content-text {
+  color: #05100a;
 }
 
 .message-assistant {
-  align-self: flex-start;
-  background: rgba(30, 41, 59, 0.92);
-  border-color: rgba(148, 163, 184, 0.12);
+  text-align: left;
+  background: #181818;
+  padding: 5px 8px;
+  width:90%
 }
 
 .message-final {
-  border-color: rgba(125, 211, 252, 0.16);
+  border: none;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.25);
 }
 
 .message-meta {
-  display: flex;
-  justify-content: flex-end;
-  font-size: 11px;
-  color: #8da0c8;
-  margin-bottom: 8px;
+  display: none;
 }
 
 .message-link {

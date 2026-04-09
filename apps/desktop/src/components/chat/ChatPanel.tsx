@@ -819,15 +819,30 @@ const MessageCard = React.memo(function MessageCard({
     className?: string;
   };
 }) {
+  const handleCopy = React.useCallback(() => {
+    navigator.clipboard.writeText(message.contentText)
+      .then(() => toast.success("已复制到剪贴板"))
+      .catch(() => toast.error("复制失败"));
+  }, [message.contentText]);
+
   return (
-    <article
-      className={`message-card message-${message.role}${options?.className ? ` ${options.className}` : ""}`}
-    >
-      <div className="message-meta">
+    <div className={`message-wrapper message-wrapper-${message.role}`}>
+      <article
+        className={`message-card message-${message.role}${options?.className ? ` ${options.className}` : ""}`}
+      >
+        <MessageContent content={message.contentText} />
+      </article>
+      <div className="message-actions">
         <span>{formatMessageTime(message.createdAt)}</span>
+        <button type="button" className="message-copy-button" onClick={handleCopy} title="复制消息">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          复制
+        </button>
       </div>
-      <MessageContent content={message.contentText} />
-    </article>
+    </div>
   );
 });
 
