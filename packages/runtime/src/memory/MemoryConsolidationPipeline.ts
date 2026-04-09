@@ -136,7 +136,7 @@ export class MemoryConsolidationPipeline {
     try {
       const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
         rootPath,
-        location.scope === "agent" ? location.agentType ?? "general-purpose" : "primary"
+        "primary"
       );
       const raw = await this.options.modelGateway.generateText({
         workspaceRoot: rootPath,

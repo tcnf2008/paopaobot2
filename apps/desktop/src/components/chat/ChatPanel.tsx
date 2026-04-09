@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import type {
   SessionSnapshot,
@@ -7,8 +8,19 @@ import type {
   TranscriptFileChangeDisplay,
   TranscriptMessageSnapshot
 } from "@paopao/shared";
+import {
+  selectDisabled,
+  usePaopaoActions,
+  usePaopaoSelector
+} from "../../state/paopaoStore";
 import { MessageContent } from "./MessageContent";
 import { Composer } from "./Composer";
+
+const FileChangeDiff = lazy(() =>
+  import("./FileChangeDiff").then((module) => ({
+    default: module.FileChangeDiff
+  }))
+);
 
 const AUTO_SCROLL_THRESHOLD_PX = 80;
 const EXPLORATION_TOOL_NAMES = new Set([
@@ -77,18 +89,22 @@ type ExplorationAggregate = {
 
 type ActivityTone = Extract<ProcessEntry, { type: "activity" }>["tone"];
 
-type ChatPanelProps = {
-  session: SessionSnapshot | null;
-  messages: TranscriptMessageSnapshot[];
-  streamingText: string;
-  streamingToolName: string | null;
-  streamingToolArguments: string;
-  isStreaming: boolean;
-  disabled: boolean;
-  onSendMessage: (draft: string) => Promise<void>;
-  onCancelSession?: () => Promise<void>;
-  onToggleSidebar?: () => void;
-};
+type PreparedRenderItem =
+  | Extract<RenderItem, { type: "message" }>
+  | (Extract<RenderItem, { type: "turn" }> & {
+      processEntries: ProcessEntry[];
+    });
+
+type RenderListItem =
+  | {
+      type: "render";
+      key: string;
+      item: PreparedRenderItem;
+    }
+  | {
+      type: "streaming";
+      key: string;
+    };
 
 const PanelLeftIcon = () => (
   <svg
@@ -794,54 +810,42 @@ function buildRenderItems(
   return items;
 }
 
-function renderMessageCard(
-  message: TranscriptMessageSnapshot,
+const MessageCard = React.memo(function MessageCard({
+  message,
+  options
+}: {
+  message: TranscriptMessageSnapshot;
   options?: {
-    label?: string | null;
     className?: string;
-  }
-) {
+  };
+}) {
   return (
     <article
-      key={message.id}
       className={`message-card message-${message.role}${options?.className ? ` ${options.className}` : ""}`}
     >
       <div className="message-meta">
-        <span>
-          {options?.label ?? `${message.role} / ${message.kind}`}
-        </span>
         <span>{formatMessageTime(message.createdAt)}</span>
       </div>
       <MessageContent content={message.contentText} />
     </article>
   );
-}
+});
 
 function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {
   const verb = change.action === "created" ? "Created" : "Edited";
   return `${verb} ${change.displayPath}`;
 }
 
-function renderLineNumber(value: number | null): string {
-  if (value === null) {
-    return "";
-  }
-
-  return String(value);
-}
-
-export function ChatPanel({
-  session,
-  messages,
-  streamingText,
-  streamingToolName,
-  streamingToolArguments,
-  isStreaming,
-  disabled,
-  onSendMessage,
-  onCancelSession,
-  onToggleSidebar
-}: ChatPanelProps) {
+export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
+  const session = usePaopaoSelector((state) => state.session);
+  const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
+  const messages = usePaopaoSelector((state) => state.messages);
+  const streamingText = usePaopaoSelector((state) => state.streamingText);
+  const streamingToolName = usePaopaoSelector((state) => state.streamingToolName);
+  const streamingToolArguments = usePaopaoSelector((state) => state.streamingToolArguments);
+  const isStreaming = usePaopaoSelector((state) => state.isStreaming);
+  const disabled = usePaopaoSelector(selectDisabled);
+  const actions = usePaopaoActions();
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const previousRunningTurnsRef = useRef<Record<string, boolean>>({});
@@ -850,7 +854,16 @@ export function ChatPanel({
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
-  const renderItems = buildRenderItems(messages, session?.status);
+  const renderItems = useMemo<PreparedRenderItem[]>(() => {
+    return buildRenderItems(messages, session?.status).map((item) =>
+      item.type === "turn"
+        ? {
+            ...item,
+            processEntries: buildProcessEntries(item.processMessages)
+          }
+        : item
+    );
+  }, [messages, session?.status]);
   const hasLiveStreamingContent = Boolean(
     isStreaming || streamingText || streamingToolName || streamingToolArguments
   );
@@ -858,15 +871,45 @@ export function ChatPanel({
     session &&
       ["resuming", "querying_model", "executing_tool", "compacting", "retrying"].includes(session.status)
   );
+  const renderListItems = useMemo<RenderListItem[]>(
+    () => [
+      ...renderItems.map((item) => ({
+        type: "render" as const,
+        key: item.key,
+        item
+      })),
+      ...(hasLiveStreamingContent
+        ? [
+            {
+              type: "streaming" as const,
+              key: "streaming-preview"
+            }
+          ]
+        : [])
+    ],
+    [hasLiveStreamingContent, renderItems]
+  );
+  const rowVirtualizer = useVirtualizer({
+    count: renderListItems.length,
+    getScrollElement: () => messageListRef.current,
+    getItemKey: (index) => renderListItems[index]?.key ?? index,
+    estimateSize: (index) => {
+      const row = renderListItems[index];
+      if (!row) {
+        return 120;
+      }
+      return row.type === "streaming" ? 180 : row.item.type === "turn" ? 260 : 132;
+    },
+    overscan: 6
+  });
 
   function scrollToLatest(behavior: ScrollBehavior = "auto"): void {
-    const element = messageListRef.current;
-    if (!element) {
+    if (renderListItems.length === 0) {
       return;
     }
 
-    element.scrollTo({
-      top: element.scrollHeight,
+    rowVirtualizer.scrollToIndex(renderListItems.length - 1, {
+      align: "end",
       behavior
     });
   }
@@ -892,13 +935,15 @@ export function ChatPanel({
     setIsPinnedToBottom(true);
     setHasUnseenUpdates(false);
     setCopiedSessionId(null);
-    element.scrollTop = element.scrollHeight;
+    requestAnimationFrame(() => {
+      scrollToLatest();
+    });
   }, [session?.id]);
 
   useEffect(() => {
     const runningTurns = Object.fromEntries(
       renderItems
-        .filter((item): item is Extract<RenderItem, { type: "turn" }> => item.type === "turn")
+        .filter((item): item is Extract<PreparedRenderItem, { type: "turn" }> => item.type === "turn")
         .map((item) => [item.turnId, item.isRunning])
     );
     const previousRunningTurns = previousRunningTurnsRef.current;
@@ -1009,6 +1054,168 @@ export function ChatPanel({
     }
   }
 
+  function renderListItemContent(listItem: RenderListItem): React.ReactNode {
+    if (listItem.type === "streaming") {
+      return (
+        <section className="message-turn">
+          <div className="execution-shell">
+            <div className="execution-divider">
+              <span>处理中</span>
+            </div>
+
+            <div className="execution-steps">
+              {streamingToolName || streamingToolArguments ? (
+                <article className="execution-process-line execution-process-line-activity execution-process-line-running">
+                  <div className="execution-process-text">
+                    {normalizeProcessText(
+                      streamingToolArguments
+                        ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
+                        : streamingToolName
+                          ? `正在准备 ${streamingToolName}`
+                          : "正在准备工具调用"
+                    )}
+                  </div>
+                </article>
+              ) : null}
+            </div>
+          </div>
+
+          {streamingText ? (
+            <article className="execution-process-line execution-process-line-thought execution-process-line-normal">
+              <div className="execution-process-text">{normalizeProcessText(streamingText)}</div>
+            </article>
+          ) : null}
+        </section>
+      );
+    }
+
+    const item = listItem.item;
+    if (item.type === "message") {
+      return <MessageCard message={item.message} />;
+    }
+
+    const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
+    const lastVisibleMessage =
+      item.finalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
+    const executionLabel = item.isRunning
+      ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
+      : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
+
+    return (
+      <section className="message-turn">
+        {item.processMessages.length > 0 ? (
+          <div className="execution-shell">
+            <div className="execution-divider">
+              <span>{executionLabel}</span>
+            </div>
+
+            <button
+              type="button"
+              className="execution-toggle"
+              onClick={() => toggleTurn(item.turnId)}
+              aria-expanded={isExpanded}
+            >
+              <span className="execution-toggle-label">
+                <span>处理过程</span>
+                <span className="execution-toggle-count">
+                  {item.processEntries.length} 条
+                  {item.isRunning ? " · 持续更新" : ""}
+                </span>
+              </span>
+              <span className="execution-toggle-action">
+                {isExpanded ? "收起" : "展开"}
+                <ChevronIcon expanded={isExpanded} />
+              </span>
+            </button>
+
+            {isExpanded ? (
+              <div className="execution-steps">
+                {item.processEntries.map((entry) => {
+                  if (entry.type === "thought") {
+                    return (
+                      <article
+                        key={entry.key}
+                        className={`execution-process-line execution-process-line-thought execution-process-line-${entry.tone}`}
+                      >
+                        <div className="execution-process-text">
+                          {normalizeProcessText(entry.message.contentText)}
+                        </div>
+                      </article>
+                    );
+                  }
+
+                  if (entry.type === "file_change") {
+                    const isExpandedFileChange = expandedFileChanges[entry.key] ?? false;
+
+                    return (
+                      <article
+                        key={entry.key}
+                        className={`execution-file-change${
+                          isExpandedFileChange ? " execution-file-change-expanded" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="execution-file-change-toggle"
+                          onClick={() => toggleFileChange(entry.key)}
+                          aria-expanded={isExpandedFileChange}
+                        >
+                          <span className="execution-file-change-summary">
+                            <span className="execution-file-change-title">
+                              {formatFileChangeSummary(entry.change)}
+                            </span>
+                            <span className="execution-file-change-stats">
+                              <span className="diff-added">+{entry.change.additions}</span>
+                              <span className="diff-removed">-{entry.change.deletions}</span>
+                            </span>
+                          </span>
+                          <span className="execution-toggle-action">
+                            <span>{entry.time}</span>
+                            <ChevronIcon expanded={isExpandedFileChange} />
+                          </span>
+                        </button>
+
+                        {isExpandedFileChange ? (
+                          <Suspense
+                            fallback={
+                              <div className="diff-loading">
+                                正在加载 diff 详情...
+                              </div>
+                            }
+                          >
+                            <FileChangeDiff change={entry.change} />
+                          </Suspense>
+                        ) : null}
+                      </article>
+                    );
+                  }
+
+                  return (
+                    <article
+                      key={entry.key}
+                      className={`execution-process-line execution-process-line-activity execution-process-line-${entry.tone}`}
+                    >
+                      <div className="execution-process-text">{formatActivityLine(entry)}</div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {item.finalMessage ? (
+          <MessageCard
+            message={item.finalMessage}
+            options={{
+              className: "message-final"
+            }}
+          />
+        ) : null}
+      </section>
+    );
+  }
+
   return (
     <section className="panel panel-chat">
       <div className="panel-header">
@@ -1049,7 +1256,7 @@ export function ChatPanel({
       </div>
 
       <div ref={messageListRef} className="message-list" onScroll={handleMessageListScroll}>
-        {messages.length === 0 ? (
+        {renderListItems.length === 0 ? (
           <div className="empty-state premium-empty">
             <div className="sparkle-icon">✨</div>
             <h3>欢迎使用 泡泡Bot</h3>
@@ -1060,208 +1267,65 @@ export function ChatPanel({
               <code>Bash pwd</code>
             </div>
           </div>
-        ) : null}
+        ) : (
+          <div
+            className="message-list-virtual"
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              position: "relative",
+              width: "100%"
+            }}
+          >
+            {rowVirtualizer.getVirtualItems().map((virtualItem) => {
+              const listItem = renderListItems[virtualItem.index];
+              if (!listItem) {
+                return null;
+              }
 
-        {renderItems.map((item) => {
-          if (item.type === "message") {
-            return renderMessageCard(item.message);
-          }
-
-          const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
-          const processEntries = buildProcessEntries(item.processMessages);
-          const lastVisibleMessage =
-            item.finalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
-          const executionLabel = item.isRunning
-            ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
-            : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
-
-          return (
-            <section key={item.key} className="message-turn">
-              {item.processMessages.length > 0 ? (
-                <div className="execution-shell">
-                  <div className="execution-divider">
-                    <span>{executionLabel}</span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="execution-toggle"
-                    onClick={() => toggleTurn(item.turnId)}
-                    aria-expanded={isExpanded}
-                  >
-                    <span className="execution-toggle-label">
-                      <span>处理过程</span>
-                      <span className="execution-toggle-count">
-                        {processEntries.length} 条
-                        {item.isRunning ? " · 持续更新" : ""}
-                      </span>
-                    </span>
-                    <span className="execution-toggle-action">
-                      {isExpanded ? "收起" : "展开"}
-                      <ChevronIcon expanded={isExpanded} />
-                    </span>
-                  </button>
-
-                  {isExpanded ? (
-                    <div className="execution-steps">
-                      {processEntries.map((entry) => {
-                        if (entry.type === "thought") {
-                          return (
-                            <article
-                              key={entry.key}
-                              className={`execution-process-line execution-process-line-thought execution-process-line-${entry.tone}`}
-                            >
-                              <div className="execution-process-text">
-                                {normalizeProcessText(entry.message.contentText)}
-                              </div>
-                            </article>
-                          );
-                        }
-
-                        if (entry.type === "file_change") {
-                          const isExpandedFileChange = expandedFileChanges[entry.key] ?? false;
-
-                          return (
-                            <article
-                              key={entry.key}
-                              className={`execution-file-change${
-                                isExpandedFileChange ? " execution-file-change-expanded" : ""
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                className="execution-file-change-toggle"
-                                onClick={() => toggleFileChange(entry.key)}
-                                aria-expanded={isExpandedFileChange}
-                              >
-                                <span className="execution-file-change-summary">
-                                  <span className="execution-file-change-title">
-                                    {formatFileChangeSummary(entry.change)}
-                                  </span>
-                                  <span className="execution-file-change-stats">
-                                    <span className="diff-added">+{entry.change.additions}</span>
-                                    <span className="diff-removed">-{entry.change.deletions}</span>
-                                  </span>
-                                </span>
-                                <span className="execution-toggle-action">
-                                  <span>{entry.time}</span>
-                                  <ChevronIcon expanded={isExpandedFileChange} />
-                                </span>
-                              </button>
-
-                              {isExpandedFileChange ? (
-                                <div className="diff-view">
-                                  {entry.change.hunks.map((hunk, hunkIndex) => (
-                                    <section key={`${entry.key}-hunk-${hunkIndex}`} className="diff-hunk">
-                                      <div className="diff-hunk-header">{hunk.header}</div>
-                                      <div className="diff-hunk-lines">
-                                        {hunk.lines.map((line, lineIndex) => (
-                                          <div
-                                            key={`${entry.key}-hunk-${hunkIndex}-line-${lineIndex}`}
-                                            className={`diff-line diff-line-${line.type}`}
-                                          >
-                                            <span className="diff-line-number">
-                                              {renderLineNumber(line.oldLineNumber)}
-                                            </span>
-                                            <span className="diff-line-number">
-                                              {renderLineNumber(line.newLineNumber)}
-                                            </span>
-                                            <span className="diff-line-prefix">
-                                              {line.type === "add"
-                                                ? "+"
-                                                : line.type === "remove"
-                                                  ? "-"
-                                                  : " "}
-                                            </span>
-                                            <span className="diff-line-text">{line.text || " "}</span>
-                                          </div>
-                                        ))}
-                                      </div>
-                                      {hunk.truncated ? (
-                                        <div className="diff-truncated">仅显示部分 diff</div>
-                                      ) : null}
-                                    </section>
-                                  ))}
-                                  {entry.change.truncated ? (
-                                    <div className="diff-truncated">本次文件变更较大，diff 已截断显示</div>
-                                  ) : null}
-                                </div>
-                              ) : null}
-                            </article>
-                          );
-                        }
-
-                        return (
-                          <article
-                            key={entry.key}
-                            className={`execution-process-line execution-process-line-activity execution-process-line-${entry.tone}`}
-                          >
-                            <div className="execution-process-text">{formatActivityLine(entry)}</div>
-                          </article>
-                        );
-                      })}
-                    </div>
-                  ) : null}
+              return (
+                <div
+                  key={listItem.key}
+                  data-index={virtualItem.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${virtualItem.start}px)`
+                  }}
+                >
+                  {renderListItemContent(listItem)}
                 </div>
-              ) : null}
-
-              {item.finalMessage
-                ? renderMessageCard(item.finalMessage, {
-                    label: "最终结论",
-                    className: "message-final"
-                  })
-                : null}
-            </section>
-          );
-        })}
-
-        {isStreaming || streamingText || streamingToolName || streamingToolArguments ? (
-          <section className="message-turn">
-            <div className="execution-shell">
-              <div className="execution-divider">
-                <span>处理中</span>
-              </div>
-
-              <div className="execution-steps">
-                {streamingToolName || streamingToolArguments ? (
-                  <article className="execution-process-line execution-process-line-activity execution-process-line-running">
-                    <div className="execution-process-text">
-                      {normalizeProcessText(
-                        streamingToolArguments
-                          ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
-                          : streamingToolName
-                            ? `正在准备 ${streamingToolName}`
-                            : "正在准备工具调用"
-                      )}
-                    </div>
-                  </article>
-                ) : null}
-              </div>
-            </div>
-
-            {streamingText ? (
-              <article className="execution-process-line execution-process-line-thought execution-process-line-normal">
-                <div className="execution-process-text">{normalizeProcessText(streamingText)}</div>
-              </article>
-            ) : null}
-          </section>
-        ) : null}
+              );
+            })}
+          </div>
+        )}
 
         {!isPinnedToBottom && hasUnseenUpdates ? (
-          <button type="button" className="jump-to-latest" onClick={() => {
-            syncPinnedState(true);
-            scrollToLatest("smooth");
-          }}>
+          <button
+            type="button"
+            className="jump-to-latest"
+            onClick={() => {
+              syncPinnedState(true);
+              scrollToLatest("smooth");
+            }}
+          >
             回到最新
           </button>
         ) : null}
       </div>
 
       <Composer
+        sessionId={session?.id ?? null}
         disabled={disabled}
         canCancel={canCancelSession}
-        onSend={onSendMessage}
-        onCancel={onCancelSession}
+        onSend={actions.sendMessage}
+        onCancel={
+          canCancelSession && workspaceId && session
+            ? () => actions.cancelSession(workspaceId, session.id)
+            : undefined
+        }
       />
     </section>
   );

@@ -1,10 +1,9 @@
 import { useState } from "react";
-import type { AppAccessPermission, AppSettings } from "@paopao/shared";
+import type { AppAccessPermission } from "@paopao/shared";
+import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
 type SettingsPanelProps = {
-  settings: AppSettings;
   onClose: () => void;
-  onUpdateSettings: (input: Partial<AppSettings>) => Promise<void>;
 };
 
 type PlannedSetting = {
@@ -100,10 +99,10 @@ function isHighRiskPermission(value: AppAccessPermission): boolean {
 }
 
 export function SettingsPanel({
-  settings,
   onClose,
-  onUpdateSettings
 }: SettingsPanelProps) {
+  const settings = usePaopaoSelector((state) => state.appSettings);
+  const actions = usePaopaoActions();
   const [isSaving, setIsSaving] = useState(false);
 
   async function handleAccessPermissionChange(value: AppAccessPermission): Promise<void> {
@@ -113,7 +112,7 @@ export function SettingsPanel({
 
     setIsSaving(true);
     try {
-      await onUpdateSettings({
+      await actions.updateAppSettings({
         accessPermission: value
       });
     } finally {

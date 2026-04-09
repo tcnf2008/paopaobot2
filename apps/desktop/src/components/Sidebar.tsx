@@ -1,22 +1,48 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionSnapshot, SidebarSnapshot, WorkspaceSnapshot } from "@paopao/shared";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  closestCenter,
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import type {
+  SessionSnapshot,
+  SidebarSnapshot,
+  WorkspaceSidebarGroup
+} from "@paopao/shared";
+import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
 type SidebarProps = {
-  sidebar: SidebarSnapshot;
-  workspace: WorkspaceSnapshot | null;
-  session: SessionSnapshot | null;
-  busyLabel: string | null;
-  errorText: string | null;
-  onOpenWorkspace: () => void;
+  onOpenSettings: () => void;
+};
+
+type WorkspaceGroupItemProps = {
+  activeSessionId: string | null;
+  activeWorkspaceId: string | null;
+  group: WorkspaceSidebarGroup;
+  pendingDeleteKey: string | null;
+  menuWorkspaceId: string | null;
+  menuRef: React.RefObject<HTMLDivElement | null>;
   onCreateSession: (workspaceId: string) => void;
   onSelectSession: (workspaceId: string, sessionId: string) => void;
-  onDeleteSession: (workspaceId: string, sessionId: string) => void;
+  onDeleteSession: (workspaceId: string, sessionId: string) => Promise<void>;
   onCloseWorkspace: (workspaceId: string) => void;
   onOpenWorkspaceInFinder: (workspaceId: string) => void;
-  onReorderWorkspaces: (workspaceIds: string[]) => void;
   onSetWorkspaceCollapsed: (workspaceId: string, isCollapsed: boolean) => void;
   onSetWorkspaceOverflowExpanded: (workspaceId: string, isExpanded: boolean) => void;
-  onOpenSettings: () => void;
+  setMenuWorkspaceId: React.Dispatch<React.SetStateAction<string | null>>;
+  setPendingDeleteKey: React.Dispatch<React.SetStateAction<string | null>>;
 };
 
 const VISIBLE_SESSION_COUNT = 10;
@@ -61,27 +87,249 @@ function formatSessionSecondaryText(session: SessionSnapshot): string {
   return [statusLabel, timeLabel].filter(Boolean).join(" · ");
 }
 
-export function Sidebar({
-  sidebar,
-  workspace,
-  session,
-  busyLabel,
-  errorText,
-  onOpenWorkspace,
+function WorkspaceGroupItem({
+  activeSessionId,
+  activeWorkspaceId,
+  group,
+  pendingDeleteKey,
+  menuWorkspaceId,
+  menuRef,
   onCreateSession,
   onSelectSession,
   onDeleteSession,
   onCloseWorkspace,
   onOpenWorkspaceInFinder,
-  onReorderWorkspaces,
   onSetWorkspaceCollapsed,
   onSetWorkspaceOverflowExpanded,
-  onOpenSettings
-}: SidebarProps) {
+  setMenuWorkspaceId,
+  setPendingDeleteKey
+}: WorkspaceGroupItemProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging
+  } = useSortable({
+    id: group.workspace.id
+  });
+  const isActiveWorkspace = group.workspace.id === activeWorkspaceId;
+  const isMenuOpen = menuWorkspaceId === group.workspace.id;
+  const visibleSessions = group.isOverflowExpanded
+    ? group.sessions
+    : group.sessions.slice(0, VISIBLE_SESSION_COUNT);
+  const hiddenCount = Math.max(0, group.sessions.length - visibleSessions.length);
+
+  return (
+    <section
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition
+      }}
+      className={`workspace-group ${isActiveWorkspace ? "active" : ""} ${isDragging ? "dragging" : ""}`}
+    >
+      <div className="workspace-group-header">
+        <button
+          type="button"
+          className="workspace-main-button"
+          onClick={() => onSetWorkspaceCollapsed(group.workspace.id, !group.isCollapsed)}
+          title={group.isCollapsed ? "展开会话列表" : "折叠会话列表"}
+        >
+          <span className={`workspace-chevron ${group.isCollapsed ? "collapsed" : ""}`}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </span>
+          <span className="workspace-folder">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+          </span>
+          <span className="workspace-title-block">
+            <span className="workspace-title">{group.workspace.name}</span>
+            <span className="workspace-path-line">{group.workspace.rootPath}</span>
+          </span>
+        </button>
+
+        <div className="workspace-actions" ref={isMenuOpen ? menuRef : undefined}>
+          <button
+            type="button"
+            className="icon-button mini-action"
+            title={`在 ${group.workspace.name} 中新建会话`}
+            onClick={() => onCreateSession(group.workspace.id)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="icon-button mini-action"
+            title="Workspace 菜单"
+            onClick={() => setMenuWorkspaceId(isMenuOpen ? null : group.workspace.id)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="5" cy="12" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <circle cx="19" cy="12" r="2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="icon-button mini-action workspace-sort-handle"
+            title="拖拽排序"
+            aria-label={`拖拽排序 ${group.workspace.name}`}
+            {...attributes}
+            {...listeners}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M10 6h10" />
+              <path d="M10 12h10" />
+              <path d="M10 18h10" />
+              <path d="M4 6h.01" />
+              <path d="M4 12h.01" />
+              <path d="M4 18h.01" />
+            </svg>
+          </button>
+
+          {isMenuOpen ? (
+            <div className="workspace-menu">
+              <button
+                type="button"
+                className="workspace-menu-item"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  onOpenWorkspaceInFinder(group.workspace.id);
+                }}
+              >
+                Open in Finder
+              </button>
+              <button
+                type="button"
+                className="workspace-menu-item"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  onCreateSession(group.workspace.id);
+                }}
+              >
+                创建新会话
+              </button>
+              <button
+                type="button"
+                className="workspace-menu-item danger"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  onCloseWorkspace(group.workspace.id);
+                }}
+              >
+                关闭 Workspace
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {!group.isCollapsed ? (
+        <div className="workspace-session-list">
+          {visibleSessions.map((item) => {
+            const deleteKey = `${group.workspace.id}:${item.id}`;
+            const isPendingDelete = pendingDeleteKey === deleteKey;
+            const isActiveSession = item.id === activeSessionId && group.workspace.id === activeWorkspaceId;
+
+            return (
+              <div
+                key={item.id}
+                className={`session-row ${isActiveSession ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="session-main-button"
+                  onClick={() => onSelectSession(group.workspace.id, item.id)}
+                >
+                  <div className="session-item-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </div>
+                  <div className="session-item-body">
+                    <div className="session-item-title">{item.title}</div>
+                    <div className="session-item-meta">
+                      <span className={`status-dot status-${item.status}`} />
+                      <span>{formatSessionSecondaryText(item)}</span>
+                    </div>
+                  </div>
+                  {item.messageCount > 0 ? (
+                    <div className="session-item-badge">{item.messageCount}</div>
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
+                  title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
+                  onClick={async () => {
+                    if (!isPendingDelete) {
+                      setPendingDeleteKey(deleteKey);
+                      return;
+                    }
+                    setPendingDeleteKey(null);
+                    await onDeleteSession(group.workspace.id, item.id);
+                  }}
+                >
+                  {isPendingDelete ? "确认" : "删"}
+                </button>
+              </div>
+            );
+          })}
+
+          {hiddenCount > 0 ? (
+            <button
+              type="button"
+              className="session-overflow-button"
+              onClick={() => onSetWorkspaceOverflowExpanded(group.workspace.id, true)}
+            >
+              展开其余 {hiddenCount} 个
+            </button>
+          ) : null}
+
+          {group.isOverflowExpanded && group.sessions.length > VISIBLE_SESSION_COUNT ? (
+            <button
+              type="button"
+              className="session-overflow-button"
+              onClick={() => onSetWorkspaceOverflowExpanded(group.workspace.id, false)}
+            >
+              收起
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function Sidebar({ onOpenSettings }: SidebarProps) {
+  const sidebar = usePaopaoSelector((state) => state.sidebar);
+  const workspace = usePaopaoSelector((state) => state.workspace);
+  const session = usePaopaoSelector((state) => state.session);
+  const busyLabel = usePaopaoSelector((state) => state.busyLabel);
+  const errorText = usePaopaoSelector((state) => state.errorText);
+  const actions = usePaopaoActions();
   const [menuWorkspaceId, setMenuWorkspaceId] = useState<string | null>(null);
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
-  const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: {
+        distance: 8
+      }
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates
+    })
+  );
 
   useEffect(() => {
     if (!pendingDeleteKey) {
@@ -108,11 +356,22 @@ export function Sidebar({
 
   const activeWorkspaceId = sidebar.activeWorkspaceId ?? workspace?.id ?? null;
   const activeSessionId = sidebar.activeSessionId ?? session?.id ?? null;
+  const orderedWorkspaceIds = sidebar.groups.map((group) => group.workspace.id);
 
-  const orderedWorkspaceIds = useMemo(
-    () => sidebar.groups.map((group) => group.workspace.id),
-    [sidebar.groups]
-  );
+  function handleDragEnd(event: DragEndEvent): void {
+    const { active, over } = event;
+    if (!over || active.id === over.id) {
+      return;
+    }
+
+    const oldIndex = orderedWorkspaceIds.indexOf(String(active.id));
+    const newIndex = orderedWorkspaceIds.indexOf(String(over.id));
+    if (oldIndex === -1 || newIndex === -1) {
+      return;
+    }
+
+    void actions.reorderWorkspaces(arrayMove(orderedWorkspaceIds, oldIndex, newIndex));
+  }
 
   return (
     <aside className="sidebar">
@@ -131,7 +390,11 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-toolbar">
-        <button className="primary-button sidebar-open-button" onClick={onOpenWorkspace} disabled={!!busyLabel}>
+        <button
+          className="primary-button sidebar-open-button"
+          onClick={() => void actions.openWorkspace()}
+          disabled={!!busyLabel}
+        >
           Open Workspace
         </button>
         {busyLabel ? <div className="sidebar-banner">{busyLabel}</div> : null}
@@ -149,216 +412,39 @@ export function Sidebar({
         {sidebar.groups.length === 0 ? (
           <div className="workspace-placeholder">还没有打开的 workspace。</div>
         ) : (
-          <div className="workspace-group-list">
-            {sidebar.groups.map((group) => {
-              const isActiveWorkspace = group.workspace.id === activeWorkspaceId;
-              const isMenuOpen = menuWorkspaceId === group.workspace.id;
-              const visibleSessions = group.isOverflowExpanded
-                ? group.sessions
-                : group.sessions.slice(0, VISIBLE_SESSION_COUNT);
-              const hiddenCount = Math.max(0, group.sessions.length - visibleSessions.length);
-
-              return (
-                <section
-                  key={group.workspace.id}
-                  className={`workspace-group ${isActiveWorkspace ? "active" : ""} ${
-                    draggingWorkspaceId === group.workspace.id ? "dragging" : ""
-                  }`}
-                  draggable
-                  onDragStart={() => {
-                    setDraggingWorkspaceId(group.workspace.id);
-                    setMenuWorkspaceId(null);
-                  }}
-                  onDragOver={(event) => {
-                    event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    if (!draggingWorkspaceId || draggingWorkspaceId === group.workspace.id) {
-                      setDraggingWorkspaceId(null);
-                      return;
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+            <SortableContext items={orderedWorkspaceIds} strategy={verticalListSortingStrategy}>
+              <div className="workspace-group-list">
+                {sidebar.groups.map((group) => (
+                  <WorkspaceGroupItem
+                    key={group.workspace.id}
+                    activeSessionId={activeSessionId}
+                    activeWorkspaceId={activeWorkspaceId}
+                    group={group}
+                    pendingDeleteKey={pendingDeleteKey}
+                    menuWorkspaceId={menuWorkspaceId}
+                    menuRef={menuRef}
+                    onCreateSession={(workspaceId) => void actions.createSession(workspaceId)}
+                    onSelectSession={(workspaceId, sessionId) => void actions.selectSession(workspaceId, sessionId)}
+                    onDeleteSession={(workspaceId, sessionId) => actions.deleteSession(workspaceId, sessionId)}
+                    onCloseWorkspace={(workspaceId) => void actions.closeWorkspace(workspaceId)}
+                    onOpenWorkspaceInFinder={(workspaceId) => void actions.openWorkspaceInFinder(workspaceId)}
+                    onSetWorkspaceCollapsed={(workspaceId, isCollapsed) =>
+                      void actions.setWorkspaceCollapsed(workspaceId, isCollapsed)
                     }
-
-                    const nextIds = [...orderedWorkspaceIds];
-                    const fromIndex = nextIds.indexOf(draggingWorkspaceId);
-                    const toIndex = nextIds.indexOf(group.workspace.id);
-                    if (fromIndex === -1 || toIndex === -1) {
-                      setDraggingWorkspaceId(null);
-                      return;
+                    onSetWorkspaceOverflowExpanded={(workspaceId, isExpanded) =>
+                      void actions.setWorkspaceOverflowExpanded(workspaceId, isExpanded)
                     }
-                    nextIds.splice(fromIndex, 1);
-                    nextIds.splice(toIndex, 0, draggingWorkspaceId);
-                    setDraggingWorkspaceId(null);
-                    onReorderWorkspaces(nextIds);
-                  }}
-                  onDragEnd={() => setDraggingWorkspaceId(null)}
-                >
-                  <div className="workspace-group-header">
-                    <button
-                      type="button"
-                      className="workspace-main-button"
-                      onClick={() => onSetWorkspaceCollapsed(group.workspace.id, !group.isCollapsed)}
-                      title={group.isCollapsed ? "展开会话列表" : "折叠会话列表"}
-                    >
-                      <span className={`workspace-chevron ${group.isCollapsed ? "collapsed" : ""}`}>
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <polyline points="9 18 15 12 9 6" />
-                        </svg>
-                      </span>
-                      <span className="workspace-folder">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                        </svg>
-                      </span>
-                      <span className="workspace-title-block">
-                        <span className="workspace-title">{group.workspace.name}</span>
-                        <span className="workspace-path-line">{group.workspace.rootPath}</span>
-                      </span>
-                    </button>
-
-                    <div className="workspace-actions" ref={isMenuOpen ? menuRef : undefined}>
-                      <button
-                        type="button"
-                        className="icon-button mini-action"
-                        title={`在 ${group.workspace.name} 中新建会话`}
-                        onClick={() => onCreateSession(group.workspace.id)}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                          <path d="M12 5v14" />
-                          <path d="M5 12h14" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button mini-action"
-                        title="Workspace 菜单"
-                        onClick={() => setMenuWorkspaceId(isMenuOpen ? null : group.workspace.id)}
-                      >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                          <circle cx="5" cy="12" r="2" />
-                          <circle cx="12" cy="12" r="2" />
-                          <circle cx="19" cy="12" r="2" />
-                        </svg>
-                      </button>
-
-                      {isMenuOpen ? (
-                        <div className="workspace-menu">
-                          <button
-                            type="button"
-                            className="workspace-menu-item"
-                            onClick={() => {
-                              setMenuWorkspaceId(null);
-                              onOpenWorkspaceInFinder(group.workspace.id);
-                            }}
-                          >
-                            Open in Finder
-                          </button>
-                          <button
-                            type="button"
-                            className="workspace-menu-item"
-                            onClick={() => {
-                              setMenuWorkspaceId(null);
-                              onCreateSession(group.workspace.id);
-                            }}
-                          >
-                            创建新会话
-                          </button>
-                          <button
-                            type="button"
-                            className="workspace-menu-item danger"
-                            onClick={() => {
-                              setMenuWorkspaceId(null);
-                              onCloseWorkspace(group.workspace.id);
-                            }}
-                          >
-                            关闭 Workspace
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {!group.isCollapsed ? (
-                    <div className="workspace-session-list">
-                      {visibleSessions.map((item) => {
-                        const deleteKey = `${group.workspace.id}:${item.id}`;
-                        const isPendingDelete = pendingDeleteKey === deleteKey;
-                        const isActiveSession =
-                          item.id === activeSessionId && group.workspace.id === activeWorkspaceId;
-
-                        return (
-                          <div
-                            key={item.id}
-                            className={`session-row ${isActiveSession ? "active" : ""}`}
-                          >
-                            <button
-                              type="button"
-                              className="session-main-button"
-                              onClick={() => onSelectSession(group.workspace.id, item.id)}
-                            >
-                              <div className="session-item-icon">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                                </svg>
-                              </div>
-                              <div className="session-item-body">
-                                <div className="session-item-title">{item.title}</div>
-                                <div className="session-item-meta">
-                                  <span className={`status-dot status-${item.status}`} />
-                                  <span>{formatSessionSecondaryText(item)}</span>
-                                </div>
-                              </div>
-                              {item.messageCount > 0 ? (
-                                <div className="session-item-badge">{item.messageCount}</div>
-                              ) : null}
-                            </button>
-
-                            <button
-                              type="button"
-                              className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
-                              title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
-                              onClick={async () => {
-                                if (!isPendingDelete) {
-                                  setPendingDeleteKey(deleteKey);
-                                  return;
-                                }
-                                setPendingDeleteKey(null);
-                                await onDeleteSession(group.workspace.id, item.id);
-                              }}
-                            >
-                              {isPendingDelete ? "确认" : "删"}
-                            </button>
-                          </div>
-                        );
-                      })}
-
-                      {hiddenCount > 0 ? (
-                        <button
-                          type="button"
-                          className="session-overflow-button"
-                          onClick={() => onSetWorkspaceOverflowExpanded(group.workspace.id, true)}
-                        >
-                          展开其余 {hiddenCount} 个
-                        </button>
-                      ) : null}
-
-                      {group.isOverflowExpanded && group.sessions.length > VISIBLE_SESSION_COUNT ? (
-                        <button
-                          type="button"
-                          className="session-overflow-button"
-                          onClick={() => onSetWorkspaceOverflowExpanded(group.workspace.id, false)}
-                        >
-                          收起
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })}
-          </div>
+                    setMenuWorkspaceId={setMenuWorkspaceId}
+                    setPendingDeleteKey={setPendingDeleteKey}
+                  />
+                ))}
+              </div>
+            </SortableContext>
+          </DndContext>
         )}
       </div>
     </aside>
   );
 }
+

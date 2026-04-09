@@ -1,45 +1,65 @@
-import { useEffect, useState } from "react";
-import { Toaster } from "sonner";
-import { usePaopaoRuntime } from "./hooks/usePaopaoRuntime";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Toaster, toast } from "sonner";
 import { Sidebar } from "./components/Sidebar";
 import { SettingsPanel } from "./components/SettingsPanel";
-import { ChatPanel } from "./components/chat/ChatPanel";
 import { LandingPanel } from "./components/chat/LandingPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { TaskPanel } from "./components/tasks/TaskPanel";
+import {
+  usePaopaoActions,
+  usePaopaoBootstrap,
+  usePaopaoSelector
+} from "./state/paopaoStore";
+
+const ChatPanel = lazy(() =>
+  import("./components/chat/ChatPanel").then((module) => ({
+    default: module.ChatPanel
+  }))
+);
+const TaskPanel = lazy(() =>
+  import("./components/tasks/TaskPanel").then((module) => ({
+    default: module.TaskPanel
+  }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((module) => ({
+    default: module.CommandPalette
+  }))
+);
+
+function PanelLoadingFallback({
+  title,
+  copy
+}: {
+  title: string;
+  copy: string;
+}) {
+  return (
+    <section className="panel panel-loading">
+      <div className="panel-loading-content">
+        <div className="panel-loading-eyebrow">Loading</div>
+        <h2>{title}</h2>
+        <p>{copy}</p>
+      </div>
+    </section>
+  );
+}
 
 export function App() {
-  const {
-    appSettings,
-    sidebar,
-    workspace,
-    session,
-    sessions,
-    tasks,
-    messages,
-    streamingText,
-    streamingToolName,
-    streamingToolArguments,
-    isStreaming,
-    busyLabel,
-    errorText,
-    disabled,
-    handleWorkspaceOpen,
-    handleSendMessage,
-    handleCreateSession,
-    handleSelectSession,
-    handleDeleteSession,
-    handleCancelSession,
-    handleCloseWorkspace,
-    handleOpenWorkspaceInFinder,
-    handleReorderWorkspaces,
-    handleSetWorkspaceCollapsed,
-    handleSetWorkspaceOverflowExpanded,
-    handleUpdateAppSettings
-  } = usePaopaoRuntime();
+  usePaopaoBootstrap();
+  const workspace = usePaopaoSelector((state) => state.workspace);
+  const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
+  const errorText = usePaopaoSelector((state) => state.errorText);
+  const actions = usePaopaoActions();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [isTaskPanelCollapsed, setIsTaskPanelCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (errorText) {
+      toast.error(errorText);
+    }
+  }, [errorText]);
 
   useEffect(() => {
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
@@ -49,113 +69,89 @@ export function App() {
         return;
       }
 
+      if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        setIsCommandPaletteOpen((current) => !current);
+        return;
+      }
+
       if (event.key.toLowerCase() === "n" && event.shiftKey && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
-        if (workspace) {
-          void handleCreateSession(workspace.id);
+        if (workspaceId) {
+          void actions.createSession(workspaceId);
+        }
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (isCommandPaletteOpen) {
+          setIsCommandPaletteOpen(false);
+          return;
+        }
+
+        if (isSettingsOpen) {
+          setIsSettingsOpen(false);
         }
       }
     };
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [handleCreateSession, workspace]);
-
-  useEffect(() => {
-    if (!isSettingsOpen) {
-      return;
-    }
-
-    const handleEscapeKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setIsSettingsOpen(false);
-      }
-    };
-
-    window.addEventListener("keydown", handleEscapeKey);
-    return () => window.removeEventListener("keydown", handleEscapeKey);
-  }, [isSettingsOpen]);
-
-  useEffect(() => {
-    if (tasks.length === 0) {
-      setSelectedTaskId(null);
-      return;
-    }
-
-    if (!selectedTaskId || !tasks.some((task) => task.id === selectedTaskId)) {
-      setSelectedTaskId(tasks[0].id);
-    }
-  }, [tasks, selectedTaskId]);
+  }, [actions, isCommandPaletteOpen, isSettingsOpen, workspaceId]);
 
   return (
     <>
       <Toaster theme="dark" position="bottom-right" />
       <div className={`app-shell ${!isSidebarOpen ? "sidebar-closed" : ""}`}>
-        <Sidebar
-          sidebar={sidebar}
-          workspace={workspace}
-          session={session}
-          busyLabel={busyLabel}
-          errorText={errorText}
-          onOpenWorkspace={() => void handleWorkspaceOpen()}
-          onCreateSession={(workspaceId) => void handleCreateSession(workspaceId)}
-          onSelectSession={(workspaceId, sessionId) => void handleSelectSession(workspaceId, sessionId)}
-          onDeleteSession={(workspaceId, sessionId) => void handleDeleteSession(workspaceId, sessionId)}
-          onCloseWorkspace={(workspaceId) => void handleCloseWorkspace(workspaceId)}
-          onOpenWorkspaceInFinder={(workspaceId) => void handleOpenWorkspaceInFinder(workspaceId)}
-          onReorderWorkspaces={(workspaceIds) => void handleReorderWorkspaces(workspaceIds)}
-          onSetWorkspaceCollapsed={(workspaceId, isCollapsed) =>
-            void handleSetWorkspaceCollapsed(workspaceId, isCollapsed)
-          }
-          onSetWorkspaceOverflowExpanded={(workspaceId, isExpanded) =>
-            void handleSetWorkspaceOverflowExpanded(workspaceId, isExpanded)
-          }
-          onOpenSettings={() => setIsSettingsOpen(true)}
-        />
+        <Sidebar onOpenSettings={() => setIsSettingsOpen(true)} />
 
         <main className="main-grid">
           {workspace ? (
-            <div className="workspace-panels">
+            <div className={`workspace-panels ${isTaskPanelCollapsed ? "tasks-collapsed" : ""}`}>
               <ErrorBoundary fallbackName="Chat Panel">
-                <ChatPanel
-                  session={session}
-                  messages={messages}
-                  streamingText={streamingText}
-                  streamingToolName={streamingToolName}
-                  streamingToolArguments={streamingToolArguments}
-                  isStreaming={isStreaming}
-                  disabled={disabled}
-                  onSendMessage={handleSendMessage}
-                  onCancelSession={() =>
-                    workspace && session ? handleCancelSession(workspace.id, session.id) : Promise.resolve()
+                <Suspense
+                  fallback={
+                    <PanelLoadingFallback
+                      title="正在加载聊天区"
+                      copy="先把会话渲染逻辑按需载入，再恢复当前上下文。"
+                    />
                   }
-                  onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
-                />
+                >
+                  <ChatPanel onToggleSidebar={() => setIsSidebarOpen((current) => !current)} />
+                </Suspense>
               </ErrorBoundary>
 
               <ErrorBoundary fallbackName="Task Panel">
-                <TaskPanel
-                  tasks={tasks}
-                  sessions={sessions}
-                  selectedTaskId={selectedTaskId}
-                  onSelectTask={setSelectedTaskId}
-                  onSelectSession={(sessionId) =>
-                    workspace ? void handleSelectSession(workspace.id, sessionId) : undefined
+                <Suspense
+                  fallback={
+                    <PanelLoadingFallback
+                      title="正在加载任务区"
+                      copy="任务图谱和子代理关系会在这一块完成初始化。"
+                    />
                   }
-                />
+                >
+                  <TaskPanel
+                    collapsed={isTaskPanelCollapsed}
+                    onToggleCollapsed={() => setIsTaskPanelCollapsed((current) => !current)}
+                  />
+                </Suspense>
               </ErrorBoundary>
             </div>
           ) : (
-            <LandingPanel onOpenWorkspace={() => void handleWorkspaceOpen()} />
+            <LandingPanel onOpenWorkspace={() => void actions.openWorkspace()} />
           )}
         </main>
       </div>
-      {isSettingsOpen ? (
-        <SettingsPanel
-          settings={appSettings}
-          onClose={() => setIsSettingsOpen(false)}
-          onUpdateSettings={handleUpdateAppSettings}
-        />
+
+      {isSettingsOpen ? <SettingsPanel onClose={() => setIsSettingsOpen(false)} /> : null}
+      {isCommandPaletteOpen ? (
+        <Suspense fallback={null}>
+          <CommandPalette
+            isOpen={isCommandPaletteOpen}
+            onClose={() => setIsCommandPaletteOpen(false)}
+            onOpenSettings={() => setIsSettingsOpen(true)}
+          />
+        </Suspense>
       ) : null}
     </>
   );

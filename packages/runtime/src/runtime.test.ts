@@ -68,7 +68,7 @@ function hasToolCall(messages: QueryProtocolMessage[], toolName: string): boolea
 function hasCoreMemoryNotes(messages: QueryProtocolMessage[], agentType: string): boolean {
   const systemMessages = messages
     .filter((message) => message.role === "system" && typeof message.content === "string")
-    .map((message) => message.content);
+    .map((message) => message.content as string);
   return (
     systemMessages.some((content) => content.includes("User core memory. Treat this as durable always-on context.")) &&
     systemMessages.some((content) => content.includes(`Agent core memory (${agentType}). Treat this as durable always-on context.`)) &&

@@ -85,8 +85,8 @@ async function createMainWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
-    minWidth: 1180,
-    minHeight: 760,
+    minWidth: 900,
+    minHeight: 640,
     backgroundColor: "#0c111d",
     webPreferences: {
       preload: path.join(app.getAppPath(), "dist-electron/preload.js"),
@@ -150,13 +150,12 @@ app.whenReady().then(async () => {
   });
 
   handleIpc("paopao:workspace-open-in-finder", async (input: { workspaceId: string }) => {
-    const snapshot = runtime.bootstrapApp();
-    const group = snapshot.sidebar.groups.find((candidate) => candidate.workspace.id === input.workspaceId);
-    if (!group) {
+    const rootPath = runtime.getOpenWorkspaceRoot(input.workspaceId);
+    if (!rootPath) {
       throw new Error("Workspace not found.");
     }
 
-    await shell.openPath(group.workspace.rootPath);
+    await shell.openPath(rootPath);
   });
 
   handleIpc("paopao:app-settings-get", () => {

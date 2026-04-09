@@ -63,11 +63,12 @@ export class MemoryExtractionPipeline {
       return;
     }
 
-    const currentAgentType = location.scope === "agent"
-      ? targetAgentType
-      : session.kind === "sidechain"
-        ? "general-purpose"
-        : "primary";
+    const currentAgentType =
+      location.scope === "agent"
+        ? (targetAgentType ?? "general-purpose")
+        : session.kind === "sidechain"
+          ? "general-purpose"
+          : "primary";
 
     if (location.scope === "user" || location.scope === "agent" || location.scope === "global") {
       await this.options.coreMemoryRewritePipeline.rewriteFromTranscript({

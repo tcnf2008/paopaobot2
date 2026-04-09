@@ -18,6 +18,7 @@ import type {
   ReorderWorkspacesInput,
   RuntimeEvent,
   SelectSessionInput,
+  SessionSnapshot,
   SelectSessionResult,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
@@ -26,6 +27,7 @@ import type {
   SidebarSnapshot,
   TaskStatus,
   TaskSnapshot,
+  TranscriptMessageSnapshot,
   WorkspaceSidebarGroup,
   WorkspaceSnapshot
 } from "@paopao/shared";
@@ -60,6 +62,15 @@ type RuntimeOptions = {
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
+};
+
+type WorkspaceCache = {
+  rootPath: string;
+  workspace: WorkspaceSnapshot;
+  currentSessionId: string | null;
+  sessions: SessionSnapshot[];
+  tasks: TaskSnapshot[];
+  messagesBySessionId: Map<string, TranscriptMessageSnapshot[]>;
 };
 
 const APP_DIR_NAME = ".paopao";
@@ -122,6 +133,8 @@ export class PaopaoRuntime {
   private readonly workspaceRegistryStore: WorkspaceRegistryStore;
 
   private readonly workspaceRoots = new Map<string, string>();
+
+  private readonly workspaceCache = new Map<string, WorkspaceCache>();
 
   private readonly runningSessions = new Set<string>();
 
@@ -222,6 +235,7 @@ export class PaopaoRuntime {
       logger: this.logger.child({ component: "query-loop" }),
       getAppSettings: () => this.getAppSettings(),
       onSessionUpdated: (workspaceId, session) => {
+        this.upsertCachedSession(workspaceId, session);
         this.emitEvent({
           eventType: "session.updated",
           workspaceId,
@@ -229,6 +243,7 @@ export class PaopaoRuntime {
         });
       },
       onMessageCreated: (workspaceId, sessionId, message) => {
+        this.appendCachedMessage(workspaceId, sessionId, message);
         this.emitEvent({
           eventType: "session.message.created",
           workspaceId,
@@ -243,6 +258,7 @@ export class PaopaoRuntime {
         });
       },
       onTaskUpdated: (workspaceId, task) => {
+        this.upsertCachedTask(workspaceId, task);
         this.emitEvent({
           eventType: "task.updated",
           workspaceId,
@@ -427,13 +443,14 @@ export class PaopaoRuntime {
       const knownWorkspaces = this.sessionStore.listWorkspaces();
       const latestWorkspace = knownWorkspaces[0] ?? null;
       if (latestWorkspace) {
+        const currentSession = this.ensureWorkspaceCache(latestWorkspace.rootPath).sessions[0] ?? null;
         registryState = this.workspaceRegistryStore.upsertWorkspace(latestWorkspace, {
           open: true,
           moveToFront: true
         });
         const currentSessionId =
+          currentSession?.id ??
           this.sessionStore.getCurrentSessionId(latestWorkspace.rootPath) ??
-          this.sessionStore.listSessions(latestWorkspace.rootPath)[0]?.id ??
           null;
         registryState = this.workspaceRegistryStore.setActive(latestWorkspace.id, currentSessionId);
       }
@@ -442,13 +459,16 @@ export class PaopaoRuntime {
     for (const workspaceId of registryState.openWorkspaceIds) {
       const registryWorkspace = registryState.workspaces[workspaceId];
       if (!registryWorkspace?.rootPath || !fs.existsSync(registryWorkspace.rootPath)) {
+        this.dropWorkspaceCache(workspaceId);
         continue;
       }
-      const workspace = this.sessionStore.upsertWorkspace(registryWorkspace.rootPath);
-      const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
-      this.workspaceRoots.set(workspace.id, workspace.rootPath);
+      const workspaceCache = this.ensureWorkspaceCache(registryWorkspace.rootPath);
+      const workspace = workspaceCache.workspace;
+      const currentSession =
+        workspaceCache.sessions.find((session) => session.id === workspaceCache.currentSessionId) ??
+        workspaceCache.sessions[0];
       this.maybeResumeWorkspaceSession(workspace, currentSession);
-      this.recoverBackgroundSubagents(workspace, this.taskStore.listTasks(workspace.rootPath));
+      this.recoverBackgroundSubagents(workspace, workspaceCache.tasks);
     }
 
     return this.buildAppStateSnapshot(registryState);
@@ -457,15 +477,18 @@ export class PaopaoRuntime {
   openWorkspaceForApp(rootPath: string): AppStateSnapshot {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
-    const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
-    this.workspaceRoots.set(workspace.id, workspace.rootPath);
+    const workspaceCache = this.ensureWorkspaceCache(normalizedRootPath);
+    const currentSession =
+      workspaceCache.sessions.find((session) => session.id === workspaceCache.currentSessionId) ??
+      workspaceCache.sessions[0];
+    this.replaceCachedWorkspace(workspace);
     this.workspaceRegistryStore.upsertWorkspace(workspace, {
       open: true,
       moveToFront: true
     });
     this.workspaceRegistryStore.setActive(workspace.id, currentSession.id);
     this.maybeResumeWorkspaceSession(workspace, currentSession);
-    this.recoverBackgroundSubagents(workspace, this.taskStore.listTasks(workspace.rootPath));
+    this.recoverBackgroundSubagents(workspace, workspaceCache.tasks);
     return this.buildAppStateSnapshot();
   }
 
@@ -478,13 +501,16 @@ export class PaopaoRuntime {
       kind: input.kind,
       taskId: input.taskId
     });
+    this.upsertCachedSession(input.workspaceId, session);
+    this.setCachedCurrentSessionId(input.workspaceId, session.id);
+    this.setCachedMessages(input.workspaceId, session.id, []);
     this.workspaceRegistryStore.setActive(input.workspaceId, session.id);
     this.emitEvent({
       eventType: "session.created",
       workspaceId: input.workspaceId,
       payload: {
         session,
-        sessions: this.sessionStore.listSessions(workspaceRoot)
+        sessions: this.ensureWorkspaceCacheById(input.workspaceId).sessions
       }
     });
     return this.buildAppStateSnapshot();
@@ -493,12 +519,15 @@ export class PaopaoRuntime {
   selectSessionForApp(input: SelectSessionInput): AppStateSnapshot {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     this.sessionStore.selectSession(workspaceRoot, input.sessionId);
+    this.setCachedCurrentSessionId(input.workspaceId, input.sessionId);
+    this.getCachedMessages(input.workspaceId, input.sessionId);
     this.workspaceRegistryStore.setActive(input.workspaceId, input.sessionId);
     return this.buildAppStateSnapshot();
   }
 
   closeWorkspaceForApp(input: CloseWorkspaceInput): AppStateSnapshot {
     this.workspaceRegistryStore.closeWorkspace(input.workspaceId);
+    this.dropWorkspaceCache(input.workspaceId);
     return this.buildAppStateSnapshot();
   }
 
@@ -516,6 +545,7 @@ export class PaopaoRuntime {
     this.taskStore.deleteTasksForSession(workspaceRoot, input.sessionId);
     this.sessionStore.deleteSession(workspaceRoot, input.sessionId);
     this.workspaceRegistryStore.removeSessionReferences(input.workspaceId, input.sessionId);
+    this.removeCachedSession(input.workspaceId, input.sessionId);
 
     let sessions = this.sessionStore.listSessions(workspaceRoot);
     let nextSessionId =
@@ -543,6 +573,7 @@ export class PaopaoRuntime {
         this.sessionStore.getCurrentSessionId(workspaceRoot)
       );
     }
+    this.refreshWorkspaceCache(input.workspaceId);
     return this.buildAppStateSnapshot();
   }
 
@@ -593,12 +624,15 @@ export class PaopaoRuntime {
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
-    const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
-    const sessions = this.sessionStore.listSessions(workspace.rootPath);
-    const tasks = this.taskStore.listTasks(workspace.rootPath);
-    const messages = this.transcriptStore.listMessages(workspace.rootPath, currentSession.id);
+    const workspaceCache = this.ensureWorkspaceCache(normalizedRootPath);
+    const currentSession =
+      workspaceCache.sessions.find((session) => session.id === workspaceCache.currentSessionId) ??
+      workspaceCache.sessions[0];
+    const sessions = workspaceCache.sessions;
+    const tasks = workspaceCache.tasks;
+    const messages = this.getCachedMessages(workspace.id, currentSession.id);
 
-    this.workspaceRoots.set(workspace.id, workspace.rootPath);
+    this.replaceCachedWorkspace(workspace);
     this.emitEvent({
       eventType: "workspace.updated",
       workspaceId: workspace.id,
@@ -641,7 +675,10 @@ export class PaopaoRuntime {
       kind: input.kind,
       taskId: input.taskId
     });
-    const sessions = this.sessionStore.listSessions(workspaceRoot);
+    this.upsertCachedSession(input.workspaceId, session);
+    this.setCachedCurrentSessionId(input.workspaceId, session.id);
+    this.setCachedMessages(input.workspaceId, session.id, []);
+    const sessions = this.ensureWorkspaceCacheById(input.workspaceId).sessions;
 
     this.emitEvent({
       eventType: "session.created",
@@ -672,8 +709,9 @@ export class PaopaoRuntime {
   selectSession(input: SelectSessionInput): SelectSessionResult {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     const session = this.sessionStore.selectSession(workspaceRoot, input.sessionId);
-    const sessions = this.sessionStore.listSessions(workspaceRoot);
-    const messages = this.transcriptStore.listMessages(workspaceRoot, input.sessionId);
+    this.setCachedCurrentSessionId(input.workspaceId, input.sessionId);
+    const sessions = this.ensureWorkspaceCacheById(input.workspaceId).sessions;
+    const messages = this.getCachedMessages(input.workspaceId, input.sessionId);
 
     this.emitEvent({
       eventType: "session.selected",
@@ -706,6 +744,10 @@ export class PaopaoRuntime {
 
   updateAppSettings(input: Partial<AppSettings>): AppSettings {
     return this.appSettingsStore.write(input);
+  }
+
+  getOpenWorkspaceRoot(workspaceId: string): string | null {
+    return this.resolveWorkspaceRoot(workspaceId);
   }
 
   private async appendUserMessageAndRun(input: {
@@ -751,6 +793,8 @@ export class PaopaoRuntime {
       lastMessageAt: message.createdAt,
       messageCount: message.sequenceNo
     });
+    this.upsertCachedSession(input.workspaceId, updatedSession);
+    this.appendCachedMessage(input.workspaceId, input.sessionId, message);
     this.emitEvent({
       eventType: "session.updated",
       workspaceId: input.workspaceId,
@@ -794,6 +838,214 @@ export class PaopaoRuntime {
     throw new Error("Workspace is not open.");
   }
 
+  private sortSessions(sessions: SessionSnapshot[]): SessionSnapshot[] {
+    return [...sessions].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  private sortTasks(tasks: TaskSnapshot[]): TaskSnapshot[] {
+    return [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  private resolveWorkspaceRoot(workspaceId: string): string | null {
+    const cachedRoot = this.workspaceRoots.get(workspaceId);
+    if (cachedRoot) {
+      return cachedRoot;
+    }
+
+    const registryWorkspace = this.workspaceRegistryStore.read().workspaces[workspaceId];
+    if (registryWorkspace?.rootPath) {
+      this.workspaceRoots.set(workspaceId, registryWorkspace.rootPath);
+      return registryWorkspace.rootPath;
+    }
+
+    return null;
+  }
+
+  private ensureWorkspaceCache(rootPath: string): WorkspaceCache {
+    const workspaceId = workspaceIdFromRoot(rootPath);
+    const cached = this.workspaceCache.get(workspaceId);
+    if (cached) {
+      this.workspaceRoots.set(workspaceId, cached.rootPath);
+      return cached;
+    }
+
+    const workspace = this.sessionStore.upsertWorkspace(rootPath);
+    const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+    const sessions = this.sessionStore.listSessions(rootPath);
+    const cache: WorkspaceCache = {
+      rootPath: workspace.rootPath,
+      workspace,
+      currentSessionId: this.sessionStore.getCurrentSessionId(rootPath) ?? currentSession.id,
+      sessions,
+      tasks: this.taskStore.listTasks(rootPath),
+      messagesBySessionId: new Map()
+    };
+
+    this.workspaceRoots.set(workspace.id, workspace.rootPath);
+    this.workspaceCache.set(workspace.id, cache);
+    return cache;
+  }
+
+  private ensureWorkspaceCacheById(workspaceId: string): WorkspaceCache {
+    const cached = this.workspaceCache.get(workspaceId);
+    if (cached) {
+      return cached;
+    }
+
+    const rootPath = this.resolveWorkspaceRoot(workspaceId);
+    if (!rootPath) {
+      throw new Error("Workspace is not open.");
+    }
+
+    return this.ensureWorkspaceCache(rootPath);
+  }
+
+  private refreshWorkspaceCache(workspaceId: string): WorkspaceCache {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const currentSession =
+      this.sessionStore.getOrCreateLatestSession(cached.workspace) ??
+      cached.sessions[0];
+    const validSessionIds = new Set(this.sessionStore.listSessions(cached.rootPath).map((session) => session.id));
+    const messagesBySessionId = new Map(
+      [...cached.messagesBySessionId.entries()].filter(([sessionId]) => validSessionIds.has(sessionId))
+    );
+    const nextCache: WorkspaceCache = {
+      ...cached,
+      currentSessionId: this.sessionStore.getCurrentSessionId(cached.rootPath) ?? currentSession.id,
+      sessions: this.sessionStore.listSessions(cached.rootPath),
+      tasks: this.taskStore.listTasks(cached.rootPath),
+      messagesBySessionId
+    };
+
+    this.workspaceCache.set(workspaceId, nextCache);
+    return nextCache;
+  }
+
+  private replaceCachedWorkspace(workspace: WorkspaceSnapshot): void {
+    const cached = this.workspaceCache.get(workspace.id);
+    if (!cached) {
+      this.workspaceCache.set(workspace.id, {
+        rootPath: workspace.rootPath,
+        workspace,
+        currentSessionId: null,
+        sessions: [],
+        tasks: [],
+        messagesBySessionId: new Map()
+      });
+    } else {
+      this.workspaceCache.set(workspace.id, {
+        ...cached,
+        rootPath: workspace.rootPath,
+        workspace
+      });
+    }
+    this.workspaceRoots.set(workspace.id, workspace.rootPath);
+  }
+
+  private setCachedCurrentSessionId(workspaceId: string, sessionId: string | null): void {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      currentSessionId: sessionId
+    });
+  }
+
+  private upsertCachedSession(workspaceId: string, session: SessionSnapshot): void {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const existingIndex = cached.sessions.findIndex((candidate) => candidate.id === session.id);
+    const sessions =
+      existingIndex === -1
+        ? this.sortSessions([session, ...cached.sessions])
+        : this.sortSessions(
+            cached.sessions.map((candidate, index) => (index === existingIndex ? session : candidate))
+          );
+
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      sessions,
+      currentSessionId: cached.currentSessionId === null ? session.id : cached.currentSessionId
+    });
+  }
+
+  private removeCachedSession(workspaceId: string, sessionId: string): void {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const messagesBySessionId = new Map(cached.messagesBySessionId);
+    messagesBySessionId.delete(sessionId);
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      currentSessionId: cached.currentSessionId === sessionId ? null : cached.currentSessionId,
+      sessions: cached.sessions.filter((session) => session.id !== sessionId),
+      tasks: cached.tasks.map((task) =>
+        task.childSessionId === sessionId ? { ...task, childSessionId: null } : task
+      ),
+      messagesBySessionId
+    });
+  }
+
+  private upsertCachedTask(workspaceId: string, task: TaskSnapshot): void {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const existingIndex = cached.tasks.findIndex((candidate) => candidate.id === task.id);
+    const tasks =
+      existingIndex === -1
+        ? this.sortTasks([task, ...cached.tasks])
+        : this.sortTasks(cached.tasks.map((candidate, index) => (index === existingIndex ? task : candidate)));
+
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      tasks
+    });
+  }
+
+  private getCachedMessages(workspaceId: string, sessionId: string): TranscriptMessageSnapshot[] {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const existing = cached.messagesBySessionId.get(sessionId);
+    if (existing) {
+      return existing;
+    }
+
+    const messages = this.transcriptStore.listMessages(cached.rootPath, sessionId);
+    const nextMessagesBySessionId = new Map(cached.messagesBySessionId);
+    nextMessagesBySessionId.set(sessionId, messages);
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      messagesBySessionId: nextMessagesBySessionId
+    });
+    return messages;
+  }
+
+  private setCachedMessages(
+    workspaceId: string,
+    sessionId: string,
+    messages: TranscriptMessageSnapshot[]
+  ): void {
+    const cached = this.ensureWorkspaceCacheById(workspaceId);
+    const messagesBySessionId = new Map(cached.messagesBySessionId);
+    messagesBySessionId.set(sessionId, messages);
+    this.workspaceCache.set(workspaceId, {
+      ...cached,
+      messagesBySessionId
+    });
+  }
+
+  private appendCachedMessage(
+    workspaceId: string,
+    sessionId: string,
+    message: TranscriptMessageSnapshot
+  ): void {
+    const messages = this.getCachedMessages(workspaceId, sessionId);
+    const existingIndex = messages.findIndex((candidate) => candidate.id === message.id);
+    const nextMessages =
+      existingIndex === -1
+        ? [...messages, message].sort((left, right) => left.sequenceNo - right.sequenceNo)
+        : messages.map((candidate, index) => (index === existingIndex ? message : candidate));
+    this.setCachedMessages(workspaceId, sessionId, nextMessages);
+  }
+
+  private dropWorkspaceCache(workspaceId: string): void {
+    this.workspaceCache.delete(workspaceId);
+    this.workspaceRoots.delete(workspaceId);
+  }
+
   private buildAppStateSnapshot(registryState = this.workspaceRegistryStore.read()): AppStateSnapshot {
     const groups: WorkspaceSidebarGroup[] = [];
     const invalidWorkspaceIds: string[] = [];
@@ -804,15 +1056,12 @@ export class PaopaoRuntime {
         invalidWorkspaceIds.push(workspaceId);
         continue;
       }
-
-      const workspace = this.sessionStore.upsertWorkspace(registryWorkspace.rootPath);
-      this.workspaceRoots.set(workspace.id, workspace.rootPath);
-      const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
+      const workspaceCache = this.ensureWorkspaceCache(registryWorkspace.rootPath);
 
       groups.push({
-        workspace,
-        sessions: this.sessionStore.listSessions(workspace.rootPath),
-        currentSessionId: this.sessionStore.getCurrentSessionId(workspace.rootPath) ?? currentSession.id,
+        workspace: workspaceCache.workspace,
+        sessions: workspaceCache.sessions,
+        currentSessionId: workspaceCache.currentSessionId,
         isCollapsed: registryWorkspace.isCollapsed,
         isOverflowExpanded: registryWorkspace.isOverflowExpanded
       });
@@ -820,6 +1069,7 @@ export class PaopaoRuntime {
 
     let nextRegistryState = registryState;
     for (const workspaceId of invalidWorkspaceIds) {
+      this.dropWorkspaceCache(workspaceId);
       nextRegistryState = this.workspaceRegistryStore.closeWorkspace(workspaceId);
     }
 
@@ -836,25 +1086,26 @@ export class PaopaoRuntime {
           null
         : null;
 
-    if (activeGroup && preferredActiveSessionId && activeGroup.currentSessionId !== preferredActiveSessionId) {
-      const workspaceRoot = this.getWorkspaceRoot(activeGroup.workspace.id);
-      if (activeGroup.sessions.some((session) => session.id === preferredActiveSessionId)) {
-        this.sessionStore.selectSession(workspaceRoot, preferredActiveSessionId);
-        activeGroup.currentSessionId = preferredActiveSessionId;
-      }
-    }
+    const resolvedActiveSessionId =
+      activeGroup?.sessions.some((session) => session.id === preferredActiveSessionId)
+        ? preferredActiveSessionId
+        : activeGroup?.currentSessionId ?? activeGroup?.sessions[0]?.id ?? null;
 
-    if (activeGroup) {
+    if (
+      activeGroup &&
+      (nextRegistryState.lastActiveWorkspaceId !== activeGroup.workspace.id ||
+        nextRegistryState.lastActiveSessionId !== resolvedActiveSessionId)
+    ) {
       nextRegistryState = this.workspaceRegistryStore.setActive(
         activeGroup.workspace.id,
-        activeGroup.currentSessionId ?? preferredActiveSessionId
+        resolvedActiveSessionId
       );
     }
 
     const workspace = activeGroup?.workspace ?? null;
     const session = activeGroup
       ? activeGroup.sessions.find(
-          (candidate) => candidate.id === (activeGroup.currentSessionId ?? preferredActiveSessionId)
+          (candidate) => candidate.id === resolvedActiveSessionId
         ) ?? activeGroup.sessions[0] ?? null
       : null;
 
@@ -867,8 +1118,8 @@ export class PaopaoRuntime {
       workspace,
       session,
       sessions: activeGroup?.sessions ?? [],
-      tasks: workspace ? this.taskStore.listTasks(workspace.rootPath) : [],
-      messages: workspace && session ? this.transcriptStore.listMessages(workspace.rootPath, session.id) : []
+      tasks: workspace ? this.ensureWorkspaceCacheById(workspace.id).tasks : [],
+      messages: workspace && session ? this.getCachedMessages(workspace.id, session.id) : []
     };
   }
 
@@ -1001,6 +1252,7 @@ export class PaopaoRuntime {
     handoff: ReturnType<typeof buildSubagentHandoff>;
   } {
     const childMessages = this.transcriptStore.listMessages(input.workspace.rootPath, input.childSessionId);
+    this.setCachedMessages(input.workspace.id, input.childSessionId, childMessages);
     const completedChildSession = this.sessionStore.getSession(input.workspace.rootPath, input.childSessionId);
     const task = this.taskStore.getTask(input.workspace.rootPath, input.taskId);
     const metadata = this.subagentStore.readMetadata(
@@ -1168,7 +1420,7 @@ export class PaopaoRuntime {
   }
 
   private inferLatestUserPrompt(workspaceRoot: string, sessionId: string): string {
-    const messages = this.transcriptStore.listMessages(workspaceRoot, sessionId);
+    const messages = this.getCachedMessages(workspaceIdFromRoot(workspaceRoot), sessionId);
     return (
       [...messages].reverse().find((message) => message.role === "user" && message.kind === "text")
         ?.contentText ?? "Continue the existing session."

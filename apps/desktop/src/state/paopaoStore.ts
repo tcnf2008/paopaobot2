@@ -1,0 +1,652 @@
+import { useEffect, useSyncExternalStore } from "react";
+import type {
+  AppSettings,
+  AppStateSnapshot,
+  RuntimeEvent,
+  RuntimeStreamDelta,
+  SessionSnapshot,
+  SidebarSnapshot,
+  TaskSnapshot,
+  TranscriptMessageSnapshot,
+  WorkspaceSnapshot
+} from "@paopao/shared";
+import {
+  isSimulatedToolCallText,
+  sanitizeAssistantTextForDisplay
+} from "@paopao/shared";
+
+type StreamingPreviewState = {
+  isStreaming: boolean;
+  text: string;
+  toolName: string | null;
+  toolArguments: string;
+};
+
+type PaopaoState = {
+  appSettings: AppSettings;
+  sidebar: SidebarSnapshot;
+  workspace: WorkspaceSnapshot | null;
+  session: SessionSnapshot | null;
+  sessions: SessionSnapshot[];
+  tasks: TaskSnapshot[];
+  messages: TranscriptMessageSnapshot[];
+  streamingText: string;
+  streamingToolName: string | null;
+  streamingToolArguments: string;
+  isStreaming: boolean;
+  busyLabel: string | null;
+  errorText: string | null;
+};
+
+type StateUpdater = (current: PaopaoState) => PaopaoState;
+
+const INITIAL_STATE: PaopaoState = {
+  appSettings: {
+    accessPermission: "workspace_only"
+  },
+  sidebar: {
+    groups: [],
+    activeWorkspaceId: null,
+    activeSessionId: null
+  },
+  workspace: null,
+  session: null,
+  sessions: [],
+  tasks: [],
+  messages: [],
+  streamingText: "",
+  streamingToolName: null,
+  streamingToolArguments: "",
+  isStreaming: false,
+  busyLabel: null,
+  errorText: null
+};
+
+function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {
+  const toolName = state.toolName;
+  const toolArguments = state.toolArguments;
+  const text = isSimulatedToolCallText(state.text)
+    ? ""
+    : sanitizeAssistantTextForDisplay(state.text, Boolean(toolName)) ?? "";
+
+  return {
+    isStreaming: state.isStreaming,
+    text,
+    toolName,
+    toolArguments
+  };
+}
+
+function applyBlockSnapshot(
+  delta: Extract<RuntimeStreamDelta, { type: "block_snapshot" }>
+): StreamingPreviewState {
+  const text = delta.blocks
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+  const latestToolCall = [...delta.blocks]
+    .reverse()
+    .find((block) => block.type === "tool_call");
+
+  return normalizeStreamingPreview({
+    isStreaming: true,
+    text,
+    toolName: latestToolCall?.toolName ?? null,
+    toolArguments: latestToolCall?.argumentsJson ?? ""
+  });
+}
+
+function applyStreamDeltaToState(
+  current: StreamingPreviewState,
+  delta: RuntimeStreamDelta
+): StreamingPreviewState {
+  if (delta.type === "block_snapshot") {
+    return applyBlockSnapshot(delta);
+  }
+
+  if (delta.type === "text_delta") {
+    return normalizeStreamingPreview({
+      ...current,
+      isStreaming: true,
+      text: current.text + delta.textDelta
+    });
+  }
+
+  if (delta.type === "tool_call_delta") {
+    return normalizeStreamingPreview({
+      ...current,
+      isStreaming: true,
+      toolName: delta.toolName ?? current.toolName,
+      toolArguments: delta.argumentsDelta
+        ? current.toolArguments + delta.argumentsDelta
+        : current.toolArguments
+    });
+  }
+
+  return {
+    ...current,
+    isStreaming: false
+  };
+}
+
+function upsertMessage(
+  items: TranscriptMessageSnapshot[],
+  nextItem: TranscriptMessageSnapshot
+): TranscriptMessageSnapshot[] {
+  const existingIndex = items.findIndex((item) => item.id === nextItem.id);
+
+  if (existingIndex === -1) {
+    return [...items, nextItem].sort((left, right) => left.sequenceNo - right.sequenceNo);
+  }
+
+  return items.map((item, index) => (index === existingIndex ? nextItem : item));
+}
+
+function updateSidebarSessions(
+  sidebar: SidebarSnapshot,
+  workspaceId: string,
+  sessions: SessionSnapshot[]
+): SidebarSnapshot {
+  return {
+    ...sidebar,
+    groups: sidebar.groups.map((group) =>
+      group.workspace.id === workspaceId ? { ...group, sessions } : group
+    )
+  };
+}
+
+function updateSidebarSessionItem(
+  sidebar: SidebarSnapshot,
+  workspaceId: string,
+  session: SessionSnapshot
+): SidebarSnapshot {
+  return {
+    ...sidebar,
+    groups: sidebar.groups.map((group) => {
+      if (group.workspace.id !== workspaceId) {
+        return group;
+      }
+
+      const existingIndex = group.sessions.findIndex((item) => item.id === session.id);
+      const sessions =
+        existingIndex === -1
+          ? [session, ...group.sessions].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+          : group.sessions
+              .map((item, index) => (index === existingIndex ? session : item))
+              .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+      return {
+        ...group,
+        sessions,
+        currentSessionId: group.currentSessionId === session.id ? session.id : group.currentSessionId
+      };
+    })
+  };
+}
+
+class PaopaoStore {
+  private state = INITIAL_STATE;
+
+  private listeners = new Set<() => void>();
+
+  private streamingPreview: StreamingPreviewState = {
+    isStreaming: false,
+    text: "",
+    toolName: null,
+    toolArguments: ""
+  };
+
+  private bootstrapStarted = false;
+
+  private runtimeSubscriptionStarted = false;
+
+  private runtimeUnsubscribe: (() => void) | null = null;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getState(): PaopaoState {
+    return this.state;
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private setState(updater: StateUpdater): void {
+    const nextState = updater(this.state);
+    if (nextState === this.state) {
+      return;
+    }
+    this.state = nextState;
+    this.emit();
+  }
+
+  private resetStreamingState(nextState?: PaopaoState): PaopaoState {
+    const streamingState: StreamingPreviewState = {
+      isStreaming: false,
+      text: "",
+      toolName: null,
+      toolArguments: ""
+    };
+    this.streamingPreview = streamingState;
+    const target = nextState ?? this.state;
+    return {
+      ...target,
+      streamingText: streamingState.text,
+      streamingToolName: streamingState.toolName,
+      streamingToolArguments: streamingState.toolArguments,
+      isStreaming: streamingState.isStreaming
+    };
+  }
+
+  private hydrateAppState(snapshot: AppStateSnapshot, appSettings = this.state.appSettings): void {
+    const nextState = this.resetStreamingState({
+      ...this.state,
+      appSettings,
+      sidebar: snapshot.sidebar,
+      workspace: snapshot.workspace,
+      session: snapshot.session,
+      sessions: snapshot.sessions,
+      tasks: snapshot.tasks,
+      messages: snapshot.messages,
+      busyLabel: null
+    });
+    this.state = nextState;
+    this.emit();
+  }
+
+  private setError(errorText: string | null): void {
+    this.setState((current) => ({
+      ...current,
+      errorText
+    }));
+  }
+
+  private applyStreamDelta(delta: RuntimeStreamDelta): void {
+    const nextStreamingState = applyStreamDeltaToState(this.streamingPreview, delta);
+    this.streamingPreview = nextStreamingState;
+    this.setState((current) => ({
+      ...current,
+      streamingText: nextStreamingState.text,
+      streamingToolName: nextStreamingState.toolName,
+      streamingToolArguments: nextStreamingState.toolArguments,
+      isStreaming: nextStreamingState.isStreaming
+    }));
+  }
+
+  private handleRuntimeEvent = (event: RuntimeEvent): void => {
+    this.setState((current) => {
+      if (event.eventType === "workspace.updated") {
+        const nextSidebar = updateSidebarSessions(current.sidebar, event.workspaceId, event.payload.sessions);
+        const sidebar =
+          nextSidebar.groups.length === 0
+            ? current.sidebar
+            : {
+                ...nextSidebar,
+                groups: nextSidebar.groups.map((group) =>
+                  group.workspace.id === event.workspaceId
+                    ? {
+                        ...group,
+                        workspace: event.payload.workspace,
+                        currentSessionId: event.payload.currentSession.id
+                      }
+                    : group
+                )
+              };
+
+        if (event.workspaceId !== current.workspace?.id) {
+          return {
+            ...current,
+            sidebar
+          };
+        }
+
+        return {
+          ...this.resetStreamingState(current),
+          sidebar,
+          workspace: event.payload.workspace,
+          session: event.payload.currentSession,
+          sessions: event.payload.sessions,
+          tasks: event.payload.tasks
+        };
+      }
+
+      if (event.eventType === "session.created") {
+        const sidebar = updateSidebarSessions(current.sidebar, event.workspaceId, event.payload.sessions);
+        return event.workspaceId === current.workspace?.id
+          ? {
+              ...current,
+              sidebar,
+              sessions: event.payload.sessions
+            }
+          : {
+              ...current,
+              sidebar
+            };
+      }
+
+      if (event.eventType === "session.updated") {
+        const sidebar = updateSidebarSessionItem(current.sidebar, event.workspaceId, event.payload.session);
+        const nextSession =
+          event.payload.session.id === current.session?.id ? event.payload.session : current.session;
+        const nextSessions =
+          event.workspaceId === current.workspace?.id
+            ? current.sessions
+                .map((item) => (item.id === event.payload.session.id ? event.payload.session : item))
+                .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+            : current.sessions;
+
+        return {
+          ...current,
+          sidebar,
+          session: nextSession,
+          sessions: nextSessions
+        };
+      }
+
+      if (event.eventType === "session.selected") {
+        if (event.workspaceId !== current.workspace?.id) {
+          return current;
+        }
+
+        return this.resetStreamingState({
+          ...current,
+          session: event.payload.session,
+          sessions: event.payload.sessions,
+          messages: event.payload.messages
+        });
+      }
+
+      if (event.eventType === "task.updated") {
+        if (event.workspaceId !== current.workspace?.id) {
+          return current;
+        }
+
+        const existingIndex = current.tasks.findIndex((item) => item.id === event.payload.task.id);
+        const tasks =
+          existingIndex === -1
+            ? [event.payload.task, ...current.tasks].sort((left, right) =>
+                right.updatedAt.localeCompare(left.updatedAt)
+              )
+            : current.tasks
+                .map((item, index) => (index === existingIndex ? event.payload.task : item))
+                .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+        return {
+          ...current,
+          tasks
+        };
+      }
+
+      if (event.eventType === "session.message.created" && event.payload.sessionId === current.session?.id) {
+        const nextState = {
+          ...current,
+          messages: upsertMessage(current.messages, event.payload.message)
+        };
+        if (event.payload.message.role === "assistant" || event.payload.message.kind === "tool_use") {
+          return this.resetStreamingState(nextState);
+        }
+        return nextState;
+      }
+
+      return current;
+    });
+
+    if (event.eventType === "session.stream.delta" && event.payload.sessionId === this.state.session?.id) {
+      this.applyStreamDelta(event.payload.delta);
+    }
+  };
+
+  ensureStarted(): void {
+    if (!this.runtimeSubscriptionStarted) {
+      this.runtimeSubscriptionStarted = true;
+      this.runtimeUnsubscribe = window.paopao.onRuntimeEvent(this.handleRuntimeEvent);
+    }
+
+    if (this.bootstrapStarted) {
+      return;
+    }
+
+    this.bootstrapStarted = true;
+    void Promise.all([window.paopao.getAppSettings(), window.paopao.bootstrapApp()])
+      .then(([settings, snapshot]) => {
+        this.hydrateAppState(snapshot, settings);
+      })
+      .catch((error) => {
+        this.setError(error instanceof Error ? error.message : "Failed to bootstrap app.");
+      });
+  }
+
+  dispose(): void {
+    this.runtimeUnsubscribe?.();
+    this.runtimeUnsubscribe = null;
+    this.runtimeSubscriptionStarted = false;
+  }
+
+  readonly actions = {
+    openWorkspace: async (rootPath?: string): Promise<void> => {
+      this.setState((current) => ({
+        ...current,
+        busyLabel: "Opening workspace...",
+        errorText: null
+      }));
+
+      try {
+        const result = await window.paopao.openWorkspace(rootPath);
+        if (result) {
+          this.hydrateAppState(result);
+        } else {
+          this.setState((current) => ({
+            ...current,
+            busyLabel: null
+          }));
+        }
+      } catch (error) {
+        this.setState((current) => ({
+          ...current,
+          busyLabel: null,
+          errorText: error instanceof Error ? error.message : "Failed to open workspace."
+        }));
+      }
+    },
+    sendMessage: async (draft: string): Promise<void> => {
+      const current = this.state;
+      if (!current.workspace || !current.session || !draft.trim()) {
+        return;
+      }
+
+      this.setError(null);
+
+      try {
+        if (current.session.status === "waiting_user") {
+          await window.paopao.continueSession({
+            workspaceId: current.workspace.id,
+            sessionId: current.session.id,
+            content: draft
+          });
+          return;
+        }
+
+        await window.paopao.sendMessage({
+          workspaceId: current.workspace.id,
+          sessionId: current.session.id,
+          content: draft
+        });
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to send message.");
+      }
+    },
+    createSession: async (workspaceId?: string): Promise<void> => {
+      const targetWorkspaceId = workspaceId ?? this.state.workspace?.id ?? null;
+      if (!targetWorkspaceId) {
+        return;
+      }
+
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.createSession({
+          workspaceId: targetWorkspaceId,
+          parentSessionId: targetWorkspaceId === this.state.workspace?.id ? this.state.session?.id ?? null : null
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to create session.");
+      }
+    },
+    selectSession: async (workspaceId: string, sessionId: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.selectSession({
+          workspaceId,
+          sessionId
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to switch session.");
+      }
+    },
+    deleteSession: async (workspaceId: string, sessionId: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.deleteSession({
+          workspaceId,
+          sessionId
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to delete session.");
+        throw error;
+      }
+    },
+    cancelSession: async (workspaceId: string, sessionId: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.cancelSession({
+          workspaceId,
+          sessionId,
+          reason: "Stopped by user."
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to stop session.");
+        throw error;
+      }
+    },
+    closeWorkspace: async (workspaceId: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.closeWorkspace({ workspaceId });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to close workspace.");
+      }
+    },
+    openWorkspaceInFinder: async (workspaceId: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        await window.paopao.openWorkspaceInFinder({ workspaceId });
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to open workspace in Finder.");
+      }
+    },
+    reorderWorkspaces: async (workspaceIds: string[]): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.reorderWorkspaces({ workspaceIds });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to reorder workspaces.");
+      }
+    },
+    setWorkspaceCollapsed: async (workspaceId: string, isCollapsed: boolean): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.setWorkspaceCollapsed({ workspaceId, isCollapsed });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to update workspace state.");
+      }
+    },
+    setWorkspaceOverflowExpanded: async (
+      workspaceId: string,
+      isOverflowExpanded: boolean
+    ): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.setWorkspaceOverflowExpanded({
+          workspaceId,
+          isOverflowExpanded
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to update session list state.");
+      }
+    },
+    updateAppSettings: async (input: Partial<AppSettings>): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const nextSettings = await window.paopao.updateAppSettings(input);
+        this.setState((current) => ({
+          ...current,
+          appSettings: nextSettings
+        }));
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to update app settings.");
+        throw error;
+      }
+    }
+  };
+}
+
+export const paopaoStore = new PaopaoStore();
+
+export function usePaopaoBootstrap(): void {
+  useEffect(() => {
+    paopaoStore.ensureStarted();
+    return () => {
+      // Keep the store alive across React StrictMode remounts in development.
+    };
+  }, []);
+}
+
+export function usePaopaoSelector<T>(selector: (state: PaopaoState) => T): T {
+  return useSyncExternalStore(
+    paopaoStore.subscribe,
+    () => selector(paopaoStore.getState()),
+    () => selector(paopaoStore.getState())
+  );
+}
+
+export function usePaopaoActions() {
+  return paopaoStore.actions;
+}
+
+export function selectDisabled(state: PaopaoState): boolean {
+  const disabledStatuses = new Set([
+    "resuming",
+    "querying_model",
+    "executing_tool",
+    "compacting",
+    "retrying"
+  ]);
+
+  return !state.workspace || !state.session || disabledStatuses.has(state.session.status) || !!state.busyLabel;
+}
+
