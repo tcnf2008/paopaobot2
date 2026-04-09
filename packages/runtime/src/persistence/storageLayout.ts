@@ -128,6 +128,14 @@ export class StorageLayout {
     return path.join(this.getSessionDir(rootPath, sessionId), "other", "session-memory.md");
   }
 
+  getSessionBrowserStatePath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "browser", "session.json");
+  }
+
+  getSessionBrowserScreenshotsDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "browser-screenshots");
+  }
+
   getMemoryDir(rootPath: string): string {
     return path.join(this.getProjectDir(rootPath), "memory");
   }

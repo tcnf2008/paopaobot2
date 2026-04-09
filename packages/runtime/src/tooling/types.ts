@@ -1,5 +1,6 @@
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type {
+  BrowserSessionSnapshot,
   ActiveSkillSnapshot,
   AppAccessPermission,
   ArtifactKind,
@@ -81,6 +82,34 @@ export type ToolExecutionContext = {
     exitCode: number;
     command: string;
   }>;
+  getBrowserSession?: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
+  openBrowserPage?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    url: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  inspectBrowserPage?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  actOnBrowserPage?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    action: "click" | "type" | "press" | "scroll" | "select" | "wait_for";
+    selector?: string;
+    value?: string;
+    key?: string;
+    direction?: "up" | "down";
+    amount?: number;
+  }) => Promise<BrowserSessionSnapshot>;
+  screenshotBrowserPage?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
   activateSkill?: (input: {
     rootPath: string;
     workspaceId: string;

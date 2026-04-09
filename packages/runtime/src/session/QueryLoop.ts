@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type {
   ActiveSkillSnapshot,
   AppSettings,
+  BrowserSessionSnapshot,
   SessionCompactionSnapshot,
   SessionSnapshot,
   SkillListFilterInput,
@@ -137,6 +138,34 @@ type QueryLoopOptions = {
     exitCode: number;
     command: string;
   }>;
+  getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
+  openBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    url: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  inspectBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  actOnBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    action: "click" | "type" | "press" | "scroll" | "select" | "wait_for";
+    selector?: string;
+    value?: string;
+    key?: string;
+    direction?: "up" | "down";
+    amount?: number;
+  }) => Promise<BrowserSessionSnapshot>;
+  screenshotBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -197,6 +226,11 @@ export class QueryLoop {
       activateSkill: options.activateSkill,
       recordSkillLoad: options.recordSkillLoad,
       runSkillScript: options.runSkillScript,
+      getBrowserSession: options.getBrowserSession,
+      openBrowserPage: options.openBrowserPage,
+      inspectBrowserPage: options.inspectBrowserPage,
+      actOnBrowserPage: options.actOnBrowserPage,
+      screenshotBrowserPage: options.screenshotBrowserPage,
       cancelTask: options.cancelTask,
       spawnSubagent: options.spawnSubagent
     });
@@ -258,6 +292,11 @@ export class QueryLoop {
         const activeTask = refreshedSession.taskId
           ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
           : null;
+        const browserSession = this.options.getBrowserSession(
+          input.workspace.rootPath,
+          input.workspace.id,
+          refreshedSession.id
+        );
         const activeSkills = this.options.listActiveSkills(input.workspace.rootPath, refreshedSession.id);
         const skillSelection = this.selectSkillsForTurn(
           input.workspace,
@@ -326,7 +365,8 @@ export class QueryLoop {
             projectMemoryManifest,
             relevantMemories,
             this.buildCandidateSkillContextNotes(input.workspace.rootPath, skillSelection.candidates),
-            updatedActiveSkills
+            updatedActiveSkills,
+            browserSession
           )
         });
 
@@ -1012,7 +1052,8 @@ export class QueryLoop {
     projectMemoryManifest: string | null,
     relevantMemories: MemoryTopic[] = [],
     skillCandidateNotes: string[] = [],
-    activeSkills: ActiveSkillSnapshot[] = []
+    activeSkills: ActiveSkillSnapshot[] = [],
+    browserSession: BrowserSessionSnapshot | null = null
   ): string[] {
     const notes: string[] = [...coreMemoryNotes];
 
@@ -1053,6 +1094,10 @@ export class QueryLoop {
 
     if (activeSkills.length > 0) {
       notes.push(this.buildActiveSkillsNote(activeSkills));
+    }
+
+    if (browserSession) {
+      notes.push(this.buildBrowserSessionNote(browserSession));
     }
 
     if (
@@ -1177,6 +1222,31 @@ export class QueryLoop {
 
     return [
       "Active skills already in use for this session. Preserve consistency with them unless the current task clearly requires a different approach.",
+      ...lines
+    ].join("\n");
+  }
+
+  private buildBrowserSessionNote(browserSession: BrowserSessionSnapshot): string {
+    const lines = [
+      `status: ${browserSession.status}`,
+      `live: ${browserSession.live}`,
+      `title: ${browserSession.title ?? "(untitled)"}`,
+      `url: ${browserSession.url ?? "(none)"}`,
+      browserSession.lastAction ? `last_action: ${browserSession.lastAction}` : null,
+      browserSession.lastScreenshotPath
+        ? `last_screenshot: ${browserSession.lastScreenshotPath}`
+        : null,
+      browserSession.textPreview ? `text_preview: ${browserSession.textPreview}` : null,
+      browserSession.interactables.length > 0
+        ? `interactables: ${browserSession.interactables
+            .slice(0, 8)
+            .map((element) => `${element.selector} (${element.tagName}) ${element.text}`.trim())
+            .join(" | ")}`
+        : null
+    ].filter(Boolean);
+
+    return [
+      "Current browser session state for this task. Reuse it instead of reopening the page unless navigation is required.",
       ...lines
     ].join("\n");
   }

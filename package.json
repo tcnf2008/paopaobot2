@@ -18,5 +18,8 @@
   },
   "devDependencies": {
     "tsx": "^4.21.0"
+  },
+  "dependencies": {
+    "puppeteer": "^24.40.0"
   }
 }

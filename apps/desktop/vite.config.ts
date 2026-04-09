@@ -14,6 +14,15 @@ const mainWatchRoots = [
   path.resolve(repoRoot, "packages/runtime/src"),
   path.resolve(repoRoot, "packages/shared/src")
 ];
+const electronMainExternal = [
+  /^node:/,
+  /^puppeteer$/,
+  /^puppeteer-core$/,
+  /^@puppeteer\//,
+  /^ws$/,
+  /^bufferutil$/,
+  /^utf-8-validate$/
+];
 
 function collectWatchEntries(rootPath: string): string[] {
   if (!fs.existsSync(rootPath)) {
@@ -90,7 +99,7 @@ export default defineConfig({
           plugins: [watchExternalElectronSources("main", mainWatchRoots)],
           build: {
             rollupOptions: {
-              external: [/^node:/]
+              external: electronMainExternal
             }
           }
         }
@@ -103,7 +112,7 @@ export default defineConfig({
           },
           build: {
             rollupOptions: {
-              external: [/^node:/]
+              external: electronMainExternal
             }
           }
         }

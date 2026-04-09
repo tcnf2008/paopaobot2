@@ -36,6 +36,25 @@ test("buildQueryTurnPrompt teaches the model how to use web research tools", () 
   assert.match(prompt.systemPrompt, /具体来源页/);
 });
 
+test("buildQueryTurnPrompt includes browser automation guidance when browser tools are available", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Browser automation prompt"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /# 浏览器自动化策略/);
+  assert.match(prompt.systemPrompt, /先用 BrowserInspect 理解当前页面，再做 BrowserAction/);
+});
+
 test("delegated agent prompts preserve web sourcing guidance", () => {
   assert.match(
     getAgentDefinition("general-purpose").systemPrompt,

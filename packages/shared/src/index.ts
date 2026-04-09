@@ -6,6 +6,7 @@ import type {
   SkillLibrarySnapshot,
   SubmitSkillFeedbackInput
 } from "./skills.ts";
+import type { BrowserSessionSnapshot } from "./browser.ts";
 
 export type ToolName =
   | "Read"
@@ -24,6 +25,10 @@ export type ToolName =
   | "SkillList"
   | "SkillLoad"
   | "SkillRun"
+  | "BrowserOpen"
+  | "BrowserInspect"
+  | "BrowserAction"
+  | "BrowserScreenshot"
   | "WebFetch"
   | "WebSearch";
 
@@ -44,6 +49,10 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "SkillList",
   "SkillLoad",
   "SkillRun",
+  "BrowserOpen",
+  "BrowserInspect",
+  "BrowserAction",
+  "BrowserScreenshot",
   "WebFetch",
   "WebSearch"
 ];
@@ -238,6 +247,7 @@ export type AppStateSnapshot = {
   tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
   skillLibrary: SkillLibrarySnapshot;
+  browserSession: BrowserSessionSnapshot | null;
 };
 
 export type SendMessageInput = {
@@ -359,6 +369,7 @@ export type RuntimeEvent =
         sessions: SessionSnapshot[];
         tasks: TaskSnapshot[];
         skillLibrary: SkillLibrarySnapshot;
+        browserSession: BrowserSessionSnapshot | null;
       };
     }
   | {
@@ -370,6 +381,7 @@ export type RuntimeEvent =
         session: SessionSnapshot;
         sessions: SessionSnapshot[];
         skillLibrary?: SkillLibrarySnapshot;
+        browserSession?: BrowserSessionSnapshot | null;
       };
     }
   | {
@@ -391,6 +403,7 @@ export type RuntimeEvent =
         sessions: SessionSnapshot[];
         messages: TranscriptMessageSnapshot[];
         skillLibrary: SkillLibrarySnapshot;
+        browserSession: BrowserSessionSnapshot | null;
       };
     }
   | {
@@ -439,6 +452,16 @@ export type RuntimeEvent =
       payload: {
         sessionId: string;
         activeSkills: ActiveSkillSnapshot[];
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "browser.session.updated";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        sessionId: string;
+        browserSession: BrowserSessionSnapshot | null;
       };
     };
 
@@ -566,6 +589,7 @@ export function parseTextualToolCallMarkup(
   };
 }
 
+export * from "./browser.ts";
 export * from "./skills.ts";
 
 export function sanitizeAssistantTextForDisplay(

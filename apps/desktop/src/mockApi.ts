@@ -55,7 +55,8 @@ const mockAppState: AppStateSnapshot = {
   skillLibrary: {
     skills: [],
     activeSkills: []
-  }
+  },
+  browserSession: null
 };
 
 const mockSettings: AppSettings = {

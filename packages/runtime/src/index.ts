@@ -10,6 +10,7 @@ import type {
   ActiveSkillSnapshot,
   AppSettings,
   AppStateSnapshot,
+  BrowserSessionSnapshot,
   CancelSessionInput,
   CloseWorkspaceInput,
   ContinueSessionInput,
@@ -73,6 +74,7 @@ import {
   SkillSelector,
   SkillUsageStore
 } from "./skills/index.ts";
+import { BrowserSessionManager } from "./browser/index.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -164,6 +166,8 @@ export class PaopaoRuntime {
 
   private readonly skillFeedbackStore: SkillFeedbackStore;
 
+  private readonly browserSessionManager: BrowserSessionManager;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly workspaceCache = new Map<string, WorkspaceCache>();
@@ -218,6 +222,10 @@ export class PaopaoRuntime {
       nowIso
     });
     this.skillUsageStore = new SkillUsageStore({
+      storageLayout,
+      nowIso
+    });
+    this.browserSessionManager = new BrowserSessionManager({
       storageLayout,
       nowIso
     });
@@ -376,6 +384,51 @@ export class PaopaoRuntime {
         return activeSkill;
       },
       runSkillScript: (input) => this.runSkillScript(input),
+      getBrowserSession: (workspaceRoot, workspaceId, sessionId) =>
+        this.browserSessionManager.readSession(workspaceRoot, workspaceId, sessionId),
+      openBrowserPage: async (input) => {
+        const snapshot = await this.browserSessionManager.open({
+          rootPath: input.workspaceRoot,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          url: input.url
+        });
+        this.emitBrowserSessionUpdated(input.workspaceId, input.sessionId, snapshot);
+        return snapshot;
+      },
+      inspectBrowserPage: async (input) => {
+        const snapshot = await this.browserSessionManager.inspect({
+          rootPath: input.workspaceRoot,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId
+        });
+        this.emitBrowserSessionUpdated(input.workspaceId, input.sessionId, snapshot);
+        return snapshot;
+      },
+      actOnBrowserPage: async (input) => {
+        const snapshot = await this.browserSessionManager.act({
+          rootPath: input.workspaceRoot,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          action: input.action,
+          selector: input.selector,
+          value: input.value,
+          key: input.key,
+          direction: input.direction,
+          amount: input.amount
+        });
+        this.emitBrowserSessionUpdated(input.workspaceId, input.sessionId, snapshot);
+        return snapshot;
+      },
+      screenshotBrowserPage: async (input) => {
+        const snapshot = await this.browserSessionManager.screenshot({
+          rootPath: input.workspaceRoot,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId
+        });
+        this.emitBrowserSessionUpdated(input.workspaceId, input.sessionId, snapshot);
+        return snapshot;
+      },
       consumeCancellationRequest: (sessionId) => this.consumeCancellationRequest(sessionId),
       spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType, contextMode, executionMode }) => {
         const agentDefinition = getAgentDefinition(agentType);
@@ -459,7 +512,8 @@ export class PaopaoRuntime {
           payload: {
             session: updatedChildSession,
             sessions: this.sessionStore.listSessions(workspace.rootPath),
-            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, childSession.id)
+            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, childSession.id),
+            browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, childSession.id)
           }
         });
         this.emitEvent({
@@ -617,7 +671,8 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions: this.ensureWorkspaceCacheById(input.workspaceId).sessions,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
     return this.buildAppStateSnapshot();
@@ -633,6 +688,13 @@ export class PaopaoRuntime {
   }
 
   closeWorkspaceForApp(input: CloseWorkspaceInput): AppStateSnapshot {
+    const workspaceRoot = this.resolveWorkspaceRoot(input.workspaceId);
+    if (workspaceRoot) {
+      const currentSessionId = this.sessionStore.getCurrentSessionId(workspaceRoot);
+      if (currentSessionId) {
+        void this.browserSessionManager.close(workspaceRoot, input.workspaceId, currentSessionId);
+      }
+    }
     this.workspaceRegistryStore.closeWorkspace(input.workspaceId);
     this.dropWorkspaceCache(input.workspaceId);
     return this.buildAppStateSnapshot();
@@ -648,6 +710,8 @@ export class PaopaoRuntime {
     if (this.runningSessions.has(input.sessionId)) {
       throw new Error("The session is still running. Wait for the current turn to finish.");
     }
+
+    void this.browserSessionManager.close(workspaceRoot, input.workspaceId, input.sessionId);
 
     this.taskStore.deleteTasksForSession(workspaceRoot, input.sessionId);
     this.sessionStore.deleteSession(workspaceRoot, input.sessionId);
@@ -802,7 +866,8 @@ export class PaopaoRuntime {
         currentSession,
         sessions,
         tasks,
-        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, currentSession.id)
+        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, currentSession.id),
+        browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, currentSession.id)
       }
     });
 
@@ -848,7 +913,8 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
 
@@ -859,7 +925,8 @@ export class PaopaoRuntime {
         session,
         sessions,
         messages: [],
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id)
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
 
@@ -884,7 +951,8 @@ export class PaopaoRuntime {
         session,
         sessions,
         messages,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, input.sessionId)
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, input.sessionId),
+        browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, input.sessionId)
       }
     });
 
@@ -1265,6 +1333,33 @@ export class PaopaoRuntime {
     });
   }
 
+  private getBrowserSessionSnapshot(
+    workspaceRoot: string | null,
+    workspaceId: string | null,
+    sessionId: string | null
+  ): BrowserSessionSnapshot | null {
+    if (!workspaceRoot || !workspaceId || !sessionId) {
+      return null;
+    }
+
+    return this.browserSessionManager.readSession(workspaceRoot, workspaceId, sessionId);
+  }
+
+  private emitBrowserSessionUpdated(
+    workspaceId: string,
+    sessionId: string,
+    browserSession: BrowserSessionSnapshot | null
+  ): void {
+    this.emitEvent({
+      eventType: "browser.session.updated",
+      workspaceId,
+      payload: {
+        sessionId,
+        browserSession
+      }
+    });
+  }
+
   private buildAppStateSnapshot(registryState = this.workspaceRegistryStore.read()): AppStateSnapshot {
     const groups: WorkspaceSidebarGroup[] = [];
     const invalidWorkspaceIds: string[] = [];
@@ -1328,6 +1423,11 @@ export class PaopaoRuntime {
         ) ?? activeGroup.sessions[0] ?? null
       : null;
     const skillLibrary = this.getSkillLibrarySnapshot(workspace?.rootPath ?? null, session?.id ?? null);
+    const browserSession = this.getBrowserSessionSnapshot(
+      workspace?.rootPath ?? null,
+      workspace?.id ?? null,
+      session?.id ?? null
+    );
 
     return {
       sidebar: {
@@ -1340,7 +1440,8 @@ export class PaopaoRuntime {
       sessions: activeGroup?.sessions ?? [],
       tasks: workspace ? this.ensureWorkspaceCacheById(workspace.id).tasks : [],
       messages: workspace && session ? this.getCachedMessages(workspace.id, session.id) : [],
-      skillLibrary
+      skillLibrary,
+      browserSession
     };
   }
 

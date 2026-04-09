@@ -21,7 +21,10 @@ const READ_ONLY_TOOLS: ToolName[] = [
   "MemoryRead",
   "TaskRead",
   "SkillList",
-  "SkillLoad"
+  "SkillLoad",
+  "BrowserOpen",
+  "BrowserInspect",
+  "BrowserScreenshot"
 ];
 
 const EDITING_TOOLS: ToolName[] = [
@@ -39,7 +42,11 @@ const EDITING_TOOLS: ToolName[] = [
   "TaskRead",
   "SkillList",
   "SkillLoad",
-  "SkillRun"
+  "SkillRun",
+  "BrowserOpen",
+  "BrowserInspect",
+  "BrowserAction",
+  "BrowserScreenshot"
 ];
 
 const AGENTS: Record<AgentType, AgentDefinition> = {

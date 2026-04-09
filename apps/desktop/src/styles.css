@@ -2417,6 +2417,16 @@ textarea {
   color: var(--text-primary);
 }
 
+.browser-preview-image {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  margin-top: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.02);
+}
+
 .sidebar-header-actions {
   display: flex;
   align-items: center;

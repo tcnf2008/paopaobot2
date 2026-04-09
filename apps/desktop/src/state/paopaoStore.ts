@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type {
   AppSettings,
   AppStateSnapshot,
+  BrowserSessionSnapshot,
   RuntimeEvent,
   RuntimeStreamDelta,
   SessionSnapshot,
@@ -32,6 +33,7 @@ type PaopaoState = {
   tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
   skillLibrary: SkillLibrarySnapshot;
+  browserSession: BrowserSessionSnapshot | null;
   streamingText: string;
   streamingToolName: string | null;
   streamingToolArguments: string;
@@ -60,6 +62,7 @@ const INITIAL_STATE: PaopaoState = {
     skills: [],
     activeSkills: []
   },
+  browserSession: null,
   streamingText: "",
   streamingToolName: null,
   streamingToolArguments: "",
@@ -263,6 +266,7 @@ class PaopaoStore {
       tasks: snapshot.tasks,
       messages: snapshot.messages,
       skillLibrary: snapshot.skillLibrary,
+      browserSession: snapshot.browserSession,
       busyLabel: null
     });
     this.state = nextState;
@@ -322,7 +326,8 @@ class PaopaoStore {
             session: event.payload.currentSession,
             sessions: event.payload.sessions,
             tasks: event.payload.tasks,
-            skillLibrary: event.payload.skillLibrary
+            skillLibrary: event.payload.skillLibrary,
+            browserSession: event.payload.browserSession
           };
       }
 
@@ -333,7 +338,8 @@ class PaopaoStore {
               ...current,
               sidebar,
               sessions: event.payload.sessions,
-              skillLibrary: event.payload.skillLibrary ?? current.skillLibrary
+              skillLibrary: event.payload.skillLibrary ?? current.skillLibrary,
+              browserSession: event.payload.browserSession ?? current.browserSession
             }
           : {
               ...current,
@@ -370,7 +376,8 @@ class PaopaoStore {
           session: event.payload.session,
           sessions: event.payload.sessions,
           messages: event.payload.messages,
-          skillLibrary: event.payload.skillLibrary
+          skillLibrary: event.payload.skillLibrary,
+          browserSession: event.payload.browserSession
         });
       }
 
@@ -431,6 +438,20 @@ class PaopaoStore {
             ...current.skillLibrary,
             activeSkills: event.payload.activeSkills
           }
+        };
+      }
+
+      if (event.eventType === "browser.session.updated") {
+        if (
+          event.workspaceId !== current.workspace?.id ||
+          event.payload.sessionId !== current.session?.id
+        ) {
+          return current;
+        }
+
+        return {
+          ...current,
+          browserSession: event.payload.browserSession
         };
       }
 

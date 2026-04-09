@@ -10,6 +10,7 @@
   "dependencies": {
     "@paopao/shared": "workspace:*",
     "dotenv": "^17.4.0",
-    "pino": "^10.3.1"
+    "pino": "^10.3.1",
+    "puppeteer": "^24.40.0"
   }
 }

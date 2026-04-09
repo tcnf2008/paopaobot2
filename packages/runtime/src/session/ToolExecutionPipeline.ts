@@ -2,6 +2,7 @@ import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
 import type {
   ActiveSkillSnapshot,
   AppSettings,
+  BrowserSessionSnapshot,
   SessionSnapshot,
   TaskSnapshot,
   TranscriptMessageSnapshot,
@@ -76,6 +77,34 @@ type ToolExecutionPipelineOptions = {
     exitCode: number;
     command: string;
   }>;
+  getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
+  openBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    url: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  inspectBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
+  actOnBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    action: "click" | "type" | "press" | "scroll" | "select" | "wait_for";
+    selector?: string;
+    value?: string;
+    key?: string;
+    direction?: "up" | "down";
+    amount?: number;
+  }) => Promise<BrowserSessionSnapshot>;
+  screenshotBrowserPage: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+  }) => Promise<BrowserSessionSnapshot>;
   cancelTask: (input: {
     workspaceRoot: string;
     taskId: string;
@@ -251,6 +280,12 @@ export class ToolExecutionPipeline {
         activateSkill: this.options.activateSkill,
         recordSkillLoad: this.options.recordSkillLoad,
         runSkillScript: this.options.runSkillScript,
+        getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) =>
+          this.options.getBrowserSession(workspaceRoot, workspaceId, sessionId),
+        openBrowserPage: this.options.openBrowserPage,
+        inspectBrowserPage: this.options.inspectBrowserPage,
+        actOnBrowserPage: this.options.actOnBrowserPage,
+        screenshotBrowserPage: this.options.screenshotBrowserPage,
         cancelTask: this.options.cancelTask,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,

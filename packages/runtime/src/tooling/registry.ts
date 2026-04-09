@@ -17,6 +17,10 @@ import { TaskReadTool } from "./tools/TaskReadTool.ts";
 import { SkillListTool } from "./tools/SkillListTool.ts";
 import { SkillLoadTool } from "./tools/SkillLoadTool.ts";
 import { SkillRunTool } from "./tools/SkillRunTool.ts";
+import { BrowserActionTool } from "./tools/BrowserActionTool.ts";
+import { BrowserInspectTool } from "./tools/BrowserInspectTool.ts";
+import { BrowserOpenTool } from "./tools/BrowserOpenTool.ts";
+import { BrowserScreenshotTool } from "./tools/BrowserScreenshotTool.ts";
 import { WebFetchTool } from "./tools/WebFetchTool.ts";
 import { WebSearchTool } from "./tools/WebSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
@@ -47,7 +51,11 @@ const runtimeTools = [
   TaskCancelTool,
   SkillListTool,
   SkillLoadTool,
-  SkillRunTool
+  SkillRunTool,
+  BrowserOpenTool,
+  BrowserInspectTool,
+  BrowserActionTool,
+  BrowserScreenshotTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(

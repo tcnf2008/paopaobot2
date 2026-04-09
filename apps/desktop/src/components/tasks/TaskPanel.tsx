@@ -24,6 +24,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
   const tasks = usePaopaoSelector((state) => state.tasks);
   const sessions = usePaopaoSelector((state) => state.sessions);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
+  const browserSession = usePaopaoSelector((state) => state.browserSession);
   const actions = usePaopaoActions();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
@@ -192,6 +193,67 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                       <div className="empty-inline">这个 task 还没有 sidechain session。</div>
                     )}
                   </div>
+                </div>
+
+                <div className="detail-block">
+                  <div className="section-label">Browser Session</div>
+                  {browserSession ? (
+                    <div className="tool-list">
+                      <div className="tool-item">
+                        <div className="detail-row">
+                          <span>Status</span>
+                          <span>{browserSession.status}{browserSession.live ? " · live" : ""}</span>
+                        </div>
+                        <div className="tool-summary">{browserSession.title ?? "(untitled page)"}</div>
+                        <div className="task-summary">{browserSession.url ?? "No page opened yet."}</div>
+                      </div>
+
+                      {browserSession.lastAction ? (
+                        <div className="tool-item">
+                          <div className="section-label">Last Action</div>
+                          <div className="tool-summary">{browserSession.lastAction}</div>
+                        </div>
+                      ) : null}
+
+                      {browserSession.textPreview ? (
+                        <div className="tool-item">
+                          <div className="section-label">Text Preview</div>
+                          <div className="tool-summary">{browserSession.textPreview}</div>
+                        </div>
+                      ) : null}
+
+                      {browserSession.lastScreenshotPath ? (
+                        <div className="tool-item">
+                          <div className="section-label">Latest Screenshot</div>
+                          <div className="tool-summary">{browserSession.lastScreenshotPath}</div>
+                          <img
+                            className="browser-preview-image"
+                            src={browserSession.lastScreenshotPath}
+                            alt="Latest browser screenshot"
+                          />
+                        </div>
+                      ) : null}
+
+                      {browserSession.interactables.length > 0 ? (
+                        <div className="tool-item">
+                          <div className="section-label">Interactables</div>
+                          <div className="tool-summary">
+                            {browserSession.interactables
+                              .slice(0, 8)
+                              .map((item) => `${item.selector} (${item.tagName}) ${item.text}`.trim())
+                              .join(" | ")}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div className="tool-item">
+                        <div className="section-label">Note</div>
+                        <div className="detail-summary">浏览器状态会随 BrowserOpen / BrowserInspect / BrowserAction / BrowserScreenshot 自动更新。</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="empty-inline">当前会话还没有 browser session。调用 BrowserOpen 后，这里会显示 live page 状态和截图。</div>
+                  )}
                 </div>
               </article>
             ) : null}

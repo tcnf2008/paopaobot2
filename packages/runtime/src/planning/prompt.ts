@@ -138,6 +138,22 @@ function buildWebResearchOverlay(toolNames: string[]): string | null {
     .join("\n");
 }
 
+function buildBrowserAutomationOverlay(toolNames: string[]): string | null {
+  const browserTools = toolNames.filter((toolName) => toolName.startsWith("Browser"));
+  if (browserTools.length === 0) {
+    return null;
+  }
+
+  return [
+    "# 浏览器自动化策略",
+    "- 只有当任务需要真实页面交互、登录态、动态页面、表单提交、点击或截图时，才使用 Browser tools。",
+    "- 一旦打开了 browser session，优先复用当前 live page，而不是每轮重新打开页面。",
+    "- 先用 BrowserInspect 理解当前页面，再做 BrowserAction。",
+    "- 对高风险外部副作用操作保持克制，例如真正提交表单、发消息、创建记录或删除内容。",
+    "- 如果 selector 不确定，先 inspect 当前页面获取可交互元素摘要。"
+  ].join("\n");
+}
+
 function buildSessionTaskOverlay(
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
@@ -173,6 +189,7 @@ function buildQuerySystemPrompt(
       accessPermission
     }),
     buildWebResearchOverlay(toolNames),
+    buildBrowserAutomationOverlay(toolNames),
     buildSessionTaskOverlay(session, activeTask, agentDefinition)
   ].filter(Boolean) as string[];
   if (session.kind === "sidechain" && agentDefinition) {
@@ -340,6 +357,20 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
     if (message.role === "tool" && message.kind === "tool_result") {
       const toolName =
         typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+      if (toolName?.startsWith("Browser")) {
+        const llmContent =
+          message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
+            ? (message.contentJson.llmContent as Record<string, unknown>)
+            : null;
+        const url = typeof llmContent?.url === "string" ? llmContent.url : null;
+        const title = typeof llmContent?.title === "string" ? llmContent.title : null;
+        if (url) {
+          taskState.push(`Browser page: ${url}`);
+        }
+        if (title) {
+          facts.push(`Browser title: ${title}`);
+        }
+      }
       if (toolName === "SkillLoad" || toolName === "SkillRun") {
         const llmContent =
           message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
