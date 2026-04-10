@@ -215,6 +215,7 @@ type RunInput = {
   initialUserPrompt: string;
   promptId: string;
   resumeReason?: QueryLoopResumeReason;
+  signal?: AbortSignal;
 };
 
 export class QueryLoop {
@@ -293,7 +294,7 @@ export class QueryLoop {
           input.sessionId
         );
 
-        await this.compactTranscriptIfNeeded(input.workspace, session, messages, compaction);
+        await this.compactTranscriptIfNeeded(input.workspace, session, messages, compaction, input.signal);
 
         const refreshedSession = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
         const refreshedCompaction = this.options.transcriptStore.readCompaction(
@@ -405,7 +406,8 @@ export class QueryLoop {
               prompt,
               workspaceRoot: input.workspace.rootPath,
               accessPermission: appSettings.accessPermission,
-              sessionId: input.sessionId
+              sessionId: input.sessionId,
+              signal: input.signal
             })) {
               if (event.type === "stream_event") {
                 this.options.onStreamEvent(input.workspace.id, input.sessionId, event.event);
@@ -432,11 +434,17 @@ export class QueryLoop {
             "Model turn failed"
           );
           if (modelRetryCount <= retryLimit) {
+            if (input.signal?.aborted) {
+              if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
+                throw error;
+              }
+              return;
+            }
             this.updateSession(input.workspace, refreshedSession.id, {
               status: "retrying"
             });
             if (isTimeout) {
-              await QueryLoop.delay(QueryLoop.MODEL_TIMEOUT_RETRY_DELAY_MS);
+              await QueryLoop.delay(QueryLoop.MODEL_TIMEOUT_RETRY_DELAY_MS, input.signal);
             }
             continue;
           }
@@ -466,7 +474,8 @@ export class QueryLoop {
             input.workspace,
             refreshedSession,
             evaluation.operations,
-            input.promptId
+            input.promptId,
+            input.signal
           );
           if (toolOutcome === "requires_action") {
             return;
@@ -526,6 +535,12 @@ export class QueryLoop {
       });
       this.finishSession(input.workspace, session, stoppedMessage.createdAt, "error");
     } catch (error) {
+      if (input.signal?.aborted) {
+        const session = this.options.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
+        if (session && this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
+          return;
+        }
+      }
       this.options.logger.error({ err: error, sessionId: input.sessionId }, "Query loop failed");
       const session = this.options.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
       const failureMessage = this.appendMessage(input.workspace, input.sessionId, {
@@ -542,9 +557,21 @@ export class QueryLoop {
     }
   }
 
-  private static delay(ms: number): Promise<void> {
+  private static delay(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new Error("Operation cancelled."));
+    }
+
     return new Promise((resolve) => {
-      setTimeout(resolve, ms);
+      const timeout = setTimeout(resolve, ms);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        { once: true }
+      );
     });
   }
 
@@ -598,7 +625,8 @@ export class QueryLoop {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     messages: TranscriptMessageSnapshot[],
-    existingCompaction: SessionCompactionSnapshot | null
+    existingCompaction: SessionCompactionSnapshot | null,
+    signal?: AbortSignal
   ): Promise<void> {
     const visibleMessages = existingCompaction
       ? messages.filter((message) => message.sequenceNo > existingCompaction.upToSequenceNo)
@@ -658,7 +686,8 @@ export class QueryLoop {
       structuredSummary,
       existingCompaction,
       sessionMemory,
-      agentType
+      agentType,
+      signal
     );
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
@@ -729,7 +758,8 @@ export class QueryLoop {
     structuredSummary: SessionCompactionSnapshot["structuredSummary"],
     existingCompaction: SessionCompactionSnapshot | null,
     sessionMemory: SessionMemorySnapshot | null,
-    agentType: string
+    agentType: string,
+    signal?: AbortSignal
   ): Promise<string> {
     if (sessionMemory && sessionMemory.upToSequenceNo >= messagesToCompact.at(-1)!.sequenceNo) {
       return [
@@ -762,7 +792,8 @@ export class QueryLoop {
             existingCompaction
           })
         ],
-        maxOutputTokens: this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
+        maxOutputTokens: this.options.modelGateway.getContextBudget().compactSummaryMaxTokens,
+        signal
       });
       if (generatedSummary?.trim()) {
         return generatedSummary.trim();
@@ -1019,7 +1050,8 @@ export class QueryLoop {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     operations: QueryLoopTurnOperation[],
-    promptId: string | null
+    promptId: string | null,
+    signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
     const pendingExecutions: QueryLoopToolExecution[] = [];
 
@@ -1051,7 +1083,8 @@ export class QueryLoop {
         workspace,
         session,
         execution,
-        promptId
+        promptId,
+        signal
       );
       if (outcome !== "success") {
         const remainingExecutions = pendingExecutions.slice(index + 1);

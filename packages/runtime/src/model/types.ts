@@ -111,6 +111,7 @@ export type QueryTurnProviderRequest = {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
   sessionId?: string | null;
+  signal?: AbortSignal;
 };
 
 export interface QueryTurnProvider {

@@ -59,6 +59,7 @@ export type ToolExecutionContext = {
   accessPermission: AppAccessPermission;
   sessionId?: string;
   workspaceId?: string;
+  signal?: AbortSignal;
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
   memoryConsolidationPipeline?: MemoryConsolidationPipeline;

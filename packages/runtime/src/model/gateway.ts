@@ -102,6 +102,7 @@ export class ModelGateway {
     maxOutputTokens?: number;
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
+    signal?: AbortSignal;
   }): Promise<string | null> {
     if (!this.textProvider) {
       return null;

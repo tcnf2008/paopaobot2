@@ -215,7 +215,8 @@ export class ToolExecutionPipeline {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     executions: QueryLoopToolExecution[],
-    promptId: string | null
+    promptId: string | null,
+    signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
     for (const [index, execution] of executions.entries()) {
       const preparedExecution =
@@ -230,7 +231,8 @@ export class ToolExecutionPipeline {
         workspace,
         session,
         preparedExecution,
-        promptId
+        promptId,
+        signal
       );
       if (outcome !== "success") {
         const remainingExecutions = executions.slice(index + 1);
@@ -287,19 +289,22 @@ export class ToolExecutionPipeline {
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     execution: QueryLoopToolExecution,
-    promptId: string | null
+    promptId: string | null,
+    signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
     this.appendToolUse(workspace, session, execution, promptId);
-    return this.executePrepared(workspace, session, execution, promptId);
+    return this.executePrepared(workspace, session, execution, promptId, signal);
   }
 
   async executePrepared(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     execution: QueryLoopToolExecution,
-    promptId: string | null
+    promptId: string | null,
+    signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
     try {
+      signal?.throwIfAborted();
       const agentType = this.resolveSessionAgentType(workspace, session);
       if (session.kind === "sidechain") {
         const allowedTools = getAllowedToolsForAgent(agentType);
@@ -322,6 +327,7 @@ export class ToolExecutionPipeline {
         workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
         sessionId: session.id,
+        signal,
         agentType,
         memoryStore: this.options.memoryStore,
         memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
@@ -364,6 +370,7 @@ export class ToolExecutionPipeline {
         execution.plan.toolName === "Subagent"
           ? await this.executeSubagentPlan(workspace, session, execution)
           : await executeToolPlan(execution.plan, executionContext);
+      signal?.throwIfAborted();
       const persisted = this.persistToolResultIfNeeded(
         workspace,
         session,
@@ -444,6 +451,9 @@ export class ToolExecutionPipeline {
 
       return result.contextModifier?.requiresAction ? "requires_action" : "success";
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
       this.options.logger.warn(
         { err: error, sessionId: session.id, toolName: execution.plan.toolName },
         "Tool execution failed"

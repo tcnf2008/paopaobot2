@@ -3560,7 +3560,11 @@ test("runtime supports subagent context mode, structured handoff, and background
   );
   assert.equal(taskSnapshot?.subagent?.handoff?.riskLevel, "low");
   assert.ok(taskSnapshot?.subagent?.handoff?.changedFiles.includes(workerFile));
-  const backgroundCompletionNotification = initialSelected.messages.find(
+  const postBackgroundSelected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const backgroundCompletionNotification = postBackgroundSelected.messages.find(
     (message) =>
       message.role === "system" &&
       message.kind === "attachment" &&
@@ -3822,6 +3826,110 @@ test("runtime cancels a running background subagent task cooperatively", async (
     sessionId: task.childSessionId
   });
   assert.match(sidechainSelected.messages.at(-1)?.contentText ?? "", /Parent cancelled the background worker/);
+});
+
+test("runtime aborts child subagents immediately when cancelling the parent session", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  let childSignalAborted = false;
+
+  const gateway = new ScriptedGateway(async (input) => {
+    const isWorkerSidechain = input.prompt.systemPrompt.includes("Agent 类型：worker。");
+    if (isWorkerSidechain) {
+      await new Promise<never>((_resolve, reject) => {
+        if (input.signal?.aborted) {
+          childSignalAborted = true;
+          reject(input.signal.reason ?? new Error("child aborted"));
+          return;
+        }
+        input.signal?.addEventListener(
+          "abort",
+          () => {
+            childSignalAborted = true;
+            reject(input.signal?.reason ?? new Error("child aborted"));
+          },
+          { once: true }
+        );
+      });
+    }
+
+    return {
+      plan: createToolPlanFromInput(
+        "Subagent",
+        {
+          title: "Synchronous cancellable worker",
+          prompt: "Block until the parent session is cancelled.",
+          agent_type: "worker",
+          execution_mode: "sync"
+        },
+        { workspaceRoot }
+      ),
+      turnLabel: "spawn-sync-cancellable-worker",
+      finishReason: "tool_calls",
+      assistantText: "Starting a synchronous worker.",
+      toolCallId: "tool_spawn_sync_cancel_worker",
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "tool_calls",
+          assistantText: "Starting a synchronous worker.",
+          selectedToolName: "Subagent",
+          selectedArgumentsJson: "{}",
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Start a synchronous worker that should be cancelled with the parent."
+  });
+
+  let taskId = "";
+  let childSessionId = "";
+  await waitFor(() => {
+    const tasks = runtime.bootstrapApp().tasks;
+    const task = tasks.find((candidate) => candidate.kind === "subagent");
+    taskId = task?.id ?? "";
+    childSessionId = task?.childSessionId ?? "";
+    return Boolean(task && childSessionId && task.status === "running");
+  }, 10_000);
+
+  runtime.cancelSessionForApp({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    reason: "Parent stopped by user."
+  });
+
+  await waitFor(() => {
+    const selectedParent = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    const selectedChild = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: childSessionId
+    });
+    const task = runtime.bootstrapApp().tasks.find((candidate) => candidate.id === taskId);
+    return childSignalAborted &&
+      selectedParent.session.status === "idle" &&
+      selectedChild.session.status === "idle" &&
+      task?.status === "cancelled";
+  }, 10_000);
+
+  const selectedChild = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: childSessionId
+  });
+  const task = runtime.bootstrapApp().tasks.find((candidate) => candidate.id === taskId);
+  assert.equal(childSignalAborted, true);
+  assert.equal(task?.status, "cancelled");
+  assert.equal(task?.subagent?.lifecycleStatus, "killed");
+  assert.match(selectedChild.messages.at(-1)?.contentText ?? "", /Parent stopped by user/);
 });
 
 test("runtime recovers a running background subagent after workspace reopen", async () => {

@@ -293,7 +293,8 @@ export const BashTool = buildTool({
           timeout: input.timeout ?? 15_000,
           maxBuffer: 8 * 1024 * 1024,
           encoding: "utf8",
-          windowsHide: true
+          windowsHide: true,
+          signal: context.signal
         }
       );
       stdout = result.stdout;
@@ -303,7 +304,8 @@ export const BashTool = buildTool({
         cwd: context.workspaceRoot,
         timeout: input.timeout ?? 15_000,
         maxBuffer: 8 * 1024 * 1024,
-        shell: resolveShell()
+        shell: resolveShell(),
+        signal: context.signal
       });
       stdout = result.stdout;
       stderr = result.stderr;

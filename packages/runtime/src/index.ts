@@ -184,6 +184,8 @@ export class PaopaoRuntime {
 
   private readonly runningSessions = new Set<string>();
 
+  private readonly runningSessionControllers = new Map<string, AbortController>();
+
   private readonly runningAutomationIds = new Set<string>();
 
   private readonly cancelledSessions = new Map<string, string>();
@@ -600,6 +602,21 @@ export class PaopaoRuntime {
             });
           } catch (error) {
             const errorText = error instanceof Error ? error.message : "Subagent failed unexpectedly.";
+            const currentTask = this.taskStore.getTask(workspace.rootPath, task.id);
+            const currentMetadata = this.subagentStore.readMetadata(
+              workspace.rootPath,
+              parentSession.id,
+              childSession.id
+            );
+            if (currentTask?.status === "cancelled" || currentMetadata?.status === "killed") {
+              return this.finalizeSubagentRun({
+                workspace,
+                parentSessionId: parentSession.id,
+                childSessionId: childSession.id,
+                taskId: task.id,
+                agentType: agentDefinition.agentType
+              });
+            }
             this.subagentStore.updateMetadata(workspace.rootPath, parentSession.id, childSession.id, {
               status: "failed",
               completedAt: nowIso(),
@@ -840,7 +857,15 @@ export class PaopaoRuntime {
       return this.buildAppStateSnapshot();
     }
 
-    this.cancelledSessions.set(input.sessionId, reason);
+    for (const subagentTask of this.listRunningSubagentTasksForParent(workspaceRoot, input.sessionId)) {
+      this.cancelTask({
+        workspaceRoot,
+        taskId: subagentTask.id,
+        reason
+      });
+    }
+
+    this.requestSessionCancellation(input.sessionId, reason);
     return this.buildAppStateSnapshot();
   }
 
@@ -1765,6 +1790,27 @@ export class PaopaoRuntime {
     return reason;
   }
 
+  private requestSessionCancellation(sessionId: string, reason: string): void {
+    this.cancelledSessions.set(sessionId, reason);
+    const controller = this.runningSessionControllers.get(sessionId);
+    if (controller && !controller.signal.aborted) {
+      controller.abort(new Error(reason));
+    }
+  }
+
+  private listRunningSubagentTasksForParent(
+    workspaceRoot: string,
+    parentSessionId: string
+  ): TaskSnapshot[] {
+    return this.taskStore.listTasks(workspaceRoot).filter(
+      (task) =>
+        task.kind === "subagent" &&
+        task.sessionId === parentSessionId &&
+        Boolean(task.childSessionId) &&
+        task.status === "running"
+    );
+  }
+
   private createExplicitTask(input: {
     workspaceRoot: string;
     workspaceId: string;
@@ -1840,7 +1886,14 @@ export class PaopaoRuntime {
 
     const reason = input.reason?.trim() || "Background subagent cancelled.";
     if (task.childSessionId) {
-      this.cancelledSessions.set(task.childSessionId, reason);
+      for (const childTask of this.listRunningSubagentTasksForParent(input.workspaceRoot, task.childSessionId)) {
+        this.cancelTask({
+          workspaceRoot: input.workspaceRoot,
+          taskId: childTask.id,
+          reason
+        });
+      }
+      this.requestSessionCancellation(task.childSessionId, reason);
     }
 
     const cancelledTask = this.taskStore.updateTask(input.workspaceRoot, task.id, {
@@ -2253,11 +2306,17 @@ export class PaopaoRuntime {
       return;
     }
 
+    const controller = new AbortController();
     this.runningSessions.add(input.sessionId);
+    this.runningSessionControllers.set(input.sessionId, controller);
     try {
-      await this.queryLoop.run(input);
+      await this.queryLoop.run({
+        ...input,
+        signal: controller.signal
+      });
     } finally {
       this.runningSessions.delete(input.sessionId);
+      this.runningSessionControllers.delete(input.sessionId);
     }
   }
 

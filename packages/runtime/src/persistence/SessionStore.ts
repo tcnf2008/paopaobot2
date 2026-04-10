@@ -130,11 +130,18 @@ export class SessionStore {
       };
     }
 
+    const status =
+      stored &&
+      stored.messageCount >= transcriptDerived.messageCount &&
+      stored.updatedAt >= transcriptDerived.updatedAt
+        ? stored.status
+        : transcriptDerived.status;
+
     return {
       ...base,
       title: stored?.title?.trim() || transcriptDerived.title || base.title,
       kind: transcriptDerived.kind,
-      status: transcriptDerived.status,
+      status,
       parentSessionId: stored?.parentSessionId ?? locator?.parentSessionId ?? null,
       taskId: transcriptDerived.taskId ?? stored?.taskId ?? null,
       latestUserPrompt: transcriptDerived.latestUserPrompt,
