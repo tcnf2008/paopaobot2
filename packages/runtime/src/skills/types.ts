@@ -105,6 +105,7 @@ export interface SkillUsageReader {
 export type SkillCatalogServiceOptions = {
   builtinRoots?: string[];
   userRoot?: string | null;
+  legacyUserRoots?: string[];
   storageLayout?: StorageLayout;
   readFeedbackSummary?: (skillId: string) => SkillFeedbackSummary;
   readLastUsedAt?: (skillId: string) => string | null;

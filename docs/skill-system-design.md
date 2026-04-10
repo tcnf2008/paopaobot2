@@ -27,7 +27,7 @@
 本期设计目标：
 
 1. 定义 `skill` 的一等对象模型，与 `tool / memory / task` 分层清楚
-2. 支持 `builtin / user / workspace` 三层 skill 来源与覆盖
+2. 支持 `builtin / user` 两层 skill 来源与覆盖，其中 `user` 是全局 skill
 3. 支持渐进式加载，避免一上来注入全部 skill 内容
 4. 给 runtime 留出 skill 检索、激活、深读、使用追踪的标准接入点
 5. 给桌面端提供可见入口，能浏览 skill 列表并看到当前会话激活的 skill
@@ -82,19 +82,19 @@
 
 ## 5. Skill 来源与覆盖规则
 
-Skill 来源分 3 层，优先级从高到低：
+Skill 来源分 2 层，优先级从高到低：
 
-1. `workspace`
-2. `user`
-3. `builtin`
+1. `user`（全局安装 skill）
+2. `builtin`
 
 建议目录：
 
 ```text
 <repo>/packages/runtime/skills/builtin/<skill-id>/
-~/.paopao/skills/<skill-id>/
-<workspace>/.paopao/skills/<skill-id>/
+~/paopao/skills/<skill-id>/
 ```
+
+历史 workspace 级目录 `<workspace>/.paopao/skills/<skill-id>/` 不再作为 catalog 来源；运行时会尽量把其中尚未存在同名全局目录的 skill 迁移到 `~/paopao/skills/`。
 
 覆盖规则：
 
@@ -429,7 +429,7 @@ Skill 不应只藏在 Settings。
 
 ### Phase 4
 
-- 支持 workspace 自定义 skill
+- 支持全局自定义 skill
 - 支持脚本资源的受控执行
 - 支持导入 / 导出与版本升级
 

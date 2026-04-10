@@ -11,8 +11,7 @@ type SkillFilter = "all" | "active" | SkillScope;
 const FILTER_OPTIONS: Array<{ id: SkillFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "active", label: "Active" },
-  { id: "workspace", label: "Workspace" },
-  { id: "user", label: "User" },
+  { id: "user", label: "Global" },
   { id: "builtin", label: "Builtin" }
 ];
 
@@ -139,7 +138,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
             <div className="eyebrow">Skill Catalog</div>
             <h2 id="skills-library-title">Skills Library</h2>
             <p className="skills-library-copy">
-              查看当前 workspace 可见的 builtin、user、workspace skills，以及当前会话已激活的技能。
+              查看全局 skills、builtin skills，以及当前会话已激活的技能。
             </p>
           </div>
           <button className="icon-button" type="button" aria-label="Close skills library" onClick={onClose}>
@@ -172,15 +171,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               onClick={() => void actions.importSkill({ scope: "user", workspaceId: workspace?.id })}
               disabled={!!busyLabel}
             >
-              Import User Skill
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => void actions.importSkill({ scope: "workspace", workspaceId: workspace?.id })}
-              disabled={!workspace || !!busyLabel}
-            >
-              Import Workspace Skill
+              Import Global Skill
             </button>
             <button
               type="button"
@@ -385,7 +376,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               <div className="empty-state premium-empty">
                 <div className="sparkle-icon">§</div>
                 <h3>选择一个 Skill</h3>
-                <p>左侧列表会展示当前 workspace 可见的 skill，详情区展示它的使用时机、资源和活跃状态。</p>
+                <p>左侧列表会展示全局可用的 skill，详情区展示它的使用时机、资源和活跃状态。</p>
               </div>
             )}
           </div>

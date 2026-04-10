@@ -697,13 +697,13 @@ class PaopaoStore {
       }
     },
     importSkill: async (input: {
-      scope: "user" | "workspace";
+      scope?: "user";
       workspaceId?: string;
       sourcePath?: string;
     }): Promise<void> => {
       this.setState((current) => ({
         ...current,
-        busyLabel: `Importing ${input.scope} skill...`,
+        busyLabel: "Importing global skill...",
         errorText: null
       }));
 

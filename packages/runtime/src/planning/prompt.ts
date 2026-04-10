@@ -69,7 +69,8 @@ function buildBaseSystemPrompt(): string {
 
     "# Agent自身信息",
     "- Agent的运行日志：～/.paopao/logs/agent.log",
-    "- Agent的记忆/session等存储位置：～/.paopao/"
+    "- Agent的记忆/session等存储位置：～/.paopao/",
+    "- Agent的非内置技能目录（用户新下载/自定义技能）：~/paopao/skills/"
   ];
 
   return sections.join("\n\n");

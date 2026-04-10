@@ -11,6 +11,7 @@ function sanitizeProjectPath(rootPath: string): string {
 
 export type StorageLayoutOptions = {
   dataRoot: string;
+  skillsRoot?: string;
   workspaceIdFromRoot: (rootPath: string) => string;
 };
 
@@ -65,7 +66,7 @@ export class StorageLayout {
   }
 
   getSkillsDir(): string {
-    return path.join(this.options.dataRoot, "skills");
+    return this.options.skillsRoot ?? path.join(this.options.dataRoot, "skills");
   }
 
   getSkillFeedbackPath(): string {
@@ -76,7 +77,7 @@ export class StorageLayout {
     return path.join(this.getSkillsDir(), "skill-index.json");
   }
 
-  getWorkspaceSkillsDir(rootPath: string): string {
+  getLegacyWorkspaceSkillsDir(rootPath: string): string {
     return path.join(rootPath, ".paopao", "skills");
   }
 

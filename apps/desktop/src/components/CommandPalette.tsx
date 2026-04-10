@@ -73,7 +73,7 @@ export function CommandPalette({
       {
         id: "open-skills-library",
         title: "打开 Skills Library",
-        subtitle: "查看当前可见的 builtin、user、workspace skills",
+        subtitle: "查看全局和 builtin skills",
         keywords: "skills library catalog reload import export active",
         group: "actions",
         badge: "Action",

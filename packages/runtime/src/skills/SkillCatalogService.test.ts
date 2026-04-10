@@ -59,7 +59,7 @@ function writeSkill(input: {
   return skillDir;
 }
 
-test("SkillCatalogService scans skills across scopes and preserves shadowed entries", () => {
+test("SkillCatalogService migrates workspace skills into the global user root", () => {
   const builtinRoot = createTempDir("skill-builtin-");
   const userRoot = createTempDir("skill-user-");
   const workspaceRoot = createTempDir("skill-workspace-");
@@ -102,20 +102,22 @@ test("SkillCatalogService scans skills across scopes and preserves shadowed entr
   const skills = service.listSkills(workspaceRoot);
   assert.equal(skills.length, 3);
 
-  const workspaceSkill = skills.find((skill) => skill.id === "skill:workspace:shared-skill");
+  const migratedSkill = skills.find((skill) => skill.id === "skill:user:shared-skill");
   const builtinSkill = skills.find((skill) => skill.id === "skill:builtin:shared-skill");
   const userSkill = skills.find((skill) => skill.id === "skill:user:user-helper");
 
-  assert.ok(workspaceSkill);
+  assert.ok(migratedSkill);
   assert.ok(builtinSkill);
   assert.ok(userSkill);
-  assert.equal(workspaceSkill.status, "enabled");
+  assert.equal(migratedSkill.status, "enabled");
   assert.equal(builtinSkill.status, "shadowed");
-  assert.equal(builtinSkill.shadowedBySkillId, workspaceSkill.id);
-  assert.equal(workspaceSkill.resourceIndex[0]?.relativePath, "scripts/check.sh");
+  assert.equal(builtinSkill.shadowedBySkillId, migratedSkill.id);
+  assert.equal(migratedSkill.resourceIndex[0]?.relativePath, "scripts/check.sh");
+  assert.ok(fs.existsSync(path.join(userRoot, "shared-skill", "SKILL.md")));
+  assert.equal(skills.some((skill) => (skill.scope as string) === "workspace"), false);
 
   const overview = service.load(workspaceRoot, {
-    skillId: workspaceSkill.id,
+    skillId: migratedSkill.id,
     mode: "overview"
   });
   assert.ok(overview);
@@ -125,7 +127,7 @@ test("SkillCatalogService scans skills across scopes and preserves shadowed entr
   );
 
   const resource = service.load(workspaceRoot, {
-    skillId: workspaceSkill.id,
+    skillId: migratedSkill.id,
     mode: "resource",
     resourcePath: "scripts/check.sh"
   });
@@ -134,7 +136,7 @@ test("SkillCatalogService scans skills across scopes and preserves shadowed entr
   assert.equal(resource.resources[0]?.kind, "script");
 });
 
-test("SkillCatalogService imports and exports workspace skills", () => {
+test("SkillCatalogService imports and exports global user skills", () => {
   const builtinRoot = createTempDir("skill-builtin-");
   const userRoot = createTempDir("skill-user-");
   const workspaceRoot = createTempDir("skill-workspace-");
@@ -151,7 +153,7 @@ test("SkillCatalogService imports and exports workspace skills", () => {
     rootDir: sourceRoot,
     name: "workspace-imported",
     title: "Workspace Imported",
-    description: "Imported into workspace scope.",
+    description: "Imported into global user scope.",
     resources: [
       {
         relativePath: "templates/summary.md",
@@ -168,11 +170,11 @@ test("SkillCatalogService imports and exports workspace skills", () => {
   const imported = service.importSkill({
     workspaceRoot,
     sourcePath: importedSkillDir,
-    scope: "workspace"
+    scope: "user"
   });
 
-  assert.equal(imported.id, "skill:workspace:workspace-imported");
-  assert.ok(fs.existsSync(path.join(workspaceRoot, ".paopao", "skills", "workspace-imported", "SKILL.md")));
+  assert.equal(imported.id, "skill:user:workspace-imported");
+  assert.ok(fs.existsSync(path.join(userRoot, "workspace-imported", "SKILL.md")));
 
   const exportedPath = service.exportSkill({
     workspaceRoot,

@@ -1,4 +1,4 @@
-export type SkillScope = "builtin" | "user" | "workspace";
+export type SkillScope = "builtin" | "user";
 
 export type SkillStatus = "enabled" | "disabled" | "shadowed" | "invalid";
 
@@ -141,7 +141,7 @@ export type ReloadSkillsInput = {
 export type ImportSkillInput = {
   workspaceId?: string;
   sourcePath?: string;
-  scope: Extract<SkillScope, "user" | "workspace">;
+  scope?: Extract<SkillScope, "user">;
 };
 
 export type ExportSkillInput = {

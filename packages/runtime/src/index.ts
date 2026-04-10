@@ -86,6 +86,7 @@ import { updateTaskPlanForPhase } from "./planning/taskPlan.ts";
 type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
+  skillsRoot?: string;
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
@@ -102,6 +103,7 @@ type WorkspaceCache = {
 };
 
 const APP_DIR_NAME = ".paopao";
+const GLOBAL_SKILLS_DIR_NAME = "paopao";
 const execFileAsync = promisify(execFile);
 const AUTOMATION_TICK_INTERVAL_MS = 30_000;
 
@@ -223,8 +225,16 @@ export class PaopaoRuntime {
         logger: this.logger.child({ component: "python-sidecar-client" })
       });
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
+    const skillsRoot = path.resolve(
+      options.skillsRoot ??
+        (options.dataRoot
+          ? path.join(this.dataRoot, "skills")
+          : path.join(os.homedir(), GLOBAL_SKILLS_DIR_NAME, "skills"))
+    );
+    const legacySkillRoots = options.dataRoot ? [] : [path.join(this.dataRoot, "skills")];
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
+      skillsRoot,
       workspaceIdFromRoot
     });
     this.appSettingsStore = new AppSettingsStore({
@@ -255,6 +265,7 @@ export class PaopaoRuntime {
         ? [path.join(options.repoRoot, "packages", "runtime", "skills", "builtin")]
         : [],
       userRoot: storageLayout.getSkillsDir(),
+      legacyUserRoots: legacySkillRoots,
       storageLayout,
       nowIso,
       readFeedbackSummary: (skillId) => this.skillFeedbackStore.readSummary(skillId),
@@ -662,6 +673,7 @@ export class PaopaoRuntime {
     this.logger.info(
       {
         dataRoot: this.dataRoot,
+        skillsRoot: storageLayout.getSkillsDir(),
         repoRoot: options.repoRoot ? path.resolve(options.repoRoot) : null,
         runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
         queryLoop: queryLoopSettings
@@ -897,19 +909,14 @@ export class PaopaoRuntime {
 
   importSkillForApp(input: ImportSkillInput): AppStateSnapshot {
     const activeWorkspace = this.buildAppStateSnapshot().workspace;
-    if (input.scope === "workspace" && !input.workspaceId && !activeWorkspace) {
-      throw new Error("A workspace must be open to import a workspace skill.");
-    }
-    const workspaceRoot = input.scope === "workspace"
-      ? this.getWorkspaceRoot(input.workspaceId ?? activeWorkspace?.id ?? "")
-      : (input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : activeWorkspace?.rootPath ?? null);
+    const workspaceRoot = input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : activeWorkspace?.rootPath ?? null;
     if (!input.sourcePath) {
       throw new Error("sourcePath is required.");
     }
     this.skillCatalogService.importSkill({
-      workspaceRoot: input.scope === "workspace" ? workspaceRoot : workspaceRoot ?? null,
+      workspaceRoot: workspaceRoot ?? null,
       sourcePath: input.sourcePath,
-      scope: input.scope
+      scope: "user"
     });
     this.emitSkillLibraryUpdated(workspaceRoot ?? null, input.workspaceId ?? null);
     return this.buildAppStateSnapshot();

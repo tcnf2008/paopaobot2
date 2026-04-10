@@ -3,14 +3,14 @@ import { coerceOptionalBoolean, coerceOptionalString } from "../common.ts";
 
 type SkillListInput = {
   query?: string;
-  scope?: "builtin" | "user" | "workspace";
+  scope?: "builtin" | "user";
   tag?: string;
   enabled_only?: boolean;
 };
 
 export const SkillListTool = buildTool({
   name: "SkillList",
-  description: "列出当前 workspace 可见的 skills，包含 builtin、user 和 workspace 级 skill。",
+  description: "列出当前可用的全局 skills，包含用户全局 skill 和 builtin skill。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -21,7 +21,7 @@ export const SkillListTool = buildTool({
       },
       scope: {
         type: "string",
-        enum: ["builtin", "user", "workspace"],
+        enum: ["builtin", "user"],
         description: "只查看某个 scope 的 skill。"
       },
       tag: {
@@ -41,8 +41,8 @@ export const SkillListTool = buildTool({
   },
   normalizeInput(input): SkillListInput {
     const scope = coerceOptionalString(input.scope, "scope");
-    if (scope && scope !== "builtin" && scope !== "user" && scope !== "workspace") {
-      throw new Error("scope must be builtin, user, or workspace.");
+    if (scope && scope !== "builtin" && scope !== "user") {
+      throw new Error("scope must be builtin or user.");
     }
 
     return {

@@ -289,6 +289,11 @@ export class SkillCatalogService {
     return workspaceRoot?.trim() || "__global__";
   }
 
+  private getLegacyWorkspaceSkillsRoot(workspaceRoot: string): string {
+    return this.options.storageLayout?.getLegacyWorkspaceSkillsDir(workspaceRoot)
+      ?? path.join(workspaceRoot, ".paopao", "skills");
+  }
+
   private parseSkillDocument(skillDir: string): SkillParsedDocument {
     const skillPath = path.join(skillDir, "SKILL.md");
     const raw = fs.readFileSync(skillPath, "utf8");
@@ -373,16 +378,61 @@ export class SkillCatalogService {
     };
   }
 
-  private getCatalogRoots(workspaceRoot?: string | null): SkillCatalogRoot[] {
-    const roots: SkillCatalogRoot[] = [];
+  private migrateSkillRootToUserRoot(sourceRoot: string): void {
+    const userRoot = this.options.userRoot;
+    if (!userRoot) {
+      return;
+    }
+
+    const normalizedSourceRoot = path.resolve(sourceRoot);
+    const normalizedUserRoot = path.resolve(userRoot);
+    if (normalizedSourceRoot === normalizedUserRoot) {
+      return;
+    }
+
+    if (!fs.existsSync(normalizedSourceRoot)) {
+      return;
+    }
+
+    fs.mkdirSync(normalizedUserRoot, { recursive: true });
+    for (const entry of fs.readdirSync(normalizedSourceRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+
+      const sourceSkillDir = path.join(normalizedSourceRoot, entry.name);
+      const sourceSkillPath = path.join(sourceSkillDir, "SKILL.md");
+      if (!fs.existsSync(sourceSkillPath)) {
+        continue;
+      }
+
+      try {
+        const document = this.parseSkillDocument(sourceSkillDir);
+        const destinationDir = path.join(normalizedUserRoot, document.frontmatter.name);
+        if (fs.existsSync(destinationDir)) {
+          continue;
+        }
+
+        copyDirectoryRecursive(sourceSkillDir, destinationDir);
+        fs.writeFileSync(path.join(destinationDir, "SKILL.md"), buildCanonicalSkillMarkdown(document), "utf8");
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  private migrateLegacySkillRoots(workspaceRoot: string | null): void {
+    for (const legacyUserRoot of this.options.legacyUserRoots ?? []) {
+      this.migrateSkillRootToUserRoot(legacyUserRoot);
+    }
 
     if (workspaceRoot) {
-      roots.push({
-        scope: "workspace",
-        rootPath: path.join(workspaceRoot, ".paopao", "skills"),
-        priority: 300
-      });
+      this.migrateSkillRootToUserRoot(this.getLegacyWorkspaceSkillsRoot(workspaceRoot));
     }
+  }
+
+  private getCatalogRoots(): SkillCatalogRoot[] {
+    const roots: SkillCatalogRoot[] = [];
 
     if (this.options.userRoot) {
       roots.push({
@@ -404,7 +454,8 @@ export class SkillCatalogService {
   }
 
   private scanWorkspace(workspaceRoot: string | null): SkillContextCache {
-    const roots = this.getCatalogRoots(workspaceRoot);
+    this.migrateLegacySkillRoots(workspaceRoot);
+    const roots = this.getCatalogRoots();
     const entries: Array<{
       priority: number;
       scope: SkillScope;
@@ -496,9 +547,8 @@ export class SkillCatalogService {
       }
       if (left.scope !== right.scope) {
         const order: Record<SkillScope, number> = {
-          workspace: 0,
-          user: 1,
-          builtin: 2
+          user: 0,
+          builtin: 1
         };
         return order[left.scope] - order[right.scope];
       }
@@ -593,19 +643,16 @@ export class SkillCatalogService {
   }
 
   reload(workspaceRoot: string | null): SkillLibrarySnapshot {
-    this.contextCache.delete(this.getContextKey(workspaceRoot));
+    this.contextCache.clear();
     return this.readLibrarySnapshot(workspaceRoot);
   }
 
   importSkill(input: {
     workspaceRoot: string | null;
     sourcePath: string;
-    scope: Extract<SkillScope, "user" | "workspace">;
+    scope?: Extract<SkillScope, "user">;
   }): SkillSnapshot {
-    const targetRoot =
-      input.scope === "workspace"
-        ? path.join(input.workspaceRoot ?? "", ".paopao", "skills")
-        : this.options.userRoot ?? null;
+    const targetRoot = this.options.userRoot ?? null;
     if (!targetRoot) {
       throw new Error("Target skill root is not available.");
     }
@@ -625,7 +672,7 @@ export class SkillCatalogService {
     this.reload(input.workspaceRoot);
     const skill = this.getSkill(
       input.workspaceRoot,
-      buildSkillId(input.scope, document.frontmatter.name)
+      buildSkillId("user", document.frontmatter.name)
     );
     if (!skill) {
       throw new Error("Imported skill could not be loaded.");
