@@ -230,3 +230,43 @@ test("buildQueryTurnDecisionFromToolCalls removes Calling narration when structu
   assert.equal(decision.assistantText, null);
   assert.deepEqual(decision.blocks?.map((block) => block.type), ["tool_call"]);
 });
+
+test("buildQueryTurnDecisionFromToolCalls normalizes sparse streamed tool call block indexes", () => {
+  const sparseToolCalls: Parameters<typeof buildQueryTurnDecisionFromToolCalls>[0]["toolCalls"] = [];
+  sparseToolCalls[1] = {
+    id: "tool_sparse",
+    type: "function",
+    function: {
+      name: "Read",
+      arguments: JSON.stringify({ file_path: targetFile })
+    }
+  };
+
+  const decision = buildQueryTurnDecisionFromToolCalls({
+    workspaceRoot,
+    toolCalls: sparseToolCalls,
+    assistantText: "Inspecting the file.",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace,
+    blocks: [
+      {
+        type: "text",
+        text: "Inspecting the file."
+      },
+      {
+        type: "tool_call",
+        toolCallIndex: 1,
+        toolCallId: "tool_sparse",
+        toolName: "Read",
+        argumentsJson: JSON.stringify({ file_path: targetFile })
+      }
+    ]
+  });
+
+  const toolCallBlock = decision.blocks?.find((block) => block.type === "tool_call");
+  assert.equal(toolCallBlock?.type, "tool_call");
+  assert.equal(toolCallBlock?.toolCallIndex, 0);
+  assert.equal(decision.toolCalls?.[0]?.id, "tool_sparse");
+  assert.equal(decision.plans?.[0]?.toolName, "Read");
+});

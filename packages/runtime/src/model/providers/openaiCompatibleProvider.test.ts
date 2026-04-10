@@ -159,6 +159,8 @@ test("provider logs raw request and response for normal streamed responses", asy
     assert.equal(infoLogs[0]?.payload.purpose, null);
     assert.equal(infoLogs[1]?.payload.purpose, null);
     assert.equal(infoLogs[2]?.payload.purpose, null);
+    assert.equal(infoLogs[0]?.payload.requestUrl, "https://example.test/v2/chat/completions");
+    assert.equal(infoLogs[1]?.payload.requestUrl, "https://example.test/v2/chat/completions");
     assert.equal(warnLogs.length, 0);
     assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"stream":true/);
     assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"temperature":0.1/);
@@ -166,6 +168,40 @@ test("provider logs raw request and response for normal streamed responses", asy
     assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "分析完成。");
     assert.equal(decision.trace.request.transportRequestBodyJson, undefined);
     assert.equal(decision.trace.response.transportResponseBodyText, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider accepts a base URL that already ends with chat completions", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestUrls: string[] = [];
+
+  globalThis.fetch = async (input, init) => {
+    requestUrls.push(String(input));
+    return createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+  };
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v1/chat/completions",
+      apiKey: "secret",
+      model: "astron-code-latest",
+      timeoutMs: 5_000
+    });
+
+    const decision = await provider.runTurn(createRequest());
+
+    assert.equal(requestUrls.length, 1);
+    assert.equal(requestUrls[0], "https://example.test/v1/chat/completions");
+    assert.equal(decision.assistantText, "ok");
   } finally {
     globalThis.fetch = originalFetch;
   }

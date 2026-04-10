@@ -303,6 +303,7 @@ export class ToolExecutionPipeline {
     promptId: string | null,
     signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
+    const startedAt = Date.now();
     try {
       signal?.throwIfAborted();
       const agentType = this.resolveSessionAgentType(workspace, session);
@@ -366,6 +367,18 @@ export class ToolExecutionPipeline {
         });
       }
 
+      this.options.logger.info(
+        {
+          sessionId: session.id,
+          workspaceId: workspace.id,
+          promptId,
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          inputSummary: execution.plan.inputSummary,
+          agentType
+        },
+        "Tool execution started"
+      );
       const result =
         execution.plan.toolName === "Subagent"
           ? await this.executeSubagentPlan(workspace, session, execution)
@@ -449,13 +462,35 @@ export class ToolExecutionPipeline {
         }
       }
 
+      this.options.logger.info(
+        {
+          sessionId: session.id,
+          workspaceId: workspace.id,
+          promptId,
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          durationMs: Date.now() - startedAt,
+          requiresAction: Boolean(result.contextModifier?.requiresAction),
+          persistedArtifactId: persisted?.artifactId ?? null,
+          resultMessageId: toolResultMessage.id
+        },
+        "Tool execution completed"
+      );
       return result.contextModifier?.requiresAction ? "requires_action" : "success";
     } catch (error) {
       if (signal?.aborted) {
         throw error;
       }
       this.options.logger.warn(
-        { err: error, sessionId: session.id, toolName: execution.plan.toolName },
+        {
+          err: error,
+          sessionId: session.id,
+          workspaceId: workspace.id,
+          promptId,
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          durationMs: Date.now() - startedAt
+        },
         "Tool execution failed"
       );
       const errorMessage = this.appendMessage(workspace, session.id, {

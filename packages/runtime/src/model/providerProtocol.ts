@@ -50,6 +50,45 @@ function buildDecisionBlocks(
   ];
 }
 
+function normalizeDecisionBlocks(
+  providedBlocks: QueryTurnBlock[],
+  toolCalls: QueryTurnToolCall[]
+): QueryTurnBlock[] {
+  if (toolCalls.length === 0) {
+    return providedBlocks;
+  }
+
+  return providedBlocks.map((block) => {
+    if (block.type === "text") {
+      return block;
+    }
+
+    const indexById =
+      block.toolCallId === null
+        ? -1
+        : toolCalls.findIndex((toolCall) => toolCall.id === block.toolCallId);
+    const indexByPosition = toolCalls[block.toolCallIndex] ? block.toolCallIndex : -1;
+    const indexByShape = toolCalls.findIndex(
+      (toolCall) =>
+        toolCall.name === block.toolName && toolCall.argumentsJson === block.argumentsJson
+    );
+    const normalizedIndex =
+      indexById >= 0 ? indexById : indexByPosition >= 0 ? indexByPosition : indexByShape;
+    if (normalizedIndex < 0) {
+      return block;
+    }
+
+    const toolCall = toolCalls[normalizedIndex];
+    return {
+      ...block,
+      toolCallIndex: normalizedIndex,
+      toolCallId: block.toolCallId ?? toolCall.id,
+      toolName: block.toolName || toolCall.name,
+      argumentsJson: block.argumentsJson || toolCall.argumentsJson
+    };
+  });
+}
+
 function shouldRebuildBlocks(
   providedBlocks: QueryTurnBlock[] | undefined,
   toolCalls: QueryTurnToolCall[]
@@ -150,7 +189,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   const assistantText = sanitizeAssistantTextForDisplay(input.assistantText, toolCalls.length > 0);
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
     ? buildDecisionBlocks(assistantText, toolCalls)
-    : input.blocks ?? [];
+    : normalizeDecisionBlocks(input.blocks ?? [], toolCalls);
   const plans = parseToolPlans(input.workspaceRoot, toolCalls, input.accessPermission ?? "workspace_only");
   const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks);
 

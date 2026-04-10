@@ -128,6 +128,15 @@ function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
+function normalizeOpenAICompatibleBaseUrl(value: string): string {
+  const trimmed = trimTrailingSlash(value);
+  return trimmed.replace(/\/chat\/completions$/, "");
+}
+
+function buildChatCompletionsUrl(baseUrl: string): string {
+  return `${normalizeOpenAICompatibleBaseUrl(baseUrl)}/chat/completions`;
+}
+
 function createStreamIdleTimeoutError(timeoutMs: number): Error {
   const error = new Error(`Streaming request aborted due to timeout after ${timeoutMs}ms of inactivity.`);
   error.name = "TimeoutError";
@@ -148,7 +157,7 @@ export function readOpenAICompatibleAgentTurnConfig(
   }
 
   return {
-    baseUrl: trimTrailingSlash(baseUrl),
+    baseUrl: normalizeOpenAICompatibleBaseUrl(baseUrl),
     apiKey,
     model,
     timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000
@@ -191,6 +200,20 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       // Text-generation callers only need the fully aggregated response.
     }
 
+    if (aggregation.toolCalls.some((toolCall) => Boolean(toolCall.function.name.trim()))) {
+      this.logger?.warn(
+        {
+          sessionId: input.sessionId ?? null,
+          purpose: input.purpose ?? null,
+          toolCalls: aggregation.toolCalls.map((toolCall) => ({
+            id: toolCall.id,
+            name: toolCall.function.name
+          }))
+        },
+        "Text generation returned tool calls; tool calls ignored"
+      );
+    }
+
     return aggregation.assistantText.trim() || null;
   }
 
@@ -199,15 +222,17 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     logContext: ProviderLogContext = {}
   ): Promise<ParsedChatCompletionResult> {
     const requestId = randomUUID();
+    const requestUrl = buildChatCompletionsUrl(this.config.baseUrl);
     const requestBodyJson = JSON.stringify(payload);
     this.logTransportRequest({
       requestId,
+      requestUrl,
       requestBodyJson,
       stream: Boolean(payload.stream),
       sessionId: logContext.sessionId,
       purpose: logContext.purpose
     });
-    const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
+    const response = await fetch(requestUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -222,6 +247,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     const bodyText = await response.text();
     this.logTransportResponse({
       requestId,
+      requestUrl,
       responseStatus: response.status,
       responseBodyText: bodyText,
       stream: Boolean(payload.stream),
@@ -312,6 +338,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
   private logTransportRequest(input: {
     requestId: string;
+    requestUrl: string;
     requestBodyJson: string;
     stream: boolean;
     sessionId?: string | null;
@@ -322,6 +349,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         requestId: input.requestId,
         model: this.config.model,
         baseUrl: this.config.baseUrl,
+        requestUrl: input.requestUrl,
         stream: input.stream,
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
@@ -333,6 +361,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
   private logTransportResponse(input: {
     requestId: string;
+    requestUrl: string;
     responseStatus: number | null;
     responseBodyText: string;
     stream: boolean;
@@ -344,6 +373,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         requestId: input.requestId,
         model: this.config.model,
         baseUrl: this.config.baseUrl,
+        requestUrl: input.requestUrl,
         stream: input.stream,
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
@@ -365,6 +395,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         requestId: input.requestId,
         model: this.config.model,
         baseUrl: this.config.baseUrl,
+        requestUrl: buildChatCompletionsUrl(this.config.baseUrl),
         stream: true,
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
@@ -625,9 +656,11 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       ...payload,
       stream: true
     });
+    const requestUrl = buildChatCompletionsUrl(this.config.baseUrl);
     aggregation.transportRequestBodyJson = requestBodyJson;
     this.logTransportRequest({
       requestId,
+      requestUrl,
       requestBodyJson,
       stream: true,
       sessionId: logContext.sessionId,
@@ -635,7 +668,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     });
     let response: Response;
     try {
-      response = await fetch(`${this.config.baseUrl}/chat/completions`, {
+      response = await fetch(requestUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -655,6 +688,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       aggregation.transportResponseBodyText = bodyText;
       this.logTransportResponse({
         requestId,
+        requestUrl,
         responseStatus: response.status,
         responseBodyText: bodyText,
         stream: true,
@@ -836,6 +870,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       }
       this.logTransportResponse({
         requestId,
+        requestUrl,
         responseStatus: aggregation.transportResponseStatus,
         responseBodyText: aggregation.transportResponseBodyText,
         stream: true,
