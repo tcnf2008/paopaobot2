@@ -131,6 +131,26 @@ export type ToolExecutionContext = {
     taskId: string;
     reason?: string;
   }) => TaskSnapshot;
+  createTask?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    parentTaskId?: string | null;
+    title: string;
+    input: string;
+  }) => TaskSnapshot;
+  listTasks?: (input: {
+    workspaceRoot: string;
+    visibleOnly?: boolean;
+  }) => TaskSnapshot[];
+  updateTask?: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    title?: string;
+    status?: TaskSnapshot["status"];
+    latestSummary?: string | null;
+    errorText?: string | null;
+  }) => TaskSnapshot;
 };
 
 export type ToolValidationResult =

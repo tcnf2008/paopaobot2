@@ -96,6 +96,26 @@ type QueryLoopOptions = {
     taskId: string;
     reason?: string;
   }) => TaskSnapshot;
+  createTask: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    parentTaskId?: string | null;
+    title: string;
+    input: string;
+  }) => TaskSnapshot;
+  listTasks: (input: {
+    workspaceRoot: string;
+    visibleOnly?: boolean;
+  }) => TaskSnapshot[];
+  updateTask: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    title?: string;
+    status?: TaskSnapshot["status"];
+    latestSummary?: string | null;
+    errorText?: string | null;
+  }) => TaskSnapshot;
   consumeCancellationRequest: (sessionId: string) => string | null;
   listSkills: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
   selectSkills: (input: {
@@ -233,6 +253,9 @@ export class QueryLoop {
       actOnBrowserPage: options.actOnBrowserPage,
       screenshotBrowserPage: options.screenshotBrowserPage,
       cancelTask: options.cancelTask,
+      createTask: options.createTask,
+      listTasks: options.listTasks,
+      updateTask: options.updateTask,
       spawnSubagent: options.spawnSubagent
     });
   }
@@ -1067,7 +1090,7 @@ export class QueryLoop {
           `Task phase: ${activeTask.phase}.`,
           `Task input: ${activeTask.input}.`,
           activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null,
-          activeTask.plan.length > 0
+          activeTask.planningMode === "explicit" && activeTask.plan.length > 0
             ? `Task plan: ${activeTask.plan.map((step) => `[${step.status}] ${step.title}`).join(" | ")}.`
             : null,
           activeTask.verification.summary
@@ -1427,10 +1450,10 @@ export class QueryLoop {
       const phase =
         status === "error"
           ? "blocked"
-          : linkedTask.verification.status === "passed"
-            ? "completed"
-            : status === "waiting_user"
-              ? "blocked"
+          : status === "waiting_user"
+            ? "blocked"
+            : status === "idle"
+              ? "completed"
               : "executing";
       const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId!, {
         latestSummary: finalAssistant?.contentText ?? null,

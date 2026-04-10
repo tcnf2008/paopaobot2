@@ -111,6 +111,26 @@ type ToolExecutionPipelineOptions = {
     taskId: string;
     reason?: string;
   }) => TaskSnapshot;
+  createTask: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    parentTaskId?: string | null;
+    title: string;
+    input: string;
+  }) => TaskSnapshot;
+  listTasks: (input: {
+    workspaceRoot: string;
+    visibleOnly?: boolean;
+  }) => TaskSnapshot[];
+  updateTask: (input: {
+    workspaceRoot: string;
+    taskId: string;
+    title?: string;
+    status?: TaskSnapshot["status"];
+    latestSummary?: string | null;
+    errorText?: string | null;
+  }) => TaskSnapshot;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -288,6 +308,9 @@ export class ToolExecutionPipeline {
         actOnBrowserPage: this.options.actOnBrowserPage,
         screenshotBrowserPage: this.options.screenshotBrowserPage,
         cancelTask: this.options.cancelTask,
+        createTask: this.options.createTask,
+        listTasks: this.options.listTasks,
+        updateTask: this.options.updateTask,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
           session.id

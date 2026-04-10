@@ -71,6 +71,10 @@ const INITIAL_STATE: PaopaoState = {
   errorText: null
 };
 
+function shouldExposeTask(task: TaskSnapshot): boolean {
+  return task.kind === "subagent" || task.planningMode === "explicit";
+}
+
 function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {
   const toolName = state.toolName;
   const toolArguments = state.toolArguments;
@@ -387,14 +391,17 @@ class PaopaoStore {
         }
 
         const existingIndex = current.tasks.findIndex((item) => item.id === event.payload.task.id);
-        const tasks =
-          existingIndex === -1
-            ? [event.payload.task, ...current.tasks].sort((left, right) =>
-                right.updatedAt.localeCompare(left.updatedAt)
-              )
-            : current.tasks
-                .map((item, index) => (index === existingIndex ? event.payload.task : item))
-                .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+        const tasks = shouldExposeTask(event.payload.task)
+          ? (
+              existingIndex === -1
+                ? [event.payload.task, ...current.tasks].sort((left, right) =>
+                    right.updatedAt.localeCompare(left.updatedAt)
+                  )
+                : current.tasks
+                    .map((item, index) => (index === existingIndex ? event.payload.task : item))
+                    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+            )
+          : current.tasks.filter((item) => item.id !== event.payload.task.id);
 
         return {
           ...current,

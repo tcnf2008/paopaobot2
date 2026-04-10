@@ -3,6 +3,7 @@ import type {
   TaskPhase,
   TaskPlanStepSnapshot,
   TaskPlanStepStatus,
+  TaskPlanningMode,
   TaskVerificationSnapshot
 } from "@paopao/shared";
 
@@ -36,65 +37,50 @@ export function createInitialTaskPlan(input: {
   prompt: string;
   nowIso: string;
 }): TaskPlanStepSnapshot[] {
-  const prefix = input.kind === "subagent" ? "delegated" : "task";
-
-  if (input.kind === "subagent") {
-    return [
-      makeStep({
-        prefix,
-        index: 0,
-        title: "Understand delegated scope",
-        description: "Restate the delegated objective and constraints before acting.",
-        acceptanceCriteria: ["Delegated task scope is clear."],
-        status: "in_progress",
-        updatedAt: input.nowIso
-      }),
-      makeStep({
-        prefix,
-        index: 1,
-        title: "Execute delegated work",
-        description: input.prompt,
-        acceptanceCriteria: ["The delegated task is completed or a concrete blocker is identified."],
-        updatedAt: input.nowIso
-      }),
-      makeStep({
-        prefix,
-        index: 2,
-        title: "Return a handoff summary",
-        description: "Summarize findings, changes, verification, and residual risks.",
-        acceptanceCriteria: ["Parent agent can continue from the handoff without rereading the full transcript."],
-        updatedAt: input.nowIso
-      })
-    ];
+  if (input.kind !== "subagent") {
+    return [];
   }
 
   return [
     makeStep({
-      prefix,
+      prefix: "delegated",
       index: 0,
-      title: "Clarify the task",
-      description: input.title,
-      acceptanceCriteria: ["The user goal and constraints are understood."],
+      title: "Execute delegated work",
+      description: input.prompt,
+      acceptanceCriteria: ["The delegated task is completed or a concrete blocker is identified."],
       status: "in_progress",
       updatedAt: input.nowIso
     }),
     makeStep({
-      prefix,
+      prefix: "delegated",
       index: 1,
-      title: "Execute the task",
-      description: input.prompt,
-      acceptanceCriteria: ["Required changes or outputs are produced."],
-      updatedAt: input.nowIso
-    }),
-    makeStep({
-      prefix,
-      index: 2,
-      title: "Verify the result",
-      description: "Run checks or collect evidence that the task is complete.",
-      acceptanceCriteria: ["Verification evidence is recorded or an explicit verification gap is reported."],
+      title: "Return a handoff summary",
+      description: input.title,
+      acceptanceCriteria: ["Parent agent can continue from the handoff without rereading the full transcript."],
       updatedAt: input.nowIso
     })
   ];
+}
+
+export function getDefaultPlanningMode(kind: TaskKind): TaskPlanningMode {
+  return kind === "subagent" ? "explicit" : "implicit";
+}
+
+export function getDefaultTaskPhase(input: {
+  kind: TaskKind;
+  planningMode?: TaskPlanningMode;
+  status?: "pending" | "running" | "completed" | "failed" | "cancelled" | "abandoned";
+}): TaskPhase {
+  if (input.status === "completed") {
+    return "completed";
+  }
+
+  if (input.status === "failed" || input.status === "cancelled" || input.status === "abandoned") {
+    return "blocked";
+  }
+
+  const planningMode = input.planningMode ?? getDefaultPlanningMode(input.kind);
+  return planningMode === "explicit" ? "planning" : "executing";
 }
 
 export function createInitialVerification(): TaskVerificationSnapshot {
@@ -114,6 +100,10 @@ export function updateTaskPlanForPhase(input: {
   nowIso: string;
   note?: string | null;
 }): TaskPlanStepSnapshot[] {
+  if (input.plan.length === 0) {
+    return input.plan;
+  }
+
   const next = input.plan.map((step) => ({ ...step }));
   const setStep = (index: number, status: TaskPlanStepStatus, note?: string | null) => {
     const target = next[index];
@@ -140,21 +130,19 @@ export function updateTaskPlanForPhase(input: {
 
   if (input.phase === "verifying") {
     setStep(0, "completed");
-    setStep(1, "completed");
-    setStep(2, "in_progress", input.note ?? null);
+    setStep(1, "in_progress", input.note ?? null);
     return next;
   }
 
   if (input.phase === "completed") {
     setStep(0, "completed");
-    setStep(1, "completed");
-    setStep(2, "completed", input.note ?? null);
+    setStep(1, "completed", input.note ?? null);
     return next;
   }
 
   if (input.phase === "blocked") {
     const current = next.findIndex((step) => step.status === "in_progress");
-    setStep(current === -1 ? 1 : current, "blocked", input.note ?? null);
+    setStep(current === -1 ? 0 : current, "blocked", input.note ?? null);
   }
 
   return next;

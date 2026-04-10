@@ -3,6 +3,7 @@ import type {
   TaskKind,
   TaskPhase,
   TaskPlanStepSnapshot,
+  TaskPlanningMode,
   TaskSnapshot,
   TaskStatus,
   TaskVerificationSnapshot
@@ -11,7 +12,9 @@ import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
 import {
   createInitialTaskPlan,
-  createInitialVerification
+  createInitialVerification,
+  getDefaultPlanningMode,
+  getDefaultTaskPhase
 } from "../planning/taskPlan.ts";
 
 type TaskStoreOptions = {
@@ -28,9 +31,11 @@ type CreateTaskInput = {
   kind: TaskKind;
   title: string;
   input: string;
+  planningMode?: TaskPlanningMode;
 };
 
 type UpdateTaskInput = {
+  title?: string;
   childSessionId?: string | null;
   latestSummary?: string | null;
   status?: TaskStatus;
@@ -44,17 +49,24 @@ export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
   private normalizeTask(task: TaskSnapshot): TaskSnapshot {
-    if (task.phase && task.plan && task.verification) {
+    if (task.phase && task.plan && task.verification && task.planningMode) {
       return task;
     }
 
+    const planningMode = task.planningMode ?? (
+      Array.isArray(task.plan) && task.plan.length > 0
+        ? "explicit"
+        : getDefaultPlanningMode(task.kind)
+    );
+
     return {
       ...task,
-      phase: task.phase ?? (task.status === "completed"
-        ? "completed"
-        : task.status === "failed" || task.status === "cancelled" || task.status === "abandoned"
-          ? "blocked"
-          : "planning"),
+      planningMode,
+      phase: task.phase ?? getDefaultTaskPhase({
+        kind: task.kind,
+        planningMode,
+        status: task.status
+      }),
       plan: task.plan ?? createInitialTaskPlan({
         kind: task.kind,
         title: task.title,
@@ -74,6 +86,7 @@ export class TaskStore {
 
   createTask(rootPath: string, input: CreateTaskInput): TaskSnapshot {
     const now = this.options.nowIso();
+    const planningMode = input.planningMode ?? getDefaultPlanningMode(input.kind);
     const task: TaskSnapshot = {
       id: this.options.createId("task"),
       workspaceId: input.workspaceId,
@@ -83,7 +96,12 @@ export class TaskStore {
       kind: input.kind,
       title: input.title.trim() || "Task",
       input: input.input.trim(),
-      phase: "planning",
+      planningMode,
+      phase: getDefaultTaskPhase({
+        kind: input.kind,
+        planningMode,
+        status: "pending"
+      }),
       plan: createInitialTaskPlan({
         kind: input.kind,
         title: input.title.trim() || "Task",
@@ -173,6 +191,7 @@ export class TaskStore {
 
     const next: TaskSnapshot = {
       ...current,
+      title: update.title === undefined ? current.title : update.title.trim() || current.title,
       childSessionId:
         update.childSessionId === undefined ? current.childSessionId : update.childSessionId,
       latestSummary:

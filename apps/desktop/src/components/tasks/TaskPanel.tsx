@@ -93,7 +93,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
       <div className="task-list">
         {tasks.length === 0 ? (
           <div className="empty-state">
-            还没有 task。触发 subagent 后，这里会显示主任务、子任务和 sidechain 关系。
+            还没有显式 task。模型创建 task 或触发 subagent 后，这里会显示可跟踪的工作项和 sidechain 关系。
           </div>
         ) : (
           <>

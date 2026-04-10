@@ -20,7 +20,10 @@ export type ToolName =
   | "MemoryWrite"
   | "MemoryConsolidate"
   | "Subagent"
+  | "TaskCreate"
+  | "TaskList"
   | "TaskRead"
+  | "TaskUpdate"
   | "TaskVerify"
   | "TaskCancel"
   | "SkillList"
@@ -45,7 +48,10 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemoryWrite",
   "MemoryConsolidate",
   "Subagent",
+  "TaskCreate",
+  "TaskList",
   "TaskRead",
+  "TaskUpdate",
   "TaskVerify",
   "TaskCancel",
   "SkillList",
@@ -106,6 +112,8 @@ export type TaskStatus =
 
 export type TaskKind = "user_request" | "subagent";
 
+export type TaskPlanningMode = "implicit" | "explicit";
+
 export type TaskPhase =
   | "planning"
   | "executing"
@@ -155,6 +163,7 @@ export type TaskSnapshot = {
   kind: TaskKind;
   title: string;
   input: string;
+  planningMode: TaskPlanningMode;
   phase: TaskPhase;
   plan: TaskPlanStepSnapshot[];
   verification: TaskVerificationSnapshot;

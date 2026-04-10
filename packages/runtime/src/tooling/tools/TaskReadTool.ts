@@ -53,6 +53,7 @@ export const TaskReadTool = buildTool({
       `task_id: ${task.id}`,
       `status: ${task.status}`,
       `phase: ${task.phase}`,
+      `planning_mode: ${task.planningMode}`,
       `kind: ${task.kind}`,
       task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,

@@ -116,14 +116,6 @@ function workspaceIdFromRoot(rootPath: string): string {
   return `ws_${createHash("sha1").update(rootPath).digest("hex").slice(0, 16)}`;
 }
 
-function deriveTaskTitleFromPrompt(prompt: string): string {
-  const normalized = prompt.trim().replace(/\s+/g, " ");
-  if (!normalized) {
-    return "User request";
-  }
-  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}...` : normalized;
-}
-
 function loadRuntimeEnv(repoRoot?: string): void {
   const envPath = path.join(repoRoot ?? process.cwd(), ".env");
   if (!fs.existsSync(envPath)) {
@@ -374,6 +366,25 @@ export class PaopaoRuntime {
           taskId,
           reason
         }),
+      createTask: ({ workspaceRoot, workspaceId, sessionId, parentTaskId, title, input }) =>
+        this.createExplicitTask({
+          workspaceRoot,
+          workspaceId,
+          sessionId,
+          parentTaskId,
+          title,
+          input
+        }),
+      listTasks: ({ workspaceRoot, visibleOnly }) => this.listWorkspaceTasks(workspaceRoot, visibleOnly ?? false),
+      updateTask: ({ workspaceRoot, taskId, title, status, latestSummary, errorText }) =>
+        this.updateExplicitTask({
+          workspaceRoot,
+          taskId,
+          title,
+          status,
+          latestSummary,
+          errorText
+        }),
       listSkills: (workspaceRoot, input) => this.skillCatalogService.listSkills(workspaceRoot, input),
       selectSkills: ({ workspace, session, latestUserPrompt, activeTaskText, activeFilePaths, activeSkillIds, maxCandidates }) =>
         this.skillSelector.selectCandidates(
@@ -465,6 +476,7 @@ export class PaopaoRuntime {
           sessionId: parentSession.id,
           parentTaskId: parentSession.taskId,
           kind: "subagent",
+          planningMode: "explicit",
           title: title?.trim() || `${agentDefinition.agentType} task`,
           input: taskPrompt
         });
@@ -1083,33 +1095,15 @@ export class PaopaoRuntime {
     let effectiveSession = session;
     if (session.kind === "primary") {
       const activeTask = session.taskId ? this.taskStore.getTask(workspaceRoot, session.taskId) : null;
-      if (!activeTask || ["completed", "failed", "cancelled", "abandoned"].includes(activeTask.status)) {
-        const task = this.taskStore.createTask(workspaceRoot, {
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          kind: "user_request",
-          title: deriveTaskTitleFromPrompt(content),
-          input: content
-        });
-        this.emitTaskUpdated(input.workspaceId, task);
-        effectiveSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-          taskId: task.id
-        });
-        this.upsertCachedSession(input.workspaceId, effectiveSession);
-        this.emitEvent({
-          eventType: "session.updated",
-          workspaceId: input.workspaceId,
-          payload: { session: effectiveSession }
-        });
-      } else {
+      if (activeTask && !["completed", "failed", "cancelled", "abandoned"].includes(activeTask.status)) {
         const nextTask = this.taskStore.updateTask(workspaceRoot, activeTask.id, {
           status: "running",
-          phase: "planning",
+          phase: activeTask.planningMode === "explicit" ? "planning" : "executing",
           latestSummary: content,
           errorText: null,
           plan: updateTaskPlanForPhase({
             plan: activeTask.plan,
-            phase: "planning",
+            phase: activeTask.planningMode === "explicit" ? "planning" : "executing",
             nowIso: nowIso(),
             note: content
           })
@@ -1199,6 +1193,15 @@ export class PaopaoRuntime {
     return [...tasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
+  private shouldExposeTask(task: TaskSnapshot): boolean {
+    return task.kind === "subagent" || task.planningMode === "explicit";
+  }
+
+  private listWorkspaceTasks(rootPath: string, visibleOnly = false): TaskSnapshot[] {
+    const tasks = this.taskStore.listTasks(rootPath);
+    return this.sortTasks(visibleOnly ? tasks.filter((task) => this.shouldExposeTask(task)) : tasks);
+  }
+
   private resolveWorkspaceRoot(workspaceId: string): string | null {
     const cachedRoot = this.workspaceRoots.get(workspaceId);
     if (cachedRoot) {
@@ -1230,7 +1233,7 @@ export class PaopaoRuntime {
       workspace,
       currentSessionId: this.sessionStore.getCurrentSessionId(rootPath) ?? currentSession.id,
       sessions,
-      tasks: this.taskStore.listTasks(rootPath),
+      tasks: this.listWorkspaceTasks(rootPath, true),
       messagesBySessionId: new Map()
     };
 
@@ -1266,7 +1269,7 @@ export class PaopaoRuntime {
       ...cached,
       currentSessionId: this.sessionStore.getCurrentSessionId(cached.rootPath) ?? currentSession.id,
       sessions: this.sessionStore.listSessions(cached.rootPath),
-      tasks: this.taskStore.listTasks(cached.rootPath),
+      tasks: this.listWorkspaceTasks(cached.rootPath, true),
       messagesBySessionId
     };
 
@@ -1338,10 +1341,13 @@ export class PaopaoRuntime {
   private upsertCachedTask(workspaceId: string, task: TaskSnapshot): void {
     const cached = this.ensureWorkspaceCacheById(workspaceId);
     const existingIndex = cached.tasks.findIndex((candidate) => candidate.id === task.id);
-    const tasks =
-      existingIndex === -1
-        ? this.sortTasks([task, ...cached.tasks])
-        : this.sortTasks(cached.tasks.map((candidate, index) => (index === existingIndex ? task : candidate)));
+    const tasks = this.shouldExposeTask(task)
+      ? (
+          existingIndex === -1
+            ? this.sortTasks([task, ...cached.tasks])
+            : this.sortTasks(cached.tasks.map((candidate, index) => (index === existingIndex ? task : candidate)))
+        )
+      : cached.tasks.filter((candidate) => candidate.id !== task.id);
 
     this.workspaceCache.set(workspaceId, {
       ...cached,
@@ -1677,6 +1683,63 @@ export class PaopaoRuntime {
     return reason;
   }
 
+  private createExplicitTask(input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    parentTaskId?: string | null;
+    title: string;
+    input: string;
+  }): TaskSnapshot {
+    const task = this.taskStore.createTask(input.workspaceRoot, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      parentTaskId: input.parentTaskId ?? null,
+      kind: "user_request",
+      planningMode: "explicit",
+      title: input.title,
+      input: input.input
+    });
+    this.emitTaskUpdated(input.workspaceId, task);
+    return task;
+  }
+
+  private updateExplicitTask(input: {
+    workspaceRoot: string;
+    taskId: string;
+    title?: string;
+    status?: TaskSnapshot["status"];
+    latestSummary?: string | null;
+    errorText?: string | null;
+  }): TaskSnapshot {
+    const task = this.taskStore.getTask(input.workspaceRoot, input.taskId);
+    if (!task) {
+      throw new Error(`Task not found: ${input.taskId}`);
+    }
+
+    const nextStatus = input.status ?? task.status;
+    const nextPhase =
+      nextStatus === "completed"
+        ? "completed"
+        : nextStatus === "running"
+          ? "executing"
+          : nextStatus === "pending"
+            ? (task.planningMode === "explicit" ? "planning" : "executing")
+        : nextStatus === "failed" || nextStatus === "cancelled" || nextStatus === "abandoned"
+          ? "blocked"
+          : task.phase;
+    const nextTask = this.taskStore.updateTask(input.workspaceRoot, task.id, {
+      title: input.title,
+      status: nextStatus,
+      phase: nextPhase,
+      latestSummary: input.latestSummary === undefined ? task.latestSummary : input.latestSummary,
+      errorText: input.errorText === undefined ? task.errorText : input.errorText
+    });
+
+    this.emitTaskUpdated(task.workspaceId, nextTask);
+    return nextTask;
+  }
+
   private cancelTask(input: {
     workspaceRoot: string;
     taskId: string;
@@ -1947,6 +2010,7 @@ export class PaopaoRuntime {
   }
 
   private emitTaskUpdated(workspaceId: string, task: TaskSnapshot): void {
+    this.upsertCachedTask(workspaceId, task);
     this.emitEvent({
       eventType: "task.updated",
       workspaceId,

@@ -3013,6 +3013,8 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
     .find((entry) => entry.kind === "subagent");
   assert.ok(task);
   assert.equal(task.status, "completed");
+  assert.equal(task.planningMode, "explicit");
+  assert.equal(Array.isArray(task.plan) && task.plan.length > 0, true);
   assert.equal(task.childSessionId, sidechainSession?.id);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /integrated the sidechain result/);
   assert.ok(selected.messages.every((message) => message.isSidechain === false));
@@ -4448,59 +4450,26 @@ test("runtime resumes from compacted context and continues after workspace reope
   assert.match(selected.messages.at(-1)?.contentText ?? "", /Resumed successfully from compacted context/);
 });
 
-test("runtime creates planned user tasks and records TaskVerify results", async () => {
+test("runtime does not auto-create visible primary tasks for ordinary turns", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
-  let turn = 0;
-
   const gateway = new ScriptedGateway((input) => {
-    turn += 1;
-    if (turn === 1) {
-      const taskId = input.prompt.queryMessages
-        .filter((message) => message.role === "system" && typeof message.content === "string")
-        .map((message) => message.content as string)
-        .join("\n")
-        .match(/Task id: (task_[a-z0-9]+)\./i)?.[1];
-      assert.ok(taskId);
-      return {
-        plan: createToolPlanFromInput(
-          "TaskVerify",
-          {
-            task_id: taskId,
-            command: `node -e "console.log('verified')"`
-          },
-          {
-            workspaceRoot
-          }
-        ),
-        turnLabel: "verify-task",
-        finishReason: "tool_calls",
-        assistantText: "Run the verification command.",
-        toolCallId: "tool_task_verify",
-        trace: {
-          request: {} as any,
-          response: {
-            finishReason: "tool_calls",
-            assistantText: "Run the verification command.",
-            selectedToolName: "TaskVerify",
-            selectedArgumentsJson: null,
-            streamed: false
-          }
-        }
-      };
-    }
-
+    const systemNotes = input.prompt.queryMessages
+      .filter((message) => message.role === "system" && typeof message.content === "string")
+      .map((message) => message.content as string)
+      .join("\n");
+    assert.doesNotMatch(systemNotes, /Task id:/);
     return {
       plan: null,
-      turnLabel: "final",
+      turnLabel: "plain-primary-response",
       finishReason: "stop",
-      assistantText: "Verified and finished.",
+      assistantText: "No explicit task needed.",
       toolCallId: null,
       trace: {
         request: {} as any,
         response: {
           finishReason: "stop",
-          assistantText: "Verified and finished.",
+          assistantText: "No explicit task needed.",
           selectedToolName: null,
           selectedArgumentsJson: null,
           streamed: false
@@ -4527,14 +4496,196 @@ test("runtime creates planned user tasks and records TaskVerify results", async 
   });
 
   const snapshot = runtime.openWorkspaceForApp(workspaceRoot);
-  const taskId = snapshot.session?.taskId;
-  assert.ok(taskId);
-  const task = snapshot.tasks.find((candidate) => candidate.id === taskId);
+  assert.equal(snapshot.session?.taskId, null);
+  assert.deepEqual(snapshot.tasks, []);
+});
+
+test("runtime supports explicit task creation and management without linking tasks to the main loop", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+
+  const gateway = new ScriptedGateway((input) => {
+    const systemNotes = input.prompt.queryMessages
+      .filter((message) => message.role === "system" && typeof message.content === "string")
+      .map((message) => message.content as string)
+      .join("\n");
+    assert.doesNotMatch(systemNotes, /Task id:/);
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskCreate")) {
+      return {
+        plan: createToolPlanFromInput(
+          "TaskCreate",
+          {
+            title: "Verification task",
+            input: "Run and record a verification command."
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "create-explicit-task",
+        finishReason: "tool_calls",
+        assistantText: "Create a visible task for tracking.",
+        toolCallId: "tool_task_create",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Create a visible task for tracking.",
+            selectedToolName: "TaskCreate",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    const transcriptText = input.prompt.queryMessages
+      .map((message) => {
+        if (typeof message.content === "string") {
+          return message.content;
+        }
+        return JSON.stringify(message.content);
+      })
+      .join("\n");
+    const taskId = transcriptText.match(/Created task (task_[a-z0-9]+)\./i)?.[1];
+    assert.ok(taskId);
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskVerify")) {
+      return {
+        plan: createToolPlanFromInput(
+          "TaskVerify",
+          {
+            task_id: taskId,
+            command: `node -e "console.log('verified')"`
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "verify-explicit-task",
+        finishReason: "tool_calls",
+        assistantText: "Record a verification run.",
+        toolCallId: "tool_task_verify",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Record a verification run.",
+            selectedToolName: "TaskVerify",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskUpdate")) {
+      return {
+        plan: createToolPlanFromInput(
+          "TaskUpdate",
+          {
+            task_id: taskId,
+            status: "completed",
+            latest_summary: "Verified and finished."
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "complete-explicit-task",
+        finishReason: "tool_calls",
+        assistantText: "Mark the explicit task completed.",
+        toolCallId: "tool_task_update",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Mark the explicit task completed.",
+            selectedToolName: "TaskUpdate",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskList")) {
+      return {
+        plan: createToolPlanFromInput(
+          "TaskList",
+          {
+            kind: "user_request"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "list-explicit-tasks",
+        finishReason: "tool_calls",
+        assistantText: "List visible tasks.",
+        toolCallId: "tool_task_list",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "List visible tasks.",
+            selectedToolName: "TaskList",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "explicit-task-finished",
+      finishReason: "stop",
+      assistantText: "Tracked the work with explicit tasks only.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Tracked the work with explicit tasks only.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Track this as an explicit task instead of auto-linking a primary task."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const snapshot = runtime.openWorkspaceForApp(workspaceRoot);
+  assert.equal(snapshot.session?.taskId, null);
+  assert.equal(snapshot.tasks.length, 1);
+  const task = snapshot.tasks[0];
   assert.ok(task);
+  assert.equal(task?.planningMode, "explicit");
   assert.equal(task?.status, "completed");
   assert.equal(task?.phase, "completed");
   assert.equal(task?.verification.status, "passed");
-  assert.equal(task?.plan[2]?.status, "completed");
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const taskListResult = selected.messages.find(
+    (message) => message.role === "tool" && message.kind === "tool_result" && message.contentJson?.toolName === "TaskList"
+  );
+  const listedTasks = (taskListResult?.contentJson as { llmContent?: { tasks?: Array<{ id: string }> } | null } | undefined)?.llmContent?.tasks ?? [];
+  assert.equal(listedTasks.length, 1);
+  assert.equal(listedTasks[0]?.id, task?.id);
 });
 
 test("runtime executes due automations and records automation runs", async () => {
