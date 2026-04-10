@@ -53,6 +53,9 @@ test("WebFetchTool returns extracted content from the python sidecar client", as
     },
     async deleteSession() {
       return true;
+    },
+    async listCapabilities() {
+      return [];
     }
   };
 

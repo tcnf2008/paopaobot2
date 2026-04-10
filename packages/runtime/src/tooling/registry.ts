@@ -14,6 +14,7 @@ import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
 import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
+import { TaskVerifyTool } from "./tools/TaskVerifyTool.ts";
 import { SkillListTool } from "./tools/SkillListTool.ts";
 import { SkillLoadTool } from "./tools/SkillLoadTool.ts";
 import { SkillRunTool } from "./tools/SkillRunTool.ts";
@@ -48,6 +49,7 @@ const runtimeTools = [
   WebSearchTool,
   SubagentTool,
   TaskReadTool,
+  TaskVerifyTool,
   TaskCancelTool,
   SkillListTool,
   SkillLoadTool,

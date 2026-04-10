@@ -21,6 +21,7 @@ export type ToolName =
   | "MemoryConsolidate"
   | "Subagent"
   | "TaskRead"
+  | "TaskVerify"
   | "TaskCancel"
   | "SkillList"
   | "SkillLoad"
@@ -45,6 +46,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemoryConsolidate",
   "Subagent",
   "TaskRead",
+  "TaskVerify",
   "TaskCancel",
   "SkillList",
   "SkillLoad",
@@ -104,6 +106,46 @@ export type TaskStatus =
 
 export type TaskKind = "user_request" | "subagent";
 
+export type TaskPhase =
+  | "planning"
+  | "executing"
+  | "verifying"
+  | "completed"
+  | "blocked";
+
+export type TaskPlanStepStatus = "pending" | "in_progress" | "completed" | "blocked";
+
+export type TaskPlanStepSnapshot = {
+  id: string;
+  title: string;
+  description: string | null;
+  status: TaskPlanStepStatus;
+  acceptanceCriteria: string[];
+  notes: string | null;
+  updatedAt: string;
+};
+
+export type TaskVerificationStatus = "not_run" | "passed" | "failed";
+
+export type TaskVerificationCheckSnapshot = {
+  id: string;
+  label: string;
+  command: string;
+  status: TaskVerificationStatus;
+  exitCode: number | null;
+  summary: string | null;
+  lastRunAt: string | null;
+};
+
+export type TaskVerificationSnapshot = {
+  status: TaskVerificationStatus;
+  strategy: "none" | "manual" | "command";
+  attempts: number;
+  lastRunAt: string | null;
+  summary: string | null;
+  checks: TaskVerificationCheckSnapshot[];
+};
+
 export type TaskSnapshot = {
   id: string;
   workspaceId: string;
@@ -113,9 +155,68 @@ export type TaskSnapshot = {
   kind: TaskKind;
   title: string;
   input: string;
+  phase: TaskPhase;
+  plan: TaskPlanStepSnapshot[];
+  verification: TaskVerificationSnapshot;
   latestSummary: string | null;
   status: TaskStatus;
   errorText: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AutomationKind = "cron" | "heartbeat";
+
+export type AutomationStatus = "active" | "paused";
+
+export type AutomationSessionStrategy = "new_session" | "reuse_latest";
+
+export type AutomationScheduleSnapshot =
+  | {
+      kind: "cron";
+      intervalMinutes: number;
+    }
+  | {
+      kind: "heartbeat";
+      intervalMinutes: number;
+    };
+
+export type AutomationSnapshot = {
+  id: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  name: string;
+  prompt: string;
+  kind: AutomationKind;
+  status: AutomationStatus;
+  sessionStrategy: AutomationSessionStrategy;
+  schedule: AutomationScheduleSnapshot;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type AutomationRunStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type AutomationRunSnapshot = {
+  id: string;
+  automationId: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  sessionId: string | null;
+  taskId: string | null;
+  trigger: "scheduled" | "manual";
+  status: AutomationRunStatus;
+  summary: string | null;
+  errorText: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };

@@ -52,10 +52,29 @@ export const TaskReadTool = buildTool({
       `# ${task.title}`,
       `task_id: ${task.id}`,
       `status: ${task.status}`,
+      `phase: ${task.phase}`,
       `kind: ${task.kind}`,
       task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,
       task.errorText ? `error: ${task.errorText}` : null,
+      task.plan.length > 0 ? "" : null,
+      task.plan.length > 0 ? "## Plan" : null,
+      task.plan.length > 0
+        ? task.plan
+            .map((step, index) =>
+              `${index + 1}. [${step.status}] ${step.title}${step.notes ? ` - ${step.notes}` : ""}`
+            )
+            .join("\n")
+        : null,
+      task.verification.summary ? "" : null,
+      task.verification.summary ? "## Verification" : null,
+      task.verification.summary
+        ? [
+            `status: ${task.verification.status}`,
+            `attempts: ${task.verification.attempts}`,
+            task.verification.summary
+          ].join("\n")
+        : null,
       subagentMetadata?.handoff ? "" : null,
       subagentMetadata?.handoff ? "## Subagent Handoff" : null,
       subagentMetadata?.handoff ? JSON.stringify(subagentMetadata.handoff, null, 2) : null

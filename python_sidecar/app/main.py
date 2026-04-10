@@ -20,6 +20,7 @@ async def health() -> dict:
         "service": "paopao-python-sidecar",
         "protocol_version": PROTOCOL_VERSION,
         "capabilities": registry.list_capabilities(),
+        "capability_manifests": [manifest.__dict__ for manifest in registry.list_capability_manifests()],
         "session_support": {
             "enabled": True,
             "transport": "in_memory",
@@ -31,7 +32,7 @@ async def health() -> dict:
 async def list_capabilities() -> dict:
     return {
         "ok": True,
-        "capabilities": registry.list_capabilities(),
+        "capabilities": [manifest.__dict__ for manifest in registry.list_capability_manifests()],
     }
 
 

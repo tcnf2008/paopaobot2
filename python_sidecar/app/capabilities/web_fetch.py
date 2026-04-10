@@ -24,6 +24,10 @@ class WebFetchRequest(BaseModel):
 class WebFetchCapability:
     name = "web.fetch"
     provider = "hybrid_readability_bs4"
+    description = "Fetches a public web page and extracts readable markdown/text for article, technical doc, or portal layouts."
+    session_mode = "stateless"
+    session_type = None
+    tags = ["web", "fetch", "document"]
     request_model = WebFetchRequest
 
     async def handle(self, payload: WebFetchRequest, session: SidecarSession | None = None) -> dict:

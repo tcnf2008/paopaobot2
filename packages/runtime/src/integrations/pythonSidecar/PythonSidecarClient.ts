@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import type {
+  PythonCapabilityManifest,
   PythonCapabilityRequestEnvelope,
   PythonCapabilityResponse,
   PythonSidecarHealthResponse,
@@ -109,5 +110,21 @@ export class PythonSidecarClient implements PythonSidecarClientLike {
       method: "DELETE"
     });
     return response.ok;
+  }
+
+  async listCapabilities(): Promise<PythonCapabilityManifest[]> {
+    const baseUrl = await this.options.manager.getBaseUrl();
+    const response = await fetch(`${baseUrl}/capabilities`, {
+      headers: {
+        Accept: "application/json"
+      }
+    });
+    if (!response.ok) {
+      throw new Error("Python sidecar failed to list capabilities.");
+    }
+    const payload = await response.json() as {
+      capabilities?: PythonCapabilityManifest[];
+    };
+    return payload.capabilities ?? [];
   }
 }

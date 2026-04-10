@@ -48,6 +48,22 @@ export class StorageLayout {
     return path.join(this.options.dataRoot, "workspace-registry.json");
   }
 
+  getAutomationsDir(): string {
+    return path.join(this.options.dataRoot, "automations");
+  }
+
+  getAutomationPath(automationId: string): string {
+    return path.join(this.getAutomationsDir(), `${automationId}.json`);
+  }
+
+  getAutomationRunsDir(automationId: string): string {
+    return path.join(this.getAutomationsDir(), automationId, "runs");
+  }
+
+  getAutomationRunPath(automationId: string, runId: string): string {
+    return path.join(this.getAutomationRunsDir(automationId), `${runId}.json`);
+  }
+
   getSkillsDir(): string {
     return path.join(this.options.dataRoot, "skills");
   }

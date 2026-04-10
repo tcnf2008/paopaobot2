@@ -1,11 +1,18 @@
 import fs from "node:fs";
 import type {
   TaskKind,
+  TaskPhase,
+  TaskPlanStepSnapshot,
   TaskSnapshot,
-  TaskStatus
+  TaskStatus,
+  TaskVerificationSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
+import {
+  createInitialTaskPlan,
+  createInitialVerification
+} from "../planning/taskPlan.ts";
 
 type TaskStoreOptions = {
   createId: (prefix: string) => string;
@@ -27,11 +34,36 @@ type UpdateTaskInput = {
   childSessionId?: string | null;
   latestSummary?: string | null;
   status?: TaskStatus;
+  phase?: TaskPhase;
+  plan?: TaskPlanStepSnapshot[];
+  verification?: TaskVerificationSnapshot;
   errorText?: string | null;
 };
 
 export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
+
+  private normalizeTask(task: TaskSnapshot): TaskSnapshot {
+    if (task.phase && task.plan && task.verification) {
+      return task;
+    }
+
+    return {
+      ...task,
+      phase: task.phase ?? (task.status === "completed"
+        ? "completed"
+        : task.status === "failed" || task.status === "cancelled" || task.status === "abandoned"
+          ? "blocked"
+          : "planning"),
+      plan: task.plan ?? createInitialTaskPlan({
+        kind: task.kind,
+        title: task.title,
+        prompt: task.input,
+        nowIso: task.updatedAt
+      }),
+      verification: task.verification ?? createInitialVerification()
+    };
+  }
 
   private deleteTaskFile(rootPath: string, task: TaskSnapshot): void {
     const resolvedPath = this.options.storageLayout.resolveTaskPath(rootPath, task.sessionId, task.id);
@@ -51,6 +83,14 @@ export class TaskStore {
       kind: input.kind,
       title: input.title.trim() || "Task",
       input: input.input.trim(),
+      phase: "planning",
+      plan: createInitialTaskPlan({
+        kind: input.kind,
+        title: input.title.trim() || "Task",
+        prompt: input.input.trim(),
+        nowIso: now
+      }),
+      verification: createInitialVerification(),
       latestSummary: null,
       status: "pending",
       errorText: null,
@@ -80,7 +120,7 @@ export class TaskStore {
       return null;
     }
 
-    return JSON.parse(fs.readFileSync(taskPath, "utf8")) as TaskSnapshot;
+    return this.normalizeTask(JSON.parse(fs.readFileSync(taskPath, "utf8")) as TaskSnapshot);
   }
 
   listTasks(rootPath: string): TaskSnapshot[] {
@@ -99,9 +139,9 @@ export class TaskStore {
           if (!fileName.endsWith(".json")) {
             continue;
           }
-          const task = JSON.parse(
+          const task = this.normalizeTask(JSON.parse(
             fs.readFileSync(`${tasksDir}/${fileName}`, "utf8")
-          ) as TaskSnapshot;
+          ) as TaskSnapshot);
           tasks.set(task.id, task);
         }
       }
@@ -113,9 +153,9 @@ export class TaskStore {
         if (!fileName.endsWith(".json")) {
           continue;
         }
-        const task = JSON.parse(
-          fs.readFileSync(`${legacyTasksDir}/${fileName}`, "utf8")
-        ) as TaskSnapshot;
+          const task = this.normalizeTask(JSON.parse(
+            fs.readFileSync(`${legacyTasksDir}/${fileName}`, "utf8")
+          ) as TaskSnapshot);
         if (!tasks.has(task.id)) {
           tasks.set(task.id, task);
         }
@@ -138,6 +178,9 @@ export class TaskStore {
       latestSummary:
         update.latestSummary === undefined ? current.latestSummary : update.latestSummary,
       status: update.status ?? current.status,
+      phase: update.phase ?? current.phase,
+      plan: update.plan ?? current.plan,
+      verification: update.verification ?? current.verification,
       errorText: update.errorText === undefined ? current.errorText : update.errorText,
       updatedAt: this.options.nowIso()
     };

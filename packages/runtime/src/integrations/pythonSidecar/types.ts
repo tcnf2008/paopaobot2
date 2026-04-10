@@ -16,9 +16,22 @@ export type PythonSidecarHealthResponse = {
   service: string;
   protocol_version: string;
   capabilities: string[];
+  capability_manifests: PythonCapabilityManifest[];
   session_support: {
     enabled: boolean;
     transport: "in_memory";
+  };
+};
+
+export type PythonCapabilityManifest = {
+  name: string;
+  description: string;
+  provider: string;
+  input_schema: Record<string, unknown>;
+  tags: string[];
+  session: {
+    mode: "stateless" | "optional" | "required";
+    session_type: string | null;
   };
 };
 
@@ -94,4 +107,5 @@ export interface PythonSidecarClientLike {
   }): Promise<PythonSidecarSessionSnapshot>;
   getSession(sessionId: string): Promise<PythonSidecarSessionSnapshot | null>;
   deleteSession(sessionId: string): Promise<boolean>;
+  listCapabilities(): Promise<PythonCapabilityManifest[]>;
 }

@@ -62,6 +62,7 @@ import type {
   QueryLoopResumeReason,
   QueryLoopTurnEvaluation
 } from "./types.ts";
+import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
 
 type QueryLoopOptions = {
   modelGateway: ModelGateway;
@@ -1060,10 +1061,18 @@ export class QueryLoop {
     if (activeTask) {
       notes.push(
         [
+          `Task id: ${activeTask.id}.`,
           `Task kind: ${activeTask.kind}.`,
           `Task status: ${activeTask.status}.`,
+          `Task phase: ${activeTask.phase}.`,
           `Task input: ${activeTask.input}.`,
-          activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null
+          activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null,
+          activeTask.plan.length > 0
+            ? `Task plan: ${activeTask.plan.map((step) => `[${step.status}] ${step.title}`).join(" | ")}.`
+            : null,
+          activeTask.verification.summary
+            ? `Task verification: ${activeTask.verification.status}. ${activeTask.verification.summary}.`
+            : null
         ]
           .filter(Boolean)
           .join(" ")
@@ -1415,9 +1424,24 @@ export class QueryLoop {
       : null;
 
     if (linkedTask && !["cancelled", "abandoned"].includes(linkedTask.status)) {
+      const phase =
+        status === "error"
+          ? "blocked"
+          : linkedTask.verification.status === "passed"
+            ? "completed"
+            : status === "waiting_user"
+              ? "blocked"
+              : "executing";
       const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId!, {
         latestSummary: finalAssistant?.contentText ?? null,
         status: status === "error" ? "failed" : status === "idle" ? "completed" : "running",
+        phase,
+        plan: updateTaskPlanForPhase({
+          plan: linkedTask.plan,
+          phase,
+          nowIso: new Date().toISOString(),
+          note: finalAssistant?.contentText ?? null
+        }),
         errorText: status === "error" ? finalAssistant?.contentText ?? "Task failed." : null
       });
       this.options.onTaskUpdated(workspace.id, task);

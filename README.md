@@ -11,6 +11,13 @@ l# paopaobot
 
 ## 架构文档
 
+- [Claude Code 核心架构与设计分析](./ccDesgin.md)
+- [Claude Code 记忆机制调研](./ccMemory.md)
+- [Claude Code 上下文压缩机制调研](./ccContextCompact.md)
+- [Skill 体系设计](./docs/skill-system-design.md)
+- [多 Workspace / Session 侧边栏升级方案](./docs/sidebar-workspace-session-redesign.md)
+- [通用智能助理 Agent 路线图](./docs/agent-roadmap.md)
+
 
 ## 可供参考的claude code 源码
 

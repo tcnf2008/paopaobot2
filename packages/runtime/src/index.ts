@@ -10,6 +10,9 @@ import type {
   ActiveSkillSnapshot,
   AppSettings,
   AppStateSnapshot,
+  AutomationRunSnapshot,
+  AutomationSessionStrategy,
+  AutomationSnapshot,
   BrowserSessionSnapshot,
   CancelSessionInput,
   CloseWorkspaceInput,
@@ -55,6 +58,7 @@ import { StorageLayout } from "./persistence/storageLayout.ts";
 import { SubagentStore } from "./persistence/SubagentStore.ts";
 import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
+import { AutomationStore } from "./persistence/AutomationStore.ts";
 import { AppSettingsStore } from "./persistence/AppSettingsStore.ts";
 import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
@@ -75,6 +79,8 @@ import {
   SkillUsageStore
 } from "./skills/index.ts";
 import { BrowserSessionManager } from "./browser/index.ts";
+import type { PythonCapabilityManifest } from "./integrations/pythonSidecar/types.ts";
+import { updateTaskPlanForPhase } from "./planning/taskPlan.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -96,6 +102,7 @@ type WorkspaceCache = {
 
 const APP_DIR_NAME = ".paopao";
 const execFileAsync = promisify(execFile);
+const AUTOMATION_TICK_INTERVAL_MS = 30_000;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -107,6 +114,14 @@ function createId(prefix: string): string {
 
 function workspaceIdFromRoot(rootPath: string): string {
   return `ws_${createHash("sha1").update(rootPath).digest("hex").slice(0, 16)}`;
+}
+
+function deriveTaskTitleFromPrompt(prompt: string): string {
+  const normalized = prompt.trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return "User request";
+  }
+  return normalized.length > 72 ? `${normalized.slice(0, 69).trimEnd()}...` : normalized;
 }
 
 function loadRuntimeEnv(repoRoot?: string): void {
@@ -156,6 +171,8 @@ export class PaopaoRuntime {
 
   private readonly workspaceRegistryStore: WorkspaceRegistryStore;
 
+  private readonly automationStore: AutomationStore;
+
   private readonly skillCatalogService: SkillCatalogService;
 
   private readonly skillLoader: SkillLoader;
@@ -174,7 +191,11 @@ export class PaopaoRuntime {
 
   private readonly runningSessions = new Set<string>();
 
+  private readonly runningAutomationIds = new Set<string>();
+
   private readonly cancelledSessions = new Map<string, string>();
+
+  private readonly automationTicker: NodeJS.Timeout;
 
   constructor(options: RuntimeOptions = {}) {
     loadRuntimeEnv(options.repoRoot);
@@ -216,6 +237,11 @@ export class PaopaoRuntime {
     });
     this.workspaceRegistryStore = new WorkspaceRegistryStore({
       path: storageLayout.getWorkspaceRegistryPath()
+    });
+    this.automationStore = new AutomationStore({
+      createId,
+      nowIso,
+      storageLayout
     });
     this.skillFeedbackStore = new SkillFeedbackStore({
       storageLayout,
@@ -587,6 +613,13 @@ export class PaopaoRuntime {
       },
       "Runtime initialized"
     );
+
+    this.automationTicker = setInterval(() => {
+      void this.runDueAutomations().catch((error) => {
+        this.logger.warn({ err: error }, "Automation tick failed");
+      });
+    }, AUTOMATION_TICK_INTERVAL_MS);
+    this.automationTicker.unref?.();
   }
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
@@ -979,6 +1012,49 @@ export class PaopaoRuntime {
     return this.appSettingsStore.write(input);
   }
 
+  createAutomation(input: {
+    workspaceId: string;
+    name: string;
+    prompt: string;
+    kind?: AutomationSnapshot["kind"];
+    intervalMinutes: number;
+    sessionStrategy?: AutomationSessionStrategy;
+  }): AutomationSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    return this.automationStore.createAutomation({
+      workspaceId: input.workspaceId,
+      workspaceRoot,
+      name: input.name,
+      prompt: input.prompt,
+      kind: input.kind ?? "heartbeat",
+      intervalMinutes: input.intervalMinutes,
+      sessionStrategy: input.sessionStrategy ?? "new_session"
+    });
+  }
+
+  listAutomations(input?: { workspaceId?: string | null }): AutomationSnapshot[] {
+    const workspaceId = input?.workspaceId ?? null;
+    return this.automationStore
+      .listAutomations()
+      .filter((automation) => !workspaceId || automation.workspaceId === workspaceId);
+  }
+
+  listAutomationRuns(input: { automationId: string }): AutomationRunSnapshot[] {
+    return this.automationStore.listRuns(input.automationId);
+  }
+
+  async triggerAutomationNow(automationId: string): Promise<AutomationRunSnapshot> {
+    const automation = this.automationStore.getAutomation(automationId);
+    if (!automation) {
+      throw new Error(`Automation not found: ${automationId}`);
+    }
+    return await this.executeAutomation(automation, "manual");
+  }
+
+  async listCapabilityManifests(): Promise<PythonCapabilityManifest[]> {
+    return await this.pythonSidecarClient.listCapabilities();
+  }
+
   getOpenWorkspaceRoot(workspaceId: string): string | null {
     return this.resolveWorkspaceRoot(workspaceId);
   }
@@ -987,6 +1063,7 @@ export class PaopaoRuntime {
     workspaceId: string;
     sessionId: string;
     content: string;
+    awaitCompletion?: boolean;
   }): Promise<SendMessageResult> {
     const content = input.content.trim();
     if (!content) {
@@ -1003,6 +1080,44 @@ export class PaopaoRuntime {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
 
+    let effectiveSession = session;
+    if (session.kind === "primary") {
+      const activeTask = session.taskId ? this.taskStore.getTask(workspaceRoot, session.taskId) : null;
+      if (!activeTask || ["completed", "failed", "cancelled", "abandoned"].includes(activeTask.status)) {
+        const task = this.taskStore.createTask(workspaceRoot, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          kind: "user_request",
+          title: deriveTaskTitleFromPrompt(content),
+          input: content
+        });
+        this.emitTaskUpdated(input.workspaceId, task);
+        effectiveSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+          taskId: task.id
+        });
+        this.upsertCachedSession(input.workspaceId, effectiveSession);
+        this.emitEvent({
+          eventType: "session.updated",
+          workspaceId: input.workspaceId,
+          payload: { session: effectiveSession }
+        });
+      } else {
+        const nextTask = this.taskStore.updateTask(workspaceRoot, activeTask.id, {
+          status: "running",
+          phase: "planning",
+          latestSummary: content,
+          errorText: null,
+          plan: updateTaskPlanForPhase({
+            plan: activeTask.plan,
+            phase: "planning",
+            nowIso: nowIso(),
+            note: content
+          })
+        });
+        this.emitTaskUpdated(input.workspaceId, nextTask);
+      }
+    }
+
     const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
       status: session.status === "waiting_user" ? "retrying" : "querying_model"
     });
@@ -1016,8 +1131,8 @@ export class PaopaoRuntime {
       role: "user",
       kind: "text",
       contentText: content,
-      isSidechain: session.kind === "sidechain",
-      taskId: session.taskId,
+      isSidechain: effectiveSession.kind === "sidechain",
+      taskId: effectiveSession.taskId,
       promptId: createId("prompt")
     });
     const updatedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
@@ -1042,13 +1157,18 @@ export class PaopaoRuntime {
       }
     });
 
-    void this.runSession({
+    const runPromise = this.runSession({
       workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
       sessionId: input.sessionId,
       initialUserPrompt: content,
       promptId: message.promptId ?? createId("prompt"),
       resumeReason: "fresh_user_message"
     });
+    if (input.awaitCompletion) {
+      await runPromise;
+    } else {
+      void runPromise;
+    }
 
     return {
       session: updatedSession,
@@ -1850,6 +1970,90 @@ export class PaopaoRuntime {
       await this.queryLoop.run(input);
     } finally {
       this.runningSessions.delete(input.sessionId);
+    }
+  }
+
+  async runDueAutomations(referenceIso = nowIso()): Promise<AutomationRunSnapshot[]> {
+    const dueAutomations = this.automationStore.listDueAutomations(referenceIso);
+    const runs: AutomationRunSnapshot[] = [];
+    for (const automation of dueAutomations) {
+      if (this.runningAutomationIds.has(automation.id)) {
+        continue;
+      }
+      runs.push(await this.executeAutomation(automation, "scheduled", referenceIso));
+    }
+    return runs;
+  }
+
+  private async executeAutomation(
+    automation: AutomationSnapshot,
+    trigger: AutomationRunSnapshot["trigger"],
+    referenceIso = nowIso()
+  ): Promise<AutomationRunSnapshot> {
+    this.runningAutomationIds.add(automation.id);
+    this.automationStore.markAutomationRunScheduled(automation.id, referenceIso);
+    let run = this.automationStore.createRun({
+      automationId: automation.id,
+      workspaceId: automation.workspaceId,
+      workspaceRoot: automation.workspaceRoot,
+      trigger
+    });
+    try {
+      run = this.automationStore.updateRun(automation.id, run.id, {
+        status: "running",
+        startedAt: nowIso()
+      });
+
+      const workspace = this.sessionStore.upsertWorkspace(automation.workspaceRoot);
+      this.ensureWorkspaceCache(automation.workspaceRoot);
+      let session = automation.sessionStrategy === "reuse_latest"
+        ? this.sessionStore.getOrCreateLatestSession(workspace)
+        : this.sessionStore.createSession(workspace, {
+            title: `Automation: ${automation.name}`
+          });
+
+      this.upsertCachedSession(workspace.id, session);
+      if (automation.sessionStrategy === "new_session") {
+        this.setCachedCurrentSessionId(workspace.id, session.id);
+      }
+
+      const sendResult = await this.appendUserMessageAndRun({
+        workspaceId: workspace.id,
+        sessionId: session.id,
+        content: automation.prompt,
+        awaitCompletion: true
+      });
+      session = this.sessionStore.getSession(automation.workspaceRoot, session.id) ?? session;
+      const task = session.taskId ? this.taskStore.getTask(automation.workspaceRoot, session.taskId) : null;
+      const messages = this.transcriptStore.listMessages(automation.workspaceRoot, session.id);
+      const summary =
+        task?.latestSummary ??
+        [...messages]
+          .reverse()
+          .find((message) => message.role === "assistant" && ["text", "status", "error"].includes(message.kind))
+          ?.contentText ??
+        sendResult.message.contentText;
+
+      run = this.automationStore.updateRun(automation.id, run.id, {
+        sessionId: session.id,
+        taskId: task?.id ?? null,
+        status: session.status === "error" ? "failed" : "completed",
+        summary,
+        errorText: session.status === "error" ? summary : null,
+        completedAt: nowIso()
+      });
+      return run;
+    } catch (error) {
+      const errorText = error instanceof Error ? error.message : "Automation run failed.";
+      run = this.automationStore.updateRun(automation.id, run.id, {
+        status: "failed",
+        errorText,
+        summary: errorText,
+        completedAt: nowIso()
+      });
+      return run;
+    } finally {
+      this.runningAutomationIds.delete(automation.id);
     }
   }
 

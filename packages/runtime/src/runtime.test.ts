@@ -3001,12 +3001,17 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   const taskFiles = fs.readdirSync(taskDirCandidates[0]!);
   assert.ok(taskFiles.length > 0);
 
-  const task = JSON.parse(
-    fs.readFileSync(
-      path.join(taskDirCandidates[0]!, taskFiles[0]),
-      "utf8"
+  const task = taskFiles
+    .map((fileName) =>
+      JSON.parse(
+        fs.readFileSync(
+          path.join(taskDirCandidates[0]!, fileName),
+          "utf8"
+        )
+      )
     )
-  );
+    .find((entry) => entry.kind === "subagent");
+  assert.ok(task);
   assert.equal(task.status, "completed");
   assert.equal(task.childSessionId, sidechainSession?.id);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /integrated the sidechain result/);
@@ -4441,4 +4446,185 @@ test("runtime resumes from compacted context and continues after workspace reope
   assert.equal(sawCompactedPrompt, true);
   assert.equal(sawCompactionPrelude, true);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /Resumed successfully from compacted context/);
+});
+
+test("runtime creates planned user tasks and records TaskVerify results", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  let turn = 0;
+
+  const gateway = new ScriptedGateway((input) => {
+    turn += 1;
+    if (turn === 1) {
+      const taskId = input.prompt.queryMessages
+        .filter((message) => message.role === "system" && typeof message.content === "string")
+        .map((message) => message.content as string)
+        .join("\n")
+        .match(/Task id: (task_[a-z0-9]+)\./i)?.[1];
+      assert.ok(taskId);
+      return {
+        plan: createToolPlanFromInput(
+          "TaskVerify",
+          {
+            task_id: taskId,
+            command: `node -e "console.log('verified')"`
+          },
+          {
+            workspaceRoot
+          }
+        ),
+        turnLabel: "verify-task",
+        finishReason: "tool_calls",
+        assistantText: "Run the verification command.",
+        toolCallId: "tool_task_verify",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Run the verification command.",
+            selectedToolName: "TaskVerify",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "final",
+      finishReason: "stop",
+      assistantText: "Verified and finished.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Verified and finished.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Make sure the workspace can pass a verification command."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const snapshot = runtime.openWorkspaceForApp(workspaceRoot);
+  const taskId = snapshot.session?.taskId;
+  assert.ok(taskId);
+  const task = snapshot.tasks.find((candidate) => candidate.id === taskId);
+  assert.ok(task);
+  assert.equal(task?.status, "completed");
+  assert.equal(task?.phase, "completed");
+  assert.equal(task?.verification.status, "passed");
+  assert.equal(task?.plan[2]?.status, "completed");
+});
+
+test("runtime executes due automations and records automation runs", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+
+  const gateway = new ScriptedGateway(() => ({
+    plan: null,
+    turnLabel: "automation-final",
+    finishReason: "stop",
+    assistantText: "Automation completed.",
+    toolCallId: null,
+    trace: {
+      request: {} as any,
+      response: {
+        finishReason: "stop",
+        assistantText: "Automation completed.",
+        selectedToolName: null,
+        selectedArgumentsJson: null,
+        streamed: false
+      }
+    }
+  }));
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  const automation = runtime.createAutomation({
+    workspaceId: opened.workspace.id,
+    name: "Heartbeat check",
+    prompt: "Summarize the current workspace status.",
+    kind: "heartbeat",
+    intervalMinutes: 1
+  });
+
+  const runs = await runtime.runDueAutomations("2099-01-01T00:00:00.000Z");
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]?.status, "completed");
+  assert.equal(runs[0]?.automationId, automation.id);
+
+  const persistedRuns = runtime.listAutomationRuns({ automationId: automation.id });
+  assert.equal(persistedRuns.length, 1);
+  assert.equal(persistedRuns[0]?.status, "completed");
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: persistedRuns[0]!.sessionId!
+  });
+  assert.ok(selected.messages.some((message) => message.role === "user" && message.contentText.includes("Summarize the current workspace status.")));
+});
+
+test("runtime exposes python sidecar capability manifests", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const pythonSidecarClient = {
+    async callCapability() {
+      throw new Error("not used");
+    },
+    async createSession() {
+      throw new Error("not used");
+    },
+    async getSession() {
+      return null;
+    },
+    async deleteSession() {
+      return true;
+    },
+    async listCapabilities() {
+      return [
+        {
+          name: "web.fetch",
+          description: "Fetch a public page.",
+          provider: "test-provider",
+          input_schema: {
+            type: "object"
+          },
+          tags: ["web"],
+          session: {
+            mode: "stateless" as const,
+            session_type: null
+          }
+        }
+      ];
+    }
+  };
+
+  const runtime = createPaopaoRuntime({
+    dataRoot,
+    pythonSidecarClient
+  });
+  const manifests = await runtime.listCapabilityManifests();
+  assert.equal(manifests.length, 1);
+  assert.equal(manifests[0]?.name, "web.fetch");
+  assert.equal(manifests[0]?.provider, "test-provider");
 });

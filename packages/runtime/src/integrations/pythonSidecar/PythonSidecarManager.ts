@@ -210,5 +210,8 @@ export class PythonSidecarManager {
     if (!payload.capabilities.includes("web.fetch")) {
       throw new Error("Python sidecar is missing required capability web.fetch.");
     }
+    if (!payload.capability_manifests.some((manifest) => manifest.name === "web.fetch")) {
+      throw new Error("Python sidecar is missing required manifest for web.fetch.");
+    }
   }
 }
