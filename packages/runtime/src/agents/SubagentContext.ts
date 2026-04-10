@@ -1,4 +1,5 @@
 import type { SessionSnapshot, TranscriptMessageSnapshot, WorkspaceSnapshot } from "@paopao/shared";
+import type { AgentDefinition } from "./AgentRegistry.ts";
 import type { SessionMemoryStore } from "../persistence/SessionMemoryStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { TranscriptStore } from "../persistence/TranscriptStore.ts";
@@ -12,6 +13,13 @@ export type SubagentInitialMessage = {
   breakParentChain?: boolean;
 };
 
+export type SubagentDelegationEnvelope = {
+  prompt: string;
+  reason?: string;
+  expectedOutput?: string;
+  acceptanceCriteria?: string[];
+};
+
 function renderTranscriptMessage(message: TranscriptMessageSnapshot): string {
   const toolName = typeof message.contentJson?.toolName === "string"
     ? ` ${message.contentJson.toolName}`
@@ -23,30 +31,52 @@ function renderTranscriptMessage(message: TranscriptMessageSnapshot): string {
 export function buildSubagentContextMessage(input: {
   workspace: WorkspaceSnapshot;
   parentSession: SessionSnapshot;
+  agentDefinition: AgentDefinition;
+  delegation: SubagentDelegationEnvelope;
   contextMode: SubagentContextMode;
   transcriptStore: TranscriptStore;
   sessionMemoryStore: SessionMemoryStore;
   taskStore: TaskStore;
 }): SubagentInitialMessage | null {
-  if (input.contextMode === "none") {
-    return null;
-  }
-
-  const sessionMemory = input.sessionMemoryStore.readMemory(input.workspace.rootPath, input.parentSession.id);
-  const compaction = input.transcriptStore.readCompaction(input.workspace.rootPath, input.parentSession.id);
+  const sessionMemory = input.contextMode === "none"
+    ? null
+    : input.sessionMemoryStore.readMemory(input.workspace.rootPath, input.parentSession.id);
+  const compaction = input.contextMode === "none"
+    ? null
+    : input.transcriptStore.readCompaction(input.workspace.rootPath, input.parentSession.id);
   const activeTask = input.parentSession.taskId
     ? input.taskStore.getTask(input.workspace.rootPath, input.parentSession.taskId)
     : null;
-  const parentMessages = input.transcriptStore.listMessages(input.workspace.rootPath, input.parentSession.id);
+  const parentMessages = input.contextMode === "none"
+    ? []
+    : input.transcriptStore.listMessages(input.workspace.rootPath, input.parentSession.id);
   const includeRecent = input.contextMode === "recent" || input.contextMode === "fork";
   const transcriptSlice = includeRecent
     ? input.contextMode === "fork"
       ? parentMessages.slice(-48)
       : parentMessages.slice(-12)
     : [];
+  const delegationSection = [
+    "## 委派 Briefing",
+    `agent_type: ${input.agentDefinition.agentType}`,
+    `read_only: ${input.agentDefinition.readOnly ? "yes" : "no"}`,
+    `goal: ${input.delegation.prompt}`,
+    input.delegation.reason ? `reason: ${input.delegation.reason}` : null,
+    input.delegation.expectedOutput ? `expected_output: ${input.delegation.expectedOutput}` : null,
+    input.delegation.acceptanceCriteria?.length
+      ? ["acceptance_criteria:", ...input.delegation.acceptanceCriteria.map((item) => `- ${item}`)].join("\n")
+      : null,
+    input.agentDefinition.outputContract?.length
+      ? ["output_contract:", ...input.agentDefinition.outputContract.map((item) => `- ${item}`)].join("\n")
+      : null
+  ]
+    .filter(Boolean)
+    .join("\n");
   const sections = [
     `父 Session：${input.parentSession.id}`,
     `上下文模式：${input.contextMode}`,
+    "",
+    delegationSection,
     activeTask
       ? ["", "## 当前任务", `status: ${activeTask.status}`, `input: ${activeTask.input}`, activeTask.latestSummary ? `summary: ${activeTask.latestSummary}` : null]
         .filter(Boolean)

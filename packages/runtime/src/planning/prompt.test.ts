@@ -77,19 +77,71 @@ test("buildQueryTurnPrompt includes task management guidance for explicit task t
   assert.match(prompt.systemPrompt, /TaskVerify 记录的是验收证据，不自动替代 completed 决策/);
 });
 
+test("buildQueryTurnPrompt includes subagent delegation guidance when Subagent is available", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Subagent delegation prompt"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /# Subagent 委派策略/);
+  assert.match(prompt.systemPrompt, /不要把理解责任外包出去/);
+  assert.match(prompt.systemPrompt, /background subagent 未完成前/);
+  assert.match(prompt.systemPrompt, /planner: /);
+  assert.match(prompt.systemPrompt, /verifier: /);
+});
+
 test("delegated agent prompts preserve web sourcing guidance", () => {
   assert.match(
     getAgentDefinition("general-purpose").systemPrompt,
-    /优先使用权威来源，并汇报你依赖的具体 URL/
+    /优先权威来源，并汇报依赖的具体 URL/
   );
   assert.match(
     getAgentDefinition("explorer").systemPrompt,
-    /优先官方文档，并给出重要结论背后的精确 URL/
+    /优先官方文档，并给出关键结论背后的精确 URL/
   );
   assert.match(
     getAgentDefinition("worker").systemPrompt,
     /用 WebSearch\/WebFetch 进行核实，并注明使用过的具体来源/
   );
+  assert.match(
+    getAgentDefinition("planner").systemPrompt,
+    /只读的规划 agent/
+  );
+  assert.match(
+    getAgentDefinition("verifier").systemPrompt,
+    /读代码不是验证/
+  );
+});
+
+test("sidechain prompt includes delegated agent output contract", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "sidechain",
+      title: "Planner sidechain"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: [],
+    agentDefinition: getAgentDefinition("planner")
+  });
+
+  assert.match(prompt.systemPrompt, /# 委派 Agent 指令/);
+  assert.match(prompt.systemPrompt, /执行边界：这是只读 agent/);
+  assert.match(prompt.systemPrompt, /输出契约：/);
+  assert.match(prompt.systemPrompt, /关键文件或代码路径/);
 });
 
 test("compaction and session memory prompts preserve material web sources", () => {

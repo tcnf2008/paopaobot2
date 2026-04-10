@@ -1,6 +1,11 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalString, coerceRequiredString } from "../common.ts";
-import { listAgentTypes, parseAgentType, type AgentType } from "../../agents/AgentRegistry.ts";
+import {
+  getAgentDefinition,
+  listAgentTypes,
+  parseAgentType,
+  type AgentType
+} from "../../agents/AgentRegistry.ts";
 import type { SubagentContextMode, SubagentExecutionMode } from "../../agents/SubagentTypes.ts";
 
 type SubagentToolInput = {
@@ -9,6 +14,9 @@ type SubagentToolInput = {
   agent_type: AgentType;
   context_mode: SubagentContextMode;
   execution_mode: SubagentExecutionMode;
+  expected_output?: string;
+  acceptance_criteria?: string[];
+  reason?: string;
 };
 
 const CONTEXT_MODES: SubagentContextMode[] = ["none", "summary", "recent", "fork"];
@@ -16,7 +24,7 @@ const EXECUTION_MODES: SubagentExecutionMode[] = ["sync", "background"];
 
 function parseContextMode(value: string | undefined, agentType: AgentType): SubagentContextMode {
   if (!value) {
-    return agentType === "worker" ? "recent" : "summary";
+    return getAgentDefinition(agentType).defaultContextMode ?? "summary";
   }
   if (CONTEXT_MODES.includes(value as SubagentContextMode)) {
     return value as SubagentContextMode;
@@ -24,9 +32,12 @@ function parseContextMode(value: string | undefined, agentType: AgentType): Suba
   throw new Error("context_mode must be none, summary, recent, or fork.");
 }
 
-function parseExecutionMode(value: string | undefined): SubagentExecutionMode {
+function parseExecutionMode(
+  value: string | undefined,
+  agentType: AgentType
+): SubagentExecutionMode {
   if (!value) {
-    return "sync";
+    return getAgentDefinition(agentType).defaultExecutionMode ?? "sync";
   }
   if (EXECUTION_MODES.includes(value as SubagentExecutionMode)) {
     return value as SubagentExecutionMode;
@@ -34,13 +45,28 @@ function parseExecutionMode(value: string | undefined): SubagentExecutionMode {
   throw new Error("execution_mode must be sync or background.");
 }
 
+function normalizeStringArray(value: unknown, fieldName: string): string[] | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new Error(`${fieldName} must be an array of strings.`);
+  }
+
+  const normalized = value.map((item) => item.trim()).filter(Boolean);
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 export const SubagentTool = buildTool({
   name: "Subagent",
   description: `创建一个 sidechain session 来处理边界清晰的子任务。
 
 用法：
-- 只有在任务足够自包含、适合侧边调查或独立实现时才使用 Subagent。
-- prompt 应清楚描述委派任务本身。
+- 只有在任务足够自包含、适合侧边调查、独立实现、只读规划或独立验证时才使用 Subagent。
+- 对简单、定向、少量本地搜索即可完成的工作，优先直接使用 Read / Grep / Glob，而不是创建 subagent。
+- 不要把已经委派出去的搜索或验证再自己重复做一遍。
+- prompt 应像 briefing 一位刚加入任务的同事：写清目标、已知事实、范围边界和期望交付物。
 - title 是 sidechain session 的简短标签。
 - context_mode 控制复制多少父上下文。
 - 当父 session 不需要等待时，可以把 execution_mode 设为 background。`,
@@ -60,18 +86,33 @@ export const SubagentTool = buildTool({
         type: "string",
         enum: listAgentTypes(),
         description:
-          "要创建的 Agent 类型。explorer 适合只读调查，worker 适合边界明确的实现，general-purpose 适合混合任务。"
+          "要创建的 Agent 类型。explorer 适合只读调查，worker 适合聚焦实现，planner 适合只读规划，verifier 适合独立验证，general-purpose 适合混合任务。"
       },
       context_mode: {
         type: "string",
         enum: CONTEXT_MODES,
         description:
-          "要传递的父上下文：none、summary、recent 或 fork。explorer/general-purpose 默认是 summary，worker 默认是 recent。"
+          "要传递的父上下文：none、summary、recent 或 fork。默认值由 agent 类型决定。"
       },
       execution_mode: {
         type: "string",
         enum: EXECUTION_MODES,
         description: "sync 表示等待 handoff；background 表示立即返回 task id。"
+      },
+      expected_output: {
+        type: "string",
+        description: "可选。明确告诉 subagent 你希望它最终交付什么。"
+      },
+      acceptance_criteria: {
+        type: "array",
+        items: {
+          type: "string"
+        },
+        description: "可选。适合 worker / verifier 的验收或检查清单。"
+      },
+      reason: {
+        type: "string",
+        description: "可选。为什么要委派这个子任务，而不是在主 session 里直接完成。"
       }
     },
     required: ["prompt"]
@@ -94,12 +135,28 @@ export const SubagentTool = buildTool({
         coerceOptionalString(input.context_mode, "context_mode"),
         parsedAgentType
       ),
-      execution_mode: parseExecutionMode(coerceOptionalString(input.execution_mode, "execution_mode"))
+      execution_mode: parseExecutionMode(
+        coerceOptionalString(input.execution_mode, "execution_mode"),
+        parsedAgentType
+      ),
+      expected_output: coerceOptionalString(input.expected_output, "expected_output"),
+      acceptance_criteria: normalizeStringArray(input.acceptance_criteria, "acceptance_criteria"),
+      reason: coerceOptionalString(input.reason, "reason")
     };
   },
   getInputSummary(input): string {
     const title = input.title ? `${input.title}: ` : "";
-    return `${title}${input.agent_type}/${input.context_mode}/${input.execution_mode}: ${input.prompt}`;
+    const extras = [
+      input.reason ? `reason=${input.reason}` : null,
+      input.expected_output ? `expected=${input.expected_output}` : null,
+      input.acceptance_criteria?.length
+        ? `criteria=${input.acceptance_criteria.join(" | ")}`
+        : null
+    ].filter(Boolean);
+    return [
+      `${title}${input.agent_type}/${input.context_mode}/${input.execution_mode}: ${input.prompt}`,
+      ...extras
+    ].join(" ");
   },
   getStepTitle(input): string {
     return input.title ? `Spawn subagent ${input.title}` : "Spawn subagent";

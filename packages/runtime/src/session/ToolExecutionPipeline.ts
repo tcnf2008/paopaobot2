@@ -30,6 +30,37 @@ import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
 
+function getOptionalInputString(input: Record<string, unknown>, key: string): string | undefined {
+  const value = input[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function getOptionalInputStringArray(input: Record<string, unknown>, key: string): string[] | undefined {
+  const value = input[key];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    return undefined;
+  }
+  const normalized = value.map((item) => item.trim()).filter(Boolean);
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function buildDelegatedTaskPrompt(input: Record<string, unknown>): string {
+  const prompt = getOptionalInputString(input, "prompt") ?? "";
+  const reason = getOptionalInputString(input, "reason");
+  const expectedOutput = getOptionalInputString(input, "expected_output");
+  const acceptanceCriteria = getOptionalInputStringArray(input, "acceptance_criteria");
+  const sections = [
+    prompt,
+    reason ? ["委派原因", reason].join("\n") : null,
+    expectedOutput ? ["期望交付", expectedOutput].join("\n") : null,
+    acceptanceCriteria?.length
+      ? ["验收标准", ...acceptanceCriteria.map((item) => `- ${item}`)].join("\n")
+      : null
+  ].filter(Boolean);
+
+  return sections.join("\n\n");
+}
+
 type ToolExecutionPipelineOptions = {
   logger: Logger;
   getAppSettings: () => AppSettings;
@@ -134,11 +165,15 @@ type ToolExecutionPipelineOptions = {
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
+    delegationPrompt: string;
     taskPrompt: string;
     title?: string;
     agentType: string;
     contextMode: SubagentContextMode;
     executionMode: SubagentExecutionMode;
+    reason?: string;
+    expectedOutput?: string;
+    acceptanceCriteria?: string[];
   }) => Promise<{
     childSessionId: string;
     taskId: string;
@@ -497,8 +532,8 @@ export class ToolExecutionPipeline {
     session: SessionSnapshot,
     execution: QueryLoopToolExecution
   ): Promise<ToolExecutionOutput> {
-    const prompt =
-      typeof execution.plan.input.prompt === "string" ? execution.plan.input.prompt : "";
+    const prompt = buildDelegatedTaskPrompt(execution.plan.input);
+    const delegationPrompt = getOptionalInputString(execution.plan.input, "prompt") ?? "";
     const title =
       typeof execution.plan.input.title === "string" ? execution.plan.input.title : undefined;
     const agentType = getAgentDefinition(
@@ -512,14 +547,24 @@ export class ToolExecutionPipeline {
     const executionMode = typeof execution.plan.input.execution_mode === "string"
       ? execution.plan.input.execution_mode as SubagentExecutionMode
       : "sync";
+    const reason = getOptionalInputString(execution.plan.input, "reason");
+    const expectedOutput = getOptionalInputString(execution.plan.input, "expected_output");
+    const acceptanceCriteria = getOptionalInputStringArray(
+      execution.plan.input,
+      "acceptance_criteria"
+    );
     const sidechain = await this.options.spawnSubagent({
       workspace,
       parentSession: session,
+      delegationPrompt,
       taskPrompt: prompt,
       title,
       agentType,
       contextMode,
-      executionMode
+      executionMode,
+      reason,
+      expectedOutput,
+      acceptanceCriteria
     });
     const task = this.options.taskStore.getTask(workspace.rootPath, sidechain.taskId);
     if (task) {

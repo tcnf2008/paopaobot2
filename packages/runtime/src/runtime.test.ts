@@ -3058,7 +3058,7 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
 
     if (isExplorerSidechain) {
       sawExplorerPrompt =
-        input.prompt.systemPrompt.includes("只读的代码库探索 agent") &&
+        input.prompt.systemPrompt.includes("只读的代码探索 agent") &&
         input.prompt.availableToolNames.includes("Read") &&
         !input.prompt.availableToolNames.includes("Write") &&
         hasCoreMemoryNotes(input.prompt.queryMessages, "explorer");
@@ -3297,6 +3297,10 @@ test("runtime supports subagent context mode, structured handoff, and background
             message.role === "system" &&
             typeof message.content === "string" &&
             message.content.includes("上下文模式：recent") &&
+            message.content.includes("## 委派 Briefing") &&
+            message.content.includes("reason: Keep the main session free for user-facing coordination.") &&
+            message.content.includes("expected_output: Return a concise inspection handoff.") &&
+            message.content.includes("- Write the inspection result to a file.") &&
             message.content.includes("## 父 Session 最近的 transcript 摘录") &&
             message.content.includes("Use a background worker to inspect the module")
         );
@@ -3417,7 +3421,13 @@ test("runtime supports subagent context mode, structured handoff, and background
             prompt: "Inspect the module in the background and report back.",
             agent_type: "worker",
             context_mode: "recent",
-            execution_mode: "background"
+            execution_mode: "background",
+            reason: "Keep the main session free for user-facing coordination.",
+            expected_output: "Return a concise inspection handoff.",
+            acceptance_criteria: [
+              "Write the inspection result to a file.",
+              "Run one verification command."
+            ]
           },
           { workspaceRoot }
         ),
@@ -3539,6 +3549,27 @@ test("runtime supports subagent context mode, structured handoff, and background
   assert.equal(metadata.handoff.riskLevel, "low");
   assert.equal(sawRecentContext, true);
   assert.match(fs.readFileSync(workerFile, "utf8"), /background worker wrote this file/);
+  const appSnapshot = runtime.bootstrapApp();
+  const taskSnapshot = appSnapshot.tasks.find((task) => task.id === taskId);
+  assert.equal(taskSnapshot?.subagent?.agentType, "worker");
+  assert.equal(taskSnapshot?.subagent?.contextMode, "recent");
+  assert.equal(taskSnapshot?.subagent?.executionMode, "background");
+  assert.equal(
+    taskSnapshot?.subagent?.reason,
+    "Keep the main session free for user-facing coordination."
+  );
+  assert.equal(taskSnapshot?.subagent?.handoff?.riskLevel, "low");
+  assert.ok(taskSnapshot?.subagent?.handoff?.changedFiles.includes(workerFile));
+  const backgroundCompletionNotification = initialSelected.messages.find(
+    (message) =>
+      message.role === "system" &&
+      message.kind === "attachment" &&
+      message.contentJson?.source === "subagent_completion"
+  );
+  assert.ok(backgroundCompletionNotification);
+  assert.match(backgroundCompletionNotification?.contentText ?? "", /## Background Subagent Update/);
+  assert.match(backgroundCompletionNotification?.contentText ?? "", /status: completed/);
+  assert.match(backgroundCompletionNotification?.contentText ?? "", /summary: Worker finished the background task\./);
 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
@@ -3955,6 +3986,18 @@ test("runtime recovers a running background subagent after workspace reopen", as
   const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
   assert.equal(metadata.status, "completed");
   assert.equal(metadata.summary, "Recovered worker completed after workspace reopen.");
+  const reopenedSelected = runtime2.selectSession({
+    workspaceId: opened1.workspace.id,
+    sessionId: opened1.currentSession.id
+  });
+  const completionNotifications = reopenedSelected.messages.filter(
+    (message) =>
+      message.role === "system" &&
+      message.kind === "attachment" &&
+      message.contentJson?.source === "subagent_completion"
+  );
+  assert.equal(completionNotifications.length, 1);
+  assert.match(completionNotifications[0]?.contentText ?? "", /Recovered worker completed after workspace reopen\./);
 });
 
 test("runtime propagates prompt metadata across a single user turn", async () => {

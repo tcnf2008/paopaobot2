@@ -89,6 +89,17 @@ type ExplorationAggregate = {
 
 type ActivityTone = Extract<ProcessEntry, { type: "activity" }>["tone"];
 
+type SubagentCompletionSummary = {
+  agentType: string;
+  status: string;
+  taskId: string;
+  childSessionId: string;
+  summary: string;
+  changedFiles: string[];
+  verification: string[];
+  riskLevel: string | null;
+};
+
 type PreparedRenderItem =
   | Extract<RenderItem, { type: "message" }>
   | (Extract<RenderItem, { type: "turn" }> & {
@@ -182,8 +193,49 @@ function getStringField(source: Record<string, unknown> | null | undefined, key:
   return typeof source?.[key] === "string" ? source[key] as string : null;
 }
 
+function getStringArrayField(source: Record<string, unknown> | null | undefined, key: string): string[] {
+  const value = source?.[key];
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
 function getNumberField(source: Record<string, unknown> | null | undefined, key: string): number | null {
   return typeof source?.[key] === "number" ? source[key] as number : null;
+}
+
+function getSubagentCompletionSummary(
+  message: TranscriptMessageSnapshot
+): SubagentCompletionSummary | null {
+  if (message.contentJson?.source !== "subagent_completion") {
+    return null;
+  }
+
+  const contentJson = message.contentJson;
+  const handoff = getRecordField(contentJson, "handoff");
+  const summary = getStringField(contentJson, "summary") ?? getStringField(handoff, "summary");
+  const agentType = getStringField(contentJson, "agentType") ?? getStringField(handoff, "agentType");
+  const status = getStringField(contentJson, "status") ?? getStringField(handoff, "status");
+  const taskId = getStringField(contentJson, "taskId") ?? getStringField(handoff, "taskId");
+  const childSessionId =
+    getStringField(contentJson, "childSessionId") ?? getStringField(handoff, "childSessionId");
+
+  if (!summary || !agentType || !status || !taskId || !childSessionId) {
+    return null;
+  }
+
+  return {
+    agentType,
+    status,
+    taskId,
+    childSessionId,
+    summary,
+    changedFiles: getStringArrayField(handoff, "changedFiles"),
+    verification: getStringArrayField(handoff, "verification"),
+    riskLevel: getStringField(handoff, "riskLevel")
+  };
+}
+
+function isSubagentCompletionMessage(message: TranscriptMessageSnapshot): boolean {
+  return Boolean(getSubagentCompletionSummary(message));
 }
 
 function getInputSummary(message: TranscriptMessageSnapshot | null | undefined): string | null {
@@ -771,6 +823,16 @@ function buildRenderItems(
   };
 
   for (const message of messages) {
+    if (isSubagentCompletionMessage(message)) {
+      flushPendingTurn();
+      items.push({
+        type: "message",
+        key: message.id,
+        message
+      });
+      continue;
+    }
+
     if (message.role === "user" && message.kind === "text") {
       flushPendingTurn();
       pendingTurn = {
@@ -824,13 +886,60 @@ const MessageCard = React.memo(function MessageCard({
       .then(() => toast.success("已复制到剪贴板"))
       .catch(() => toast.error("复制失败"));
   }, [message.contentText]);
+  const subagentCompletion = getSubagentCompletionSummary(message);
 
   return (
     <div className={`message-wrapper message-wrapper-${message.role}`}>
       <article
-        className={`message-card message-${message.role}${options?.className ? ` ${options.className}` : ""}`}
+        className={`message-card message-${message.role}${subagentCompletion ? " message-subagent-completion" : ""}${options?.className ? ` ${options.className}` : ""}`}
       >
-        <MessageContent content={message.contentText} />
+        {subagentCompletion ? (
+          <div className="subagent-completion-card">
+            <div className="subagent-completion-header">
+              <div>
+                <div className="section-label">Background Subagent</div>
+                <h3>{subagentCompletion.agentType}</h3>
+              </div>
+              <span className={`badge badge-${
+                subagentCompletion.status === "failed"
+                  ? "failed"
+                  : subagentCompletion.status === "cancelled"
+                    ? "cancelled"
+                    : "succeeded"
+              }`}>
+                {subagentCompletion.status}
+              </span>
+            </div>
+            <p>{subagentCompletion.summary}</p>
+            <div className="subagent-completion-meta">
+              <span>task: {subagentCompletion.taskId}</span>
+              <span>session: {subagentCompletion.childSessionId}</span>
+              {subagentCompletion.riskLevel ? <span>risk: {subagentCompletion.riskLevel}</span> : null}
+            </div>
+            {subagentCompletion.changedFiles.length > 0 ? (
+              <div className="subagent-completion-section">
+                <span className="section-label">Changed Files</span>
+                <ul>
+                  {subagentCompletion.changedFiles.map((filePath) => (
+                    <li key={filePath}>{filePath}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {subagentCompletion.verification.length > 0 ? (
+              <div className="subagent-completion-section">
+                <span className="section-label">Verification</span>
+                <ul>
+                  {subagentCompletion.verification.map((command) => (
+                    <li key={command}>{command}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <MessageContent content={message.contentText} />
+        )}
       </article>
       <div className="message-actions">
         <span>{formatMessageTime(message.createdAt)}</span>

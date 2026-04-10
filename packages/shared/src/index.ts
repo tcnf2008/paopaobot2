@@ -154,6 +154,32 @@ export type TaskVerificationSnapshot = {
   checks: TaskVerificationCheckSnapshot[];
 };
 
+export type SubagentTaskSnapshot = {
+  agentType: string;
+  description: string | null;
+  reason: string | null;
+  expectedOutput: string | null;
+  acceptanceCriteria: string[];
+  outputContract: string[];
+  readOnly: boolean;
+  contextMode: string | null;
+  executionMode: string | null;
+  lifecycleStatus: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  parentNotifiedAt: string | null;
+  allowedTools: string[];
+  handoff: {
+    summary: string;
+    status: string;
+    changedFiles: string[];
+    verification: string[];
+    riskLevel: string;
+    riskNotes: string | null;
+    requiresAction: boolean;
+  } | null;
+};
+
 export type TaskSnapshot = {
   id: string;
   workspaceId: string;
@@ -170,6 +196,7 @@ export type TaskSnapshot = {
   latestSummary: string | null;
   status: TaskStatus;
   errorText: string | null;
+  subagent?: SubagentTaskSnapshot | null;
   createdAt: string;
   updatedAt: string;
 };

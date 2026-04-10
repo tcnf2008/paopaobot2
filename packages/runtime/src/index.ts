@@ -37,6 +37,7 @@ import type {
   SendMessageInput,
   SendMessageResult,
   SidebarSnapshot,
+  SubagentTaskSnapshot,
   TaskStatus,
   TaskSnapshot,
   TranscriptMessageSnapshot,
@@ -55,7 +56,7 @@ import { SessionStore } from "./persistence/SessionStore.ts";
 import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
 import { StorageLayout } from "./persistence/storageLayout.ts";
-import { SubagentStore } from "./persistence/SubagentStore.ts";
+import { SubagentStore, type SubagentMetadata } from "./persistence/SubagentStore.ts";
 import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
 import { AutomationStore } from "./persistence/AutomationStore.ts";
@@ -353,11 +354,12 @@ export class PaopaoRuntime {
         });
       },
       onTaskUpdated: (workspaceId, task) => {
-        this.upsertCachedTask(workspaceId, task);
+        const taskSnapshot = this.enrichTaskForEvent(workspaceId, task);
+        this.upsertCachedTask(workspaceId, taskSnapshot);
         this.emitEvent({
           eventType: "task.updated",
           workspaceId,
-          payload: { task }
+          payload: { task: taskSnapshot }
         });
       },
       cancelTask: ({ workspaceRoot, taskId, reason }) =>
@@ -467,7 +469,19 @@ export class PaopaoRuntime {
         return snapshot;
       },
       consumeCancellationRequest: (sessionId) => this.consumeCancellationRequest(sessionId),
-      spawnSubagent: async ({ workspace, parentSession, taskPrompt, title, agentType, contextMode, executionMode }) => {
+      spawnSubagent: async ({
+        workspace,
+        parentSession,
+        delegationPrompt,
+        taskPrompt,
+        title,
+        agentType,
+        contextMode,
+        executionMode,
+        reason,
+        expectedOutput,
+        acceptanceCriteria
+      }) => {
         const agentDefinition = getAgentDefinition(agentType);
         const startedAt = nowIso();
         const promptId = createId("prompt");
@@ -491,6 +505,11 @@ export class PaopaoRuntime {
         this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
           agentType: agentDefinition.agentType,
           description: taskPrompt,
+          reason,
+          expectedOutput,
+          acceptanceCriteria,
+          outputContract: agentDefinition.outputContract,
+          readOnly: agentDefinition.readOnly ?? false,
           status: "running",
           allowedTools: agentDefinition.tools,
           startedAt,
@@ -507,6 +526,13 @@ export class PaopaoRuntime {
         const contextMessage = buildSubagentContextMessage({
           workspace,
           parentSession,
+          agentDefinition,
+          delegation: {
+            prompt: delegationPrompt,
+            reason,
+            expectedOutput,
+            acceptanceCriteria
+          },
           contextMode,
           transcriptStore: this.transcriptStore,
           sessionMemoryStore: this.sessionMemoryStore,
@@ -1197,8 +1223,63 @@ export class PaopaoRuntime {
     return task.kind === "subagent" || task.planningMode === "explicit";
   }
 
+  private buildSubagentTaskSnapshot(metadata: SubagentMetadata | null): SubagentTaskSnapshot | null {
+    if (!metadata) {
+      return null;
+    }
+
+    const handoff = metadata.handoff
+      ? {
+          summary: metadata.handoff.summary,
+          status: metadata.handoff.status,
+          changedFiles: metadata.handoff.changedFiles,
+          verification: metadata.handoff.verification,
+          riskLevel: metadata.handoff.riskLevel,
+          riskNotes: metadata.handoff.errors.length > 0 ? metadata.handoff.errors.join("\n") : null,
+          requiresAction: metadata.handoff.status === "requires_action"
+        }
+      : null;
+
+    return {
+      agentType: metadata.agentType,
+      description: metadata.description ?? null,
+      reason: metadata.reason ?? null,
+      expectedOutput: metadata.expectedOutput ?? null,
+      acceptanceCriteria: metadata.acceptanceCriteria ?? [],
+      outputContract: metadata.outputContract ?? [],
+      readOnly: metadata.readOnly ?? false,
+      contextMode: metadata.contextMode ?? null,
+      executionMode: metadata.executionMode ?? null,
+      lifecycleStatus: metadata.status ?? null,
+      startedAt: metadata.startedAt ?? null,
+      completedAt: metadata.completedAt ?? null,
+      parentNotifiedAt: metadata.parentNotifiedAt ?? null,
+      allowedTools: metadata.allowedTools ?? [],
+      handoff
+    };
+  }
+
+  private enrichTaskForSnapshot(rootPath: string, task: TaskSnapshot): TaskSnapshot {
+    if (task.kind !== "subagent" || !task.childSessionId) {
+      return task.subagent === undefined ? task : { ...task, subagent: null };
+    }
+
+    const metadata = this.subagentStore.readMetadata(rootPath, task.sessionId, task.childSessionId);
+    return {
+      ...task,
+      subagent: this.buildSubagentTaskSnapshot(metadata)
+    };
+  }
+
+  private enrichTaskForEvent(workspaceId: string, task: TaskSnapshot): TaskSnapshot {
+    const rootPath = this.resolveWorkspaceRoot(workspaceId);
+    return rootPath ? this.enrichTaskForSnapshot(rootPath, task) : task;
+  }
+
   private listWorkspaceTasks(rootPath: string, visibleOnly = false): TaskSnapshot[] {
-    const tasks = this.taskStore.listTasks(rootPath);
+    const tasks = this.taskStore
+      .listTasks(rootPath)
+      .map((task) => this.enrichTaskForSnapshot(rootPath, task));
     return this.sortTasks(visibleOnly ? tasks.filter((task) => this.shouldExposeTask(task)) : tasks);
   }
 
@@ -1340,14 +1421,15 @@ export class PaopaoRuntime {
 
   private upsertCachedTask(workspaceId: string, task: TaskSnapshot): void {
     const cached = this.ensureWorkspaceCacheById(workspaceId);
-    const existingIndex = cached.tasks.findIndex((candidate) => candidate.id === task.id);
-    const tasks = this.shouldExposeTask(task)
+    const taskSnapshot = this.enrichTaskForEvent(workspaceId, task);
+    const existingIndex = cached.tasks.findIndex((candidate) => candidate.id === taskSnapshot.id);
+    const tasks = this.shouldExposeTask(taskSnapshot)
       ? (
           existingIndex === -1
-            ? this.sortTasks([task, ...cached.tasks])
-            : this.sortTasks(cached.tasks.map((candidate, index) => (index === existingIndex ? task : candidate)))
+            ? this.sortTasks([taskSnapshot, ...cached.tasks])
+            : this.sortTasks(cached.tasks.map((candidate, index) => (index === existingIndex ? taskSnapshot : candidate)))
         )
-      : cached.tasks.filter((candidate) => candidate.id !== task.id);
+      : cached.tasks.filter((candidate) => candidate.id !== taskSnapshot.id);
 
     this.workspaceCache.set(workspaceId, {
       ...cached,
@@ -1818,6 +1900,129 @@ export class PaopaoRuntime {
         errorText: input.errorText ?? undefined
       }
     );
+    this.notifyParentSessionOfBackgroundSubagent({
+      workspace: input.workspace,
+      parentSessionId: input.parentSessionId,
+      childSessionId: input.childSessionId,
+      taskId: input.task.id,
+      summary: input.summary,
+      status:
+        input.status === "cancelled"
+          ? "cancelled"
+          : input.status === "failed" || input.status === "abandoned"
+            ? "failed"
+            : "completed"
+    });
+  }
+
+  private appendRuntimeMessage(input: {
+    workspace: WorkspaceSnapshot;
+    sessionId: string;
+    role: TranscriptMessageSnapshot["role"];
+    kind: TranscriptMessageSnapshot["kind"];
+    contentText: string;
+    contentJson?: Record<string, unknown>;
+    taskId?: string | null;
+    promptId?: string | null;
+    isSidechain?: boolean;
+  }): TranscriptMessageSnapshot | null {
+    const session = this.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
+    if (!session) {
+      return null;
+    }
+
+    const message = this.transcriptStore.appendMessage(input.workspace.rootPath, input.sessionId, {
+      role: input.role,
+      kind: input.kind,
+      contentText: input.contentText,
+      contentJson: input.contentJson,
+      taskId: input.taskId ?? session.taskId,
+      promptId: input.promptId,
+      isSidechain: input.isSidechain ?? session.kind === "sidechain"
+    });
+    const updatedSession = this.sessionStore.updateSession(input.workspace.rootPath, input.sessionId, {
+      lastMessageAt: message.createdAt,
+      messageCount: message.sequenceNo
+    });
+    this.upsertCachedSession(input.workspace.id, updatedSession);
+    this.appendCachedMessage(input.workspace.id, input.sessionId, message);
+    this.emitEvent({
+      eventType: "session.updated",
+      workspaceId: input.workspace.id,
+      payload: { session: updatedSession }
+    });
+    this.emitEvent({
+      eventType: "session.message.created",
+      workspaceId: input.workspace.id,
+      payload: {
+        sessionId: input.sessionId,
+        message
+      }
+    });
+    return message;
+  }
+
+  private notifyParentSessionOfBackgroundSubagent(input: {
+    workspace: WorkspaceSnapshot;
+    parentSessionId: string;
+    childSessionId: string;
+    taskId: string;
+    summary: string;
+    status: "completed" | "failed" | "cancelled";
+    handoff?: ReturnType<typeof buildSubagentHandoff>;
+  }): void {
+    const metadata = this.subagentStore.readMetadata(
+      input.workspace.rootPath,
+      input.parentSessionId,
+      input.childSessionId
+    );
+    if (!metadata || metadata.executionMode !== "background" || metadata.parentNotificationMessageId) {
+      return;
+    }
+
+    const parentSession = this.sessionStore.getSession(input.workspace.rootPath, input.parentSessionId);
+    if (!parentSession) {
+      return;
+    }
+
+    const handoff = input.handoff ?? metadata.handoff;
+    const detailLines = [
+      "## Background Subagent Update",
+      `agent_type: ${metadata.agentType}`,
+      `status: ${input.status}`,
+      `task_id: ${input.taskId}`,
+      `child_session_id: ${input.childSessionId}`,
+      `summary: ${input.summary}`,
+      handoff?.changedFiles?.length ? `changed_files: ${handoff.changedFiles.join(", ")}` : null,
+      handoff?.verification?.length ? `verification: ${handoff.verification.join(" | ")}` : null,
+      handoff?.riskLevel ? `risk_level: ${handoff.riskLevel}` : null
+    ].filter(Boolean);
+    const notificationMessage = this.appendRuntimeMessage({
+      workspace: input.workspace,
+      sessionId: parentSession.id,
+      role: "system",
+      kind: "attachment",
+      contentText: detailLines.join("\n"),
+      contentJson: {
+        source: "subagent_completion",
+        agentType: metadata.agentType,
+        childSessionId: input.childSessionId,
+        taskId: input.taskId,
+        status: input.status,
+        summary: input.summary,
+        handoff: handoff ?? null
+      },
+      taskId: parentSession.taskId,
+      isSidechain: false
+    });
+    if (!notificationMessage) {
+      return;
+    }
+
+    this.subagentStore.updateMetadata(input.workspace.rootPath, input.parentSessionId, input.childSessionId, {
+      parentNotificationMessageId: notificationMessage.id,
+      parentNotifiedAt: notificationMessage.createdAt
+    });
   }
 
   private finalizeSubagentRun(input: {
@@ -1874,6 +2079,15 @@ export class PaopaoRuntime {
         errorText: metadata?.errorText ?? summary,
         handoff
       });
+      this.notifyParentSessionOfBackgroundSubagent({
+        workspace: input.workspace,
+        parentSessionId: input.parentSessionId,
+        childSessionId: input.childSessionId,
+        taskId: input.taskId,
+        summary,
+        status: "cancelled",
+        handoff
+      });
       return {
         childSessionId: input.childSessionId,
         taskId: input.taskId,
@@ -1897,6 +2111,15 @@ export class PaopaoRuntime {
       errorText: failed ? summary : null
     });
     this.emitTaskUpdated(input.workspace.id, completedTask);
+    this.notifyParentSessionOfBackgroundSubagent({
+      workspace: input.workspace,
+      parentSessionId: input.parentSessionId,
+      childSessionId: input.childSessionId,
+      taskId: input.taskId,
+      summary,
+      status: failed ? "failed" : "completed",
+      handoff
+    });
     return {
       childSessionId: input.childSessionId,
       taskId: input.taskId,
@@ -2010,11 +2233,12 @@ export class PaopaoRuntime {
   }
 
   private emitTaskUpdated(workspaceId: string, task: TaskSnapshot): void {
-    this.upsertCachedTask(workspaceId, task);
+    const taskSnapshot = this.enrichTaskForEvent(workspaceId, task);
+    this.upsertCachedTask(workspaceId, taskSnapshot);
     this.emitEvent({
       eventType: "task.updated",
       workspaceId,
-      payload: { task }
+      payload: { task: taskSnapshot }
     });
   }
 

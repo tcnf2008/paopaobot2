@@ -18,11 +18,18 @@ export type SubagentLifecycleStatus =
 export type SubagentMetadata = {
   agentType: string;
   description?: string;
+  reason?: string;
+  expectedOutput?: string;
+  acceptanceCriteria?: string[];
+  outputContract?: string[];
+  readOnly?: boolean;
   worktreePath?: string;
   status?: SubagentLifecycleStatus;
   allowedTools?: ToolName[];
   startedAt?: string;
   completedAt?: string;
+  parentNotificationMessageId?: string;
+  parentNotifiedAt?: string;
   summary?: string;
   errorText?: string;
   contextMode?: SubagentContextMode;

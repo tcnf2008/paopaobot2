@@ -8,7 +8,10 @@ import type {
 } from "@paopao/shared";
 import { getModelToolDefinitions } from "../tooling/registry.ts";
 import type { ModelToolDefinition } from "../tooling/types.ts";
-import type { AgentDefinition } from "../agents/AgentRegistry.ts";
+import {
+  listAgentDefinitions,
+  type AgentDefinition
+} from "../agents/AgentRegistry.ts";
 
 export type QueryProtocolMessage =
   | {
@@ -206,6 +209,29 @@ function buildTaskManagementOverlay(toolNames: string[]): string | null {
     .join("\n");
 }
 
+function buildSubagentDelegationOverlay(toolNames: string[]): string | null {
+  if (!toolNames.includes("Subagent")) {
+    return null;
+  }
+
+  const agentLines = listAgentDefinitions().map(
+    (agent) => `- ${agent.agentType}: ${agent.whenToUse}`
+  );
+
+  return [
+    "# Subagent 委派策略",
+    "- Subagent 用来处理边界清晰、值得独立执行的子任务，不是默认搜索工具。对于简单、定向、1 到 2 次本地搜索即可完成的问题，优先直接使用 Read / Grep / Glob。",
+    "- 当任务属于独立调查、边界明确的实现、只读规划，或需要独立验证时，优先考虑委派给合适的 agent。",
+    "- 多个彼此独立的问题应该在同一轮里并行委派，而不是串行等待。",
+    "- 已经交给 subagent 的工作，主 agent 不要自己重复做同样的搜索、阅读或验证。",
+    "- 写委派 prompt 时，要像给一个刚加入的聪明同事做 briefing：写清目标、为什么重要、已知事实、已排除路径、范围边界，以及你希望它交付什么。",
+    "- 不要把理解责任外包出去。避免写“根据你的发现再修复”或“先研究然后看着办”这类模糊委派。",
+    "- background subagent 未完成前，如果用户追问结果，只能汇报当前状态，不能猜测它尚未返回的结论。",
+    "可委派 agent 类型：",
+    ...agentLines
+  ].join("\n");
+}
+
 function buildSessionTaskOverlay(
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
@@ -220,6 +246,22 @@ function buildSessionTaskOverlay(
     session.kind === "sidechain"
       ? "这是一个被委派的 sidechain。请严格围绕委派任务行动，并为父流程返回有价值的结果。"
       : "这是主 session。请持续推进任务，直到完成或确实受阻。"
+  ].filter(Boolean);
+
+  return sections.join("\n\n");
+}
+
+function buildDelegatedAgentOverlay(agentDefinition: AgentDefinition): string {
+  const sections = [
+    "# 委派 Agent 指令",
+    agentDefinition.systemPrompt,
+    `此 Agent 的适用场景：${agentDefinition.whenToUse}`,
+    agentDefinition.readOnly
+      ? "执行边界：这是只读 agent。除非 tool 池本身限制出错，否则你也必须把自己视为不能修改项目文件的角色。"
+      : "执行边界：这是可执行实现的 agent，但仍必须严格停留在委派任务范围内。",
+    agentDefinition.outputContract && agentDefinition.outputContract.length > 0
+      ? ["输出契约：", ...agentDefinition.outputContract.map((item) => `- ${item}`)].join("\n")
+      : null
   ].filter(Boolean);
 
   return sections.join("\n\n");
@@ -241,16 +283,13 @@ function buildQuerySystemPrompt(
       accessPermission
     }),
     buildTaskManagementOverlay(toolNames),
+    buildSubagentDelegationOverlay(toolNames),
     buildWebResearchOverlay(toolNames),
     buildBrowserAutomationOverlay(toolNames),
     buildSessionTaskOverlay(session, activeTask, agentDefinition)
   ].filter(Boolean) as string[];
   if (session.kind === "sidechain" && agentDefinition) {
-    sections.push([
-      "# 委派 Agent 指令",
-      agentDefinition.systemPrompt,
-      `此 Agent 的适用场景：${agentDefinition.whenToUse}`
-    ].join("\n\n"));
+    sections.push(buildDelegatedAgentOverlay(agentDefinition));
   }
 
   return sections.join("\n\n");

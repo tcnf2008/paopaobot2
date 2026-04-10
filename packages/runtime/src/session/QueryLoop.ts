@@ -190,11 +190,15 @@ type QueryLoopOptions = {
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
+    delegationPrompt: string;
     taskPrompt: string;
     title?: string;
     agentType: string;
     contextMode: SubagentContextMode;
     executionMode: SubagentExecutionMode;
+    reason?: string;
+    expectedOutput?: string;
+    acceptanceCriteria?: string[];
   }) => Promise<{
     childSessionId: string;
     taskId: string;
