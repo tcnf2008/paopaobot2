@@ -11,3 +11,4 @@ runtime-test-output.txt
 tmp/
 __pycache__/
 .venv/
+.agents/skills/
