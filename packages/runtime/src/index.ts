@@ -103,7 +103,6 @@ type WorkspaceCache = {
 };
 
 const APP_DIR_NAME = ".paopao";
-const GLOBAL_SKILLS_DIR_NAME = "paopao";
 const execFileAsync = promisify(execFile);
 const AUTOMATION_TICK_INTERVAL_MS = 30_000;
 
@@ -225,13 +224,8 @@ export class PaopaoRuntime {
         logger: this.logger.child({ component: "python-sidecar-client" })
       });
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
-    const skillsRoot = path.resolve(
-      options.skillsRoot ??
-        (options.dataRoot
-          ? path.join(this.dataRoot, "skills")
-          : path.join(os.homedir(), GLOBAL_SKILLS_DIR_NAME, "skills"))
-    );
-    const legacySkillRoots = options.dataRoot ? [] : [path.join(this.dataRoot, "skills")];
+    const skillsRoot = path.resolve(options.skillsRoot ?? path.join(this.dataRoot, "skills"));
+    const legacySkillRoots = options.dataRoot ? [] : [path.join(os.homedir(), "paopao", "skills")];
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
       skillsRoot,

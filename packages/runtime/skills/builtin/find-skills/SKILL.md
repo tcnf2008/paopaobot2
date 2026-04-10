@@ -95,13 +95,27 @@ Learn more: https://skills.sh/vercel-labs/agent-skills/react-best-practices
 
 ### Step 6: Offer to Install
 
-If the user wants to proceed, you can install the skill for them:
+If the user wants to proceed, install the skill and place it in the correct directory for **this Agent** to recognize it.
+
+**This Agent loads user skills from `~/.paopao/skills/`**. Since `npx skills add` does not support a custom target directory, use the following approach:
 
 ```bash
-npx skills add <owner/repo@skill> -g -y
+# 1. Download the skill to a temp location
+npx skills add <owner/repo@skill> -y --output /tmp/skill-download
+
+# 2. Move the skill folder into the Agent's skill directory
+mv /tmp/skill-download/<skill-name> ~/.paopao/skills/<skill-name>
 ```
 
-The `-g` flag installs globally (user-level) and `-y` skips confirmation prompts.
+If `--output` is not supported by the installed version of the CLI, clone directly from the source GitHub repository:
+
+```bash
+# Clone directly into the Agent's skill directory
+git clone https://github.com/<owner>/<repo> /tmp/<repo>
+cp -r /tmp/<repo>/<skill-name> ~/.paopao/skills/<skill-name>
+```
+
+After installing, the skill will be available immediately (the Agent reloads the skill catalog on next session start or when triggered).
 
 ## Common Skill Categories
 

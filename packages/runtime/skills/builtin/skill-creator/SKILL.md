@@ -7,7 +7,7 @@ tags: [skills, authoring, metadata, evaluation, prompts]
 preferred_agents: [general-purpose, worker]
 recommended_tools: [Read, Write, Edit, Glob, Grep, Bash, SkillList, SkillLoad, SkillRun]
 required_tools: [Read, Write]
-file_patterns: [SKILL.md, ~/paopao/skills/**, packages/runtime/skills/**]
+file_patterns: [SKILL.md, ~/.paopao/skills/**, packages/runtime/skills/**]
 ---
 
 # Skill Creator
@@ -161,7 +161,7 @@ frontmatter 里最重要的是 `name` 和 `description`。
 
 当前项目的 skill 目录优先级是：
 
-- `user`: `~/paopao/skills/<skill-name>/`，这是全局安装目录
+- `user`: `~/.paopao/skills/<skill-name>/`，这是全局安装目录
 - `builtin`: `packages/runtime/skills/builtin/<skill-name>/`
 
 如果是在仓库里创建内置 skill，直接放到 `packages/runtime/skills/builtin/`。

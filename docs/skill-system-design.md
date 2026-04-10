@@ -91,10 +91,10 @@ Skill 来源分 2 层，优先级从高到低：
 
 ```text
 <repo>/packages/runtime/skills/builtin/<skill-id>/
-~/paopao/skills/<skill-id>/
+~/.paopao/skills/<skill-id>/
 ```
 
-历史 workspace 级目录 `<workspace>/.paopao/skills/<skill-id>/` 不再作为 catalog 来源；运行时会尽量把其中尚未存在同名全局目录的 skill 迁移到 `~/paopao/skills/`。
+历史 workspace 级目录 `<workspace>/.paopao/skills/<skill-id>/` 不再作为 catalog 来源；运行时会尽量把其中尚未存在同名全局目录的 skill 迁移到 `~/.paopao/skills/`。
 
 覆盖规则：
 
@@ -363,7 +363,7 @@ Skill 不应只藏在 Settings。
 
 建议支持：
 
-- `All / Active / Workspace / User / Builtin` 筛选
+- `All / Active / User / Builtin` 筛选
 - 搜索
 - 查看被覆盖的 shadowed skill
 - 查看 skill 详情和资源索引
