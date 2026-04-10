@@ -55,6 +55,28 @@ test("buildQueryTurnPrompt includes browser automation guidance when browser too
   assert.match(prompt.systemPrompt, /先用 BrowserInspect 理解当前页面，再做 BrowserAction/);
 });
 
+test("buildQueryTurnPrompt includes task management guidance for explicit task tools", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Task management prompt"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /# Task 管理策略/);
+  assert.match(prompt.systemPrompt, /少于 3 个琐碎步骤就能完成的工作，不要为了形式感创建 task/);
+  assert.match(prompt.systemPrompt, /创建 task 前先用 TaskList 查看已有显式 task/);
+  assert.match(prompt.systemPrompt, /在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态/);
+  assert.match(prompt.systemPrompt, /TaskVerify 记录的是验收证据，不自动替代 completed 决策/);
+});
+
 test("delegated agent prompts preserve web sourcing guidance", () => {
   assert.match(
     getAgentDefinition("general-purpose").systemPrompt,

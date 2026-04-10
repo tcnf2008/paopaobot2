@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import type { TaskVerificationCheckSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
+  assertCommandWithinAccessPolicy,
   coerceOptionalInteger,
   coerceOptionalString,
   coerceRequiredString,
@@ -117,6 +118,8 @@ export const TaskVerifyTool = buildTool({
 
 用法：
 - 当任务需要测试、lint、构建、脚本校验或其他命令行验收时，使用 TaskVerify。
+- 优先使用精确、可复现的验证命令，不要用含糊的“看起来没问题”代替证据。
+- TaskVerify 负责记录验收证据，不自动等同于 task 已完成；必要时再用 TaskUpdate 明确更新状态。
 - command 必须是可直接在 workspace root 运行的精确命令。
 - task_id 用于指定要更新的 task。
 - label 是这次验证的简短标题，例如 unit tests、lint 或 build。
@@ -180,6 +183,12 @@ export const TaskVerifyTool = buildTool({
     if (!task) {
       throw new Error(`Task not found: ${input.task_id}`);
     }
+
+    assertCommandWithinAccessPolicy(
+      input.command,
+      context.workspaceRoot,
+      context.accessPermission
+    );
 
     const timeout = input.timeout ?? 60_000;
     let stdout = "";
@@ -268,7 +277,14 @@ export const TaskVerifyTool = buildTool({
       })
     });
 
-    const rawOutputText = verification.summary ?? summary;
+    const rawOutputText = [
+      `Verified task ${task.id}.`,
+      `status: ${verification.status}`,
+      `label: ${label}`,
+      `attempts: ${verification.attempts}`,
+      "",
+      verification.summary ?? summary
+    ].join("\n");
     return {
       rawOutputText,
       preview: truncatePreview(rawOutputText),

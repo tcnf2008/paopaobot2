@@ -4686,6 +4686,8 @@ test("runtime supports explicit task creation and management without linking tas
   const listedTasks = (taskListResult?.contentJson as { llmContent?: { tasks?: Array<{ id: string }> } | null } | undefined)?.llmContent?.tasks ?? [];
   assert.equal(listedTasks.length, 1);
   assert.equal(listedTasks[0]?.id, task?.id);
+  assert.match(taskListResult?.contentText ?? "", /verification: passed/);
+  assert.match(taskListResult?.contentText ?? "", /phase: completed/);
 });
 
 test("runtime executes due automations and records automation runs", async () => {

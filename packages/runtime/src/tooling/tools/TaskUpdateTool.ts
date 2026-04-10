@@ -19,7 +19,11 @@ export const TaskUpdateTool = buildTool({
   description: `更新一条显式 task 的标题、状态或摘要。
 
 用法：
-- 当显式 task 的状态推进、被阻塞、完成，或者需要补一段简短进展摘要时，使用 TaskUpdate。
+- 当显式 task 开始执行、状态推进、被阻塞、完成，或者需要补一段简短进展摘要时，使用 TaskUpdate。
+- 更新前优先先用 TaskRead 读取最新状态，避免基于陈旧信息覆盖。
+- 一般应及时把开始中的 task 标成 running；通常同一时间只保留一个 running 的显式 task。
+- 只有当工作真正完成，并且验证已经完成或验证缺口已在摘要中说清楚时，才标 completed。
+- 如果只是部分完成、遇到阻塞、测试失败或仍有未解决问题，不要标 completed。
 - 不要把它当成 transcript 执行状态机；它用于任务板层面的可见协作状态。`,
   inputSchema: {
     type: "object",
@@ -69,6 +73,21 @@ export const TaskUpdateTool = buildTool({
       error_text: coerceOptionalString(input.error_text, "error_text")
     };
   },
+  validateInput(input) {
+    if (
+      input.title === undefined
+      && input.status === undefined
+      && input.latest_summary === undefined
+      && input.error_text === undefined
+    ) {
+      return {
+        result: false,
+        message: "TaskUpdate requires at least one field to update besides task_id."
+      };
+    }
+
+    return { result: true };
+  },
   getInputSummary(input) {
     return `${input.task_id}${input.status ? ` -> ${input.status}` : ""}`;
   },
@@ -92,6 +111,8 @@ export const TaskUpdateTool = buildTool({
       `Updated task ${task.id}.`,
       `title: ${task.title}`,
       `status: ${task.status}`,
+      `phase: ${task.phase}`,
+      `verification: ${task.verification.status}`,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,
       task.errorText ? `error: ${task.errorText}` : null
     ].filter(Boolean).join("\n");

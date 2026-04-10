@@ -7,7 +7,12 @@ type TaskReadInput = {
 
 export const TaskReadTool = buildTool({
   name: "TaskRead",
-  description: "读取一条持久 task；如果可用，还会包含 subagent 后台任务状态和 handoff 元数据。",
+  description: `读取一条持久 task 的完整细节。
+
+用法：
+- 在开始处理某个显式 task 前，用它确认最新要求和当前状态。
+- 在调用 TaskUpdate 前，用它避免基于陈旧状态更新 task。
+- 对 subagent task，它还会返回 handoff 元数据和后台会话线索。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -55,6 +60,9 @@ export const TaskReadTool = buildTool({
       `phase: ${task.phase}`,
       `planning_mode: ${task.planningMode}`,
       `kind: ${task.kind}`,
+      "",
+      "## Input",
+      task.input,
       task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,
       task.errorText ? `error: ${task.errorText}` : null,
@@ -72,9 +80,20 @@ export const TaskReadTool = buildTool({
       task.verification.summary
         ? [
             `status: ${task.verification.status}`,
+            `strategy: ${task.verification.strategy}`,
             `attempts: ${task.verification.attempts}`,
             task.verification.summary
           ].join("\n")
+        : null,
+      task.verification.checks.length > 0 ? "" : null,
+      task.verification.checks.length > 0 ? "## Recent Checks" : null,
+      task.verification.checks.length > 0
+        ? task.verification.checks
+            .slice(-3)
+            .map((check, index) =>
+              `${index + 1}. [${check.status}] ${check.label} (exit=${check.exitCode ?? "n/a"})${check.lastRunAt ? ` @ ${check.lastRunAt}` : ""}`
+            )
+            .join("\n")
         : null,
       subagentMetadata?.handoff ? "" : null,
       subagentMetadata?.handoff ? "## Subagent Handoff" : null,

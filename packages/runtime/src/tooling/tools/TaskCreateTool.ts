@@ -12,20 +12,22 @@ export const TaskCreateTool = buildTool({
   description: `创建一条显式 task，用于任务拆解、协作、后续跟踪或手动规划。
 
 用法：
-- 当任务需要被拆成显式工作项时，使用 TaskCreate。
-- 不要为每个普通回复都创建 task；只有在需要持续跟踪、委派、阻塞管理或展示任务板时才创建。
-- 创建出来的 task 属于显式规划层，不会自动变成主 loop 的状态机。`,
+- 仅在复杂多步工作、多个明确交付物、需要持续跟踪、需要委派/阻塞管理，或用户明确要求显示任务板时使用。
+- 不要为单个简单动作、纯问答、信息解释，或少于 3 个琐碎步骤即可完成的工作创建 task。
+- 创建前应优先先看 TaskList，避免重复建相同工作项。
+- 创建出来的 task 属于显式规划层，不会自动变成主 loop 的状态机。
+- title 应该短、明确、可执行；input 应写清目标、范围、约束和验收线索，方便其他 agent 接手。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       title: {
         type: "string",
-        description: "task 的简短标题。"
+        description: "task 的简短标题。用可执行、面向结果的短语，例如“补齐 task prompt 测试”。"
       },
       input: {
         type: "string",
-        description: "task 的目标、范围或要交付的内容。"
+        description: "task 的目标、范围、约束和验收线索。应让其他 agent 不看完整 transcript 也能理解。"
       },
       parent_task_id: {
         type: "string",
@@ -71,8 +73,11 @@ export const TaskCreateTool = buildTool({
       `Created task ${task.id}.`,
       `title: ${task.title}`,
       `status: ${task.status}`,
+      `phase: ${task.phase}`,
+      `planning_mode: ${task.planningMode}`,
+      task.parentTaskId ? `parent_task_id: ${task.parentTaskId}` : null,
       `input: ${task.input}`
-    ].join("\n");
+    ].filter(Boolean).join("\n");
     return {
       rawOutputText,
       preview: rawOutputText,
@@ -82,7 +87,7 @@ export const TaskCreateTool = buildTool({
         task
       },
       contextModifier: {
-        latestSummary: `Created task ${task.id}: ${task.title}`
+        latestSummary: `Created explicit task ${task.id}: ${task.title}`
       }
     };
   }

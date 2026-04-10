@@ -12,6 +12,15 @@ type TaskListInput = {
   limit?: number;
 };
 
+const TASK_STATUS_ORDER: Record<TaskSnapshot["status"], number> = {
+  running: 0,
+  pending: 1,
+  failed: 2,
+  cancelled: 3,
+  abandoned: 4,
+  completed: 5
+};
+
 function isTaskStatus(value: string): value is TaskSnapshot["status"] {
   return ["pending", "running", "completed", "failed", "cancelled", "abandoned"].includes(value);
 }
@@ -25,7 +34,9 @@ export const TaskListTool = buildTool({
   description: `列出当前 workspace 中的显式 task 和 subagent task。
 
 用法：
-- 当需要查看当前有哪些显式工作项、哪些子任务还在运行、哪些任务已完成或阻塞时，使用 TaskList。
+- 当需要查看当前有哪些显式工作项、哪些任务正在进行、哪些任务失败/阻塞、以及完成后下一步该接什么时，使用 TaskList。
+- 创建 task 前先看一次 TaskList，避免重复建任务。
+- 完成某个 task 后，也可以再看一次 TaskList，检查是否有新的可继续工作项。
 - 该工具默认不返回隐式内部 task。`,
   inputSchema: {
     type: "object",
@@ -88,13 +99,29 @@ export const TaskListTool = buildTool({
     })
       .filter((task) => !input.status || task.status === input.status)
       .filter((task) => !input.kind || task.kind === input.kind)
+      .sort((left, right) => {
+        const statusDelta = TASK_STATUS_ORDER[left.status] - TASK_STATUS_ORDER[right.status];
+        if (statusDelta !== 0) {
+          return statusDelta;
+        }
+        return right.updatedAt.localeCompare(left.updatedAt);
+      })
       .slice(0, input.limit ?? 20);
 
     const rawOutputText = tasks.length === 0
       ? "No visible tasks found."
-      : tasks.map((task, index) =>
-          `${index + 1}. ${task.id} [${task.status}] ${task.title} (${task.kind})`
-        ).join("\n");
+      : tasks.map((task, index) => [
+          `#${index + 1} ${task.title}`,
+          `task_id: ${task.id}`,
+          `status: ${task.status}`,
+          `phase: ${task.phase}`,
+          `verification: ${task.verification.status}`,
+          `kind: ${task.kind}`,
+          task.parentTaskId ? `parent_task_id: ${task.parentTaskId}` : null,
+          task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,
+          task.latestSummary ? `summary: ${task.latestSummary}` : null,
+          task.errorText ? `error: ${task.errorText}` : null
+        ].filter(Boolean).join("\n")).join("\n\n");
 
     return {
       rawOutputText,
