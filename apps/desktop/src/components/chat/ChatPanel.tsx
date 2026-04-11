@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import type {
+  SessionContextUsageSnapshot,
   SessionSnapshot,
   TranscriptDisplayDiffHunk,
   TranscriptDisplayPayload,
@@ -154,6 +155,45 @@ function formatMessageTime(value: string): string {
     hour: "2-digit",
     minute: "2-digit"
   });
+}
+
+function formatTokenCount(value: number): string {
+  return Math.max(0, Math.round(value)).toLocaleString();
+}
+
+function formatUsagePercent(value: number): string {
+  if (!Number.isFinite(value)) {
+    return "0.0%";
+  }
+
+  return `${Math.max(0, value).toFixed(1)}%`;
+}
+
+function getContextUsageTone(
+  usagePercent: number
+): "low" | "medium" | "high" {
+  if (usagePercent >= 90) {
+    return "high";
+  }
+
+  if (usagePercent >= 70) {
+    return "medium";
+  }
+
+  return "low";
+}
+
+function buildFallbackContextUsage(
+  limitTokens: number,
+  reservedOutputTokens: number
+): SessionContextUsageSnapshot {
+  return {
+    usedTokens: 0,
+    limitTokens,
+    usagePercent: 0,
+    reservedOutputTokens,
+    effectiveWindowTokens: Math.max(1_024, limitTokens - reservedOutputTokens)
+  };
 }
 
 function formatDuration(start: string, end: string): string {
@@ -962,6 +1002,7 @@ function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {
 
 export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const session = usePaopaoSelector((state) => state.session);
+  const appSettings = usePaopaoSelector((state) => state.appSettings);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
   const skillLibrary = usePaopaoSelector((state) => state.skillLibrary);
   const messages = usePaopaoSelector((state) => state.messages);
@@ -997,6 +1038,24 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         : item
     );
   }, [messages, session?.status]);
+  const contextUsage = useMemo(() => {
+    if (session?.contextUsage) {
+      return session.contextUsage;
+    }
+
+    if (!session) {
+      return null;
+    }
+
+    if (session.messageCount === 0) {
+      return buildFallbackContextUsage(
+        appSettings.llmContextWindowTokens,
+        appSettings.llmMaxOutputTokens
+      );
+    }
+
+    return null;
+  }, [appSettings.llmContextWindowTokens, appSettings.llmMaxOutputTokens, session]);
   const hasLiveStreamingContent = Boolean(
     isStreaming || streamingText || streamingToolName || streamingToolArguments
   );
@@ -1384,7 +1443,36 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
               ) : null}
             </div>
           </div>
-          <div className="section-label">{session?.status ?? "idle"}</div>
+            <div className="chat-panel-header-meta">
+              <div className="section-label">{session?.status ?? "idle"}</div>
+            {contextUsage ? (
+              <div
+                className={`context-usage-pill context-usage-${getContextUsageTone(
+                  contextUsage.usagePercent
+                )}`}
+                title={[
+                  `上下文已用 ${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(
+                    contextUsage.limitTokens
+                  )} tokens`,
+                  `占用率 ${formatUsagePercent(contextUsage.usagePercent)}`,
+                  `安全输入预算 ${formatTokenCount(contextUsage.effectiveWindowTokens)} tokens`,
+                  `预留输出 ${formatTokenCount(contextUsage.reservedOutputTokens)} tokens`
+                ].join("\n")}
+              >
+                <span className="context-usage-pill-label">CTX</span>
+                <span className="context-usage-pill-value">
+                  {formatUsagePercent(contextUsage.usagePercent)}
+                </span>
+                <span className="context-usage-pill-track" aria-hidden="true">
+                  <span
+                    style={{
+                      width: `${Math.max(0, Math.min(100, contextUsage.usagePercent))}%`
+                    }}
+                  />
+                </span>
+              </div>
+            ) : null}
+          </div>
         </div>
         {activeSkillDetails.length > 0 ? (
           <div className="active-skills-row">

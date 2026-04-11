@@ -113,40 +113,42 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
         onKeyDown={handleKeyDown}
         disabled={disabled || isSending}
       />
-      <div className="composer-hint-row">
-        <span className="composer-hint">
-          {sessionId && draft ? "草稿会跟随当前会话保留" : "Enter 发送，Shift+Enter 换行，Cmd/Ctrl+K 打开命令面板"}
-        </span>
-        {isDraggingFiles ? <span className="composer-drop-indicator">释放以插入文件路径</span> : null}
-      </div>
-      <div className="composer-actions">
-        {canCancel && onCancel ? (
-          <button
-            type="button"
-            className="composer-action-button composer-action-button-stop"
-            disabled={isSending}
-            onClick={() => {
-              void onCancel();
-            }}
-          >
-            终止
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="composer-action-button"
-            onClick={() => {
-              void handleSend();
-            }}
-            disabled={disabled || isSending || !draft.trim()}
-            title="Send"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M22 2L11 13" />
-              <path d="M22 2L15 22L11 13L2 9L22 2Z" />
-            </svg>
-          </button>
-        )}
+      <div className="composer-footer">
+        <div className="composer-hint-row">
+          <span className="composer-hint">
+            {sessionId && draft ? "草稿会跟随当前会话保留" : "Enter 发送，Shift+Enter 换行，Cmd/Ctrl+K 打开命令面板"}
+          </span>
+          {isDraggingFiles ? <span className="composer-drop-indicator">释放以插入文件路径</span> : null}
+        </div>
+        <div className="composer-actions">
+          {canCancel && onCancel ? (
+            <button
+              type="button"
+              className="composer-action-button composer-action-button-stop"
+              disabled={isSending}
+              onClick={() => {
+                void onCancel();
+              }}
+            >
+              终止
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="composer-action-button"
+              onClick={() => {
+                void handleSend();
+              }}
+              disabled={disabled || isSending || !draft.trim()}
+              title="Send"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M22 2L11 13" />
+                <path d="M22 2L15 22L11 13L2 9L22 2Z" />
+              </svg>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

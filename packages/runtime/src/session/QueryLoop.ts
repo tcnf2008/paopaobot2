@@ -55,7 +55,10 @@ import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type { QueryLoopSettings } from "./queryLoopConfig.ts";
-import { estimateQueryProtocolMessagesTokens } from "./tokenBudget.ts";
+import {
+  estimateQueryProtocolMessagesTokens,
+  estimateQueryTurnContextUsage
+} from "./tokenBudget.ts";
 import type {
   EvaluateTurnInput,
   QueryLoopTurnOperation,
@@ -434,6 +437,14 @@ export class QueryLoop {
             finalizedActiveSkills,
             browserSession
           )
+        });
+        const contextUsage = estimateQueryTurnContextUsage({
+          messages: prompt.queryMessages,
+          toolDefinitionsJson: prompt.toolDefinitionsJson,
+          contextBudget: this.options.modelGateway.getContextBudget()
+        });
+        this.updateSession(input.workspace, refreshedSession.id, {
+          contextUsage
         });
 
         let decision = null;
@@ -1734,6 +1745,7 @@ export class QueryLoop {
       compactedMessageCount?: number;
       latestToolCallId?: string | null;
       latestToolName?: SessionSnapshot["latestToolName"];
+      contextUsage?: SessionSnapshot["contextUsage"];
     }
   ): SessionSnapshot {
     const nextSession = this.options.sessionStore.updateSession(workspace.rootPath, sessionId, update);

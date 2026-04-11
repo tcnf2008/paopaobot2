@@ -95,6 +95,14 @@ export type AppSettings = {
   websearchKey: string;
 };
 
+export type SessionContextUsageSnapshot = {
+  usedTokens: number;
+  limitTokens: number;
+  usagePercent: number;
+  reservedOutputTokens: number;
+  effectiveWindowTokens: number;
+};
+
 export type SessionStatus =
   | "idle"
   | "resuming"
@@ -281,6 +289,7 @@ export type SessionSnapshot = {
   lastMessageAt: string | null;
   messageCount: number;
   compactedMessageCount: number;
+  contextUsage?: SessionContextUsageSnapshot | null;
   createdAt: string;
   updatedAt: string;
 };

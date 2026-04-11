@@ -1,3 +1,4 @@
+import type { SessionContextUsageSnapshot } from "@paopao/shared";
 import type { QueryProtocolMessage } from "../planning/prompt.ts";
 
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
@@ -23,7 +24,7 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function estimateStringTokens(value: string): number {
+export function estimateTextTokens(value: string): number {
   if (!value) {
     return 0;
   }
@@ -74,18 +75,18 @@ export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage
   switch (message.role) {
     case "system":
     case "user":
-      return estimateStringTokens(message.content) + 8;
+      return estimateTextTokens(message.content) + 8;
     case "tool":
-      return estimateStringTokens(message.content) + estimateStringTokens(message.tool_call_id) + 12;
+      return estimateTextTokens(message.content) + estimateTextTokens(message.tool_call_id) + 12;
     case "assistant":
       return (
-        estimateStringTokens(message.content ?? "") +
+        estimateTextTokens(message.content ?? "") +
         (message.tool_calls ?? []).reduce(
           (sum, toolCall) =>
             sum +
-            estimateStringTokens(toolCall.id) +
-            estimateStringTokens(toolCall.function.name) +
-            estimateStringTokens(toolCall.function.arguments) +
+            estimateTextTokens(toolCall.id) +
+            estimateTextTokens(toolCall.function.name) +
+            estimateTextTokens(toolCall.function.arguments) +
             12,
           0
         ) +
@@ -96,4 +97,23 @@ export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage
 
 export function estimateQueryProtocolMessagesTokens(messages: QueryProtocolMessage[]): number {
   return messages.reduce((sum, message) => sum + estimateQueryProtocolMessageTokens(message), 0);
+}
+
+export function estimateQueryTurnContextUsage(input: {
+  messages: QueryProtocolMessage[];
+  toolDefinitionsJson: string;
+  contextBudget: ContextBudgetSettings;
+}): SessionContextUsageSnapshot {
+  const usedTokens =
+    estimateQueryProtocolMessagesTokens(input.messages) + estimateTextTokens(input.toolDefinitionsJson);
+  const limitTokens = input.contextBudget.contextWindowTokens;
+  const usagePercent = limitTokens > 0 ? (usedTokens / limitTokens) * 100 : 0;
+
+  return {
+    usedTokens,
+    limitTokens,
+    usagePercent,
+    reservedOutputTokens: input.contextBudget.reservedOutputTokens,
+    effectiveWindowTokens: Math.max(1_024, limitTokens - input.contextBudget.reservedOutputTokens)
+  };
 }

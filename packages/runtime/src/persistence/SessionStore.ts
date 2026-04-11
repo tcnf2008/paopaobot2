@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   SessionSnapshot,
+  SessionContextUsageSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
@@ -29,6 +30,7 @@ type SessionUpdate = {
   lastMessageAt?: string | null;
   messageCount?: number;
   compactedMessageCount?: number;
+  contextUsage?: SessionContextUsageSnapshot | null;
 };
 
 type WorkspaceState = {
@@ -77,7 +79,8 @@ export class SessionStore {
     return {
       ...parsed,
       titleSource: parsed.titleSource ?? "default",
-      latestPromptId: parsed.latestPromptId ?? null
+      latestPromptId: parsed.latestPromptId ?? null,
+      contextUsage: parsed.contextUsage ?? null
     };
   }
 
@@ -108,6 +111,7 @@ export class SessionStore {
       lastMessageAt: recovery.lastMessageAt,
       messageCount: recovery.messageCount,
       compactedMessageCount: 0,
+      contextUsage: null,
       createdAt: recovery.updatedAt,
       updatedAt: recovery.updatedAt
     };
@@ -159,6 +163,7 @@ export class SessionStore {
       lastMessageAt: transcriptDerived.lastMessageAt,
       messageCount: transcriptDerived.messageCount,
       compactedMessageCount: stored?.compactedMessageCount ?? base.compactedMessageCount,
+      contextUsage: stored?.contextUsage ?? base.contextUsage ?? null,
       createdAt: stored?.createdAt ?? base.createdAt,
       updatedAt: transcriptDerived.updatedAt
     };
@@ -309,6 +314,7 @@ export class SessionStore {
       lastMessageAt: null,
       messageCount: 0,
       compactedMessageCount: 0,
+      contextUsage: null,
       createdAt: now,
       updatedAt: now
     };
@@ -382,6 +388,8 @@ export class SessionStore {
         update.lastMessageAt === undefined ? current.lastMessageAt : update.lastMessageAt,
       messageCount: update.messageCount ?? current.messageCount,
       compactedMessageCount: update.compactedMessageCount ?? current.compactedMessageCount,
+      contextUsage:
+        update.contextUsage === undefined ? current.contextUsage : update.contextUsage,
       updatedAt: this.options.nowIso()
     };
 

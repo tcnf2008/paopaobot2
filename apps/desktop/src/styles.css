@@ -408,6 +408,15 @@ textarea {
   min-width: 0;
 }
 
+.chat-panel-header-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
 .chat-panel-title-block {
   min-width: 0;
 }
@@ -465,6 +474,91 @@ textarea {
     monospace;
   font-size: 11px;
   color: inherit;
+}
+
+.context-usage-pill {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-areas:
+    "label value"
+    "track track";
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 180px;
+  max-width: 240px;
+  padding: 8px 10px 9px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.88), rgba(15, 23, 42, 0.72)),
+    rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  cursor: default;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.2);
+}
+
+.context-usage-pill-label {
+  grid-area: label;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #94a3b8;
+}
+
+.context-usage-pill-value {
+  grid-area: value;
+  justify-self: end;
+  font-family:
+    ui-monospace,
+    "SFMono-Regular",
+    "SF Mono",
+    Menlo,
+    Monaco,
+    Consolas,
+    "Liberation Mono",
+    monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.context-usage-pill-track {
+  grid-area: track;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  background: rgba(51, 65, 85, 0.9);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.24);
+}
+
+.context-usage-pill-track > span {
+  display: block;
+  height: 100%;
+  min-width: 4px;
+  transition: width 0.2s ease;
+}
+
+.context-usage-low .context-usage-pill-track > span {
+  background: linear-gradient(90deg, #38bdf8, #22c55e);
+}
+
+.context-usage-medium .context-usage-pill-track > span {
+  background: linear-gradient(90deg, #f59e0b, #f97316);
+}
+
+.context-usage-high .context-usage-pill-track > span {
+  background: linear-gradient(90deg, #fb7185, #ef4444);
+}
+
+.context-usage-low {
+  border-color: rgba(56, 189, 248, 0.22);
+}
+
+.context-usage-medium {
+  border-color: rgba(245, 158, 11, 0.24);
+}
+
+.context-usage-high {
+  border-color: rgba(248, 113, 113, 0.28);
 }
 
 .session-id-feedback {
@@ -1940,15 +2034,24 @@ textarea {
 
 .composer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
 }
 
 .composer-hint-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  min-height: 18px;
+  min-height: 24px;
+  flex: 1;
+  min-width: 0;
 }
 
 .composer-hint,
@@ -2448,6 +2551,10 @@ textarea {
 @media (max-width: 720px) {
   .chat-panel-header-row {
     flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .chat-panel-header-meta {
     align-items: flex-start;
   }
 
