@@ -1021,10 +1021,13 @@ export class QueryLoop {
         }
 
         const plan =
+          decision.plannedToolCalls?.find(
+            (plannedToolCall) => plannedToolCall.toolCallIndex === block.toolCallIndex
+          )?.plan ??
           decision.plans?.[block.toolCallIndex] ??
           (block.toolCallIndex === 0 ? decision.plan : null);
         if (!plan) {
-          const recovery = decision.incompleteToolCalls?.find(
+          const recovery = decision.toolCallRecoveries?.find(
             (candidate) => candidate.toolCallIndex === block.toolCallIndex
           );
           if (recovery) {
@@ -1055,7 +1058,7 @@ export class QueryLoop {
         });
       }
 
-      for (const recovery of decision.incompleteToolCalls ?? []) {
+      for (const recovery of decision.toolCallRecoveries ?? []) {
         if (operations.some(
           (operation) =>
             operation.type === "tool_recovery" &&
@@ -1076,13 +1079,21 @@ export class QueryLoop {
       return operations;
     }
 
-    const plans =
-      decision.plans && decision.plans.length > 0
-        ? decision.plans
-        : decision.plan
-          ? [decision.plan]
-          : [];
-    if (plans.length === 0) {
+    const plannedToolCalls =
+      decision.plannedToolCalls && decision.plannedToolCalls.length > 0
+        ? decision.plannedToolCalls
+        : decision.plans && decision.plans.length > 0
+          ? decision.plans.map((plan, index) => ({
+            toolCallIndex: index,
+            plan
+          }))
+          : decision.plan
+            ? [{
+              toolCallIndex: 0,
+              plan: decision.plan
+            }]
+            : [];
+    if (plannedToolCalls.length === 0) {
       return [];
     }
 
@@ -1090,19 +1101,19 @@ export class QueryLoop {
     const toolCalls = decision.toolCalls ?? [];
     const toolCallIdSeed = Date.now();
 
-    const operations: QueryLoopTurnOperation[] = plans.map((plan, index) => ({
+    const operations: QueryLoopTurnOperation[] = plannedToolCalls.map((plannedToolCall, index) => ({
       type: "tool_execution",
       execution: {
-        plan,
+        plan: plannedToolCall.plan,
         toolCallId:
-          toolCalls[index]?.id ??
-          (index === 0 && decision.toolCallId ? decision.toolCallId : null) ??
-          `toolcall_${toolCallIdSeed}_${index}`,
+          toolCalls[plannedToolCall.toolCallIndex]?.id ??
+          (plannedToolCall.toolCallIndex === 0 && decision.toolCallId ? decision.toolCallId : null) ??
+          `toolcall_${toolCallIdSeed}_${plannedToolCall.toolCallIndex}`,
         assistantText: index === 0 ? trimmedAssistantText : null,
         trace: decision.trace
       }
     }));
-    for (const recovery of decision.incompleteToolCalls ?? []) {
+    for (const recovery of decision.toolCallRecoveries ?? []) {
       operations.push({
         type: "tool_recovery",
         recovery: {
@@ -1139,6 +1150,7 @@ export class QueryLoop {
     signal?: AbortSignal
   ): Promise<"success" | "requires_action" | "error"> {
     const pendingExecutions: QueryLoopToolExecution[] = [];
+    let blockedReason: "requires_action" | "error" | null = null;
 
     for (const operation of operations) {
       if (operation.type === "assistant_text") {
@@ -1160,11 +1172,23 @@ export class QueryLoop {
       }
 
       if (operation.type === "tool_recovery") {
-        this.toolPipeline.recordIncompleteToolCallFailure(workspace, session, {
+        this.toolPipeline.recordRecoveredToolCallFailure(workspace, session, {
           recovery: operation.recovery,
           trace: operation.trace,
           promptId
         });
+        blockedReason = "error";
+        continue;
+      }
+
+      if (blockedReason) {
+        this.toolPipeline.skipPreparedExecution(
+          workspace,
+          session,
+          operation.execution,
+          promptId,
+          blockedReason
+        );
         continue;
       }
 

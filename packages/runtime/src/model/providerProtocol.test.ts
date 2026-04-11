@@ -60,26 +60,26 @@ test("buildQueryTurnDecisionFromToolCall maps a parsed tool call into a tool pla
   });
 });
 
-test("buildQueryTurnDecisionFromToolCall rejects invalid tool argument JSON", () => {
-  assert.throws(
-    () =>
-      buildQueryTurnDecisionFromToolCall({
-        workspaceRoot,
-        toolCall: {
-          id: "tool_1",
-          type: "function",
-          function: {
-            name: "Read",
-            arguments: "{bad-json"
-          }
-        },
-        assistantText: "Using Read",
-        finishReason: "tool_calls",
-        turnLabel: "provider",
-        trace
-      }),
-    /invalid JSON arguments/
-  );
+test("buildQueryTurnDecisionFromToolCall recovers invalid tool argument JSON", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: {
+      id: "tool_1",
+      type: "function",
+      function: {
+        name: "Read",
+        arguments: "{bad-json"
+      }
+    },
+    assistantText: "Using Read",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan, null);
+  assert.equal(decision.toolCallRecoveries?.length, 1);
+  assert.equal(decision.toolCallRecoveries?.[0]?.errorCode, "invalid_tool_arguments");
 });
 
 test("buildQueryTurnDecisionFromToolCall recovers truncated tool arguments when finish_reason is length", () => {
@@ -100,10 +100,10 @@ test("buildQueryTurnDecisionFromToolCall recovers truncated tool arguments when 
   });
 
   assert.equal(decision.plan, null);
-  assert.equal(decision.incompleteToolCalls?.length, 1);
-  assert.equal(decision.incompleteToolCalls?.[0]?.toolName, "Read");
-  assert.equal(decision.incompleteToolCalls?.[0]?.errorCode, "incomplete_tool_arguments");
-  assert.equal(decision.trace.response.incompleteToolCalls?.length, 1);
+  assert.equal(decision.toolCallRecoveries?.length, 1);
+  assert.equal(decision.toolCallRecoveries?.[0]?.toolName, "Read");
+  assert.equal(decision.toolCallRecoveries?.[0]?.errorCode, "incomplete_tool_arguments");
+  assert.equal(decision.trace.response.toolCallRecoveries?.length, 1);
 });
 
 test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call markup", () => {
@@ -250,9 +250,56 @@ test("buildQueryTurnDecisionFromToolCalls keeps valid plans and recovers only th
     decision.plans?.map((plan) => plan.toolName),
     ["Read"]
   );
-  assert.equal(decision.incompleteToolCalls?.length, 1);
-  assert.equal(decision.incompleteToolCalls?.[0]?.toolName, "Glob");
-  assert.equal(decision.incompleteToolCalls?.[0]?.toolCallIndex, 1);
+  assert.equal(decision.toolCallRecoveries?.length, 1);
+  assert.equal(decision.toolCallRecoveries?.[0]?.toolName, "Glob");
+  assert.equal(decision.toolCallRecoveries?.[0]?.toolCallIndex, 1);
+});
+
+test("buildQueryTurnDecisionFromToolCall recovers unsupported tools", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: {
+      id: "tool_unsupported",
+      type: "function",
+      function: {
+        name: "MadeUpTool",
+        arguments: "{}"
+      }
+    },
+    assistantText: "Trying a tool that does not exist.",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan, null);
+  assert.equal(decision.toolCallRecoveries?.length, 1);
+  assert.equal(decision.toolCallRecoveries?.[0]?.errorCode, "unsupported_tool");
+});
+
+test("buildQueryTurnDecisionFromToolCall recovers normalization failures", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: {
+      id: "tool_invalid_path",
+      type: "function",
+      function: {
+        name: "Read",
+        arguments: JSON.stringify({ file_path: path.resolve("/tmp/outside.txt") })
+      }
+    },
+    assistantText: "Reading an out-of-workspace file.",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan, null);
+  assert.equal(decision.toolCallRecoveries?.length, 1);
+  assert.equal(
+    decision.toolCallRecoveries?.[0]?.errorCode,
+    "tool_argument_normalization_failed"
+  );
 });
 
 test("buildQueryTurnDecisionFromToolCalls removes Calling narration when structured tool calls exist", () => {

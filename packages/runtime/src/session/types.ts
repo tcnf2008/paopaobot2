@@ -1,6 +1,6 @@
 import type { SessionCompactionSnapshot, SessionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
 import type {
-  IncompleteToolCallRecovery,
+  ToolCallRecovery,
   QueryTurnDecision,
   QueryTurnTrace
 } from "../model/types.ts";
@@ -46,7 +46,7 @@ export type QueryLoopTurnOperation =
     }
   | {
       type: "tool_recovery";
-      recovery: IncompleteToolCallRecovery;
+      recovery: ToolCallRecovery;
       trace: QueryTurnTrace | null;
     }
   | {

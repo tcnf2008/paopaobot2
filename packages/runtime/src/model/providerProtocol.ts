@@ -5,7 +5,7 @@ import {
   type ToolName
 } from "@paopao/shared";
 import type {
-  IncompleteToolCallRecovery,
+  ToolCallRecovery,
   QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnToolCall,
@@ -127,6 +127,28 @@ function shouldRebuildBlocks(
   return !hasToolCallBlock;
 }
 
+function buildToolCallRecovery(input: {
+  toolCallIndex: number;
+  toolCallId: string | null;
+  toolName: string;
+  argumentsJson: string;
+  errorCode: ToolCallRecovery["errorCode"];
+  retryable: boolean;
+  finishReason: string | null;
+  errorText: string;
+}): ToolCallRecovery {
+  return {
+    toolCallIndex: input.toolCallIndex,
+    toolCallId: input.toolCallId,
+    toolName: input.toolName,
+    argumentsJson: input.argumentsJson,
+    errorCode: input.errorCode,
+    retryable: input.retryable,
+    finishReason: input.finishReason,
+    errorText: input.errorText
+  };
+}
+
 function parseToolPlans(
   workspaceRoot: string,
   toolCalls: QueryTurnToolCall[],
@@ -134,46 +156,60 @@ function parseToolPlans(
   finishReason: string | null
 ) {
   const plans: ReturnType<typeof createToolPlanFromInput>[] = [];
-  const incompleteToolCalls: IncompleteToolCallRecovery[] = [];
+  const plannedToolCalls: Array<{ toolCallIndex: number; plan: ReturnType<typeof createToolPlanFromInput> }> = [];
+  const toolCallRecoveries: ToolCallRecovery[] = [];
 
   for (const [index, toolCall] of toolCalls.entries()) {
-    const toolName = toolCall.name as ToolName;
-    getToolByName(toolName);
+    const toolName = toolCall.name;
+    try {
+      getToolByName(toolName as ToolName);
+    } catch {
+      toolCallRecoveries.push(buildToolCallRecovery({
+        toolCallIndex: index,
+        toolCallId: toolCall.id,
+        toolName,
+        argumentsJson: toolCall.argumentsJson,
+        errorCode: "unsupported_tool",
+        retryable: false,
+        finishReason,
+        errorText:
+          `Tool call for ${toolName} could not be executed because that tool is not available ` +
+          "in this runtime. Choose a supported tool or respond to the user without calling it."
+      }));
+      continue;
+    }
 
     const trimmedArguments = toolCall.argumentsJson.trim();
     let parsedArguments: Record<string, unknown> = {};
     if (trimmedArguments) {
       try {
         parsedArguments = JSON.parse(toolCall.argumentsJson) as Record<string, unknown>;
-      } catch (error) {
+      } catch {
         const canRecoverFromTruncation =
           finishReason === "length" && index === toolCalls.length - 1;
-        if (canRecoverFromTruncation) {
-          incompleteToolCalls.push({
-            toolCallIndex: index,
-            toolCallId: toolCall.id,
-            toolName,
-            argumentsJson: toolCall.argumentsJson,
-            errorCode: "incomplete_tool_arguments",
-            retryable: true,
-            finishReason,
-            errorText:
-              `Tool call for ${toolName} could not be executed because its JSON arguments were ` +
+        toolCallRecoveries.push(buildToolCallRecovery({
+          toolCallIndex: index,
+          toolCallId: toolCall.id,
+          toolName,
+          argumentsJson: toolCall.argumentsJson,
+          errorCode: canRecoverFromTruncation
+            ? "incomplete_tool_arguments"
+            : "invalid_tool_arguments",
+          retryable: true,
+          finishReason,
+          errorText: canRecoverFromTruncation
+            ? `Tool call for ${toolName} could not be executed because its JSON arguments were ` +
               "truncated when the model hit the output length limit. " +
               "Re-issue the same tool call with complete JSON arguments. " +
               "If the payload is large, split the work into smaller steps, such as creating a " +
               "small file skeleton first and then using Edit to add the remaining content."
-          });
-          continue;
-        }
-        throw new Error(
-          `Assistant turn returned invalid JSON arguments for ${toolName}: ${
-            error instanceof Error ? error.message : "unknown error"
-          }`
-        );
+            : `Tool call for ${toolName} could not be executed because its JSON arguments were ` +
+              "invalid. Re-issue the same tool call with complete, valid JSON arguments."
+        }));
+        continue;
       }
     } else if (finishReason === "length" && index === toolCalls.length - 1) {
-      incompleteToolCalls.push({
+      toolCallRecoveries.push(buildToolCallRecovery({
         toolCallIndex: index,
         toolCallId: toolCall.id,
         toolName,
@@ -186,21 +222,42 @@ function parseToolPlans(
           "when the model hit the output length limit. " +
           "Re-issue the same tool call with complete JSON arguments. " +
           "If the payload is large, split the work into smaller steps."
-      });
+      }));
       continue;
     }
 
-    plans.push(
-      createToolPlanFromInput(toolName, parsedArguments, {
-      workspaceRoot,
-      accessPermission
-      })
-    );
+    try {
+      const plan = createToolPlanFromInput(toolName as ToolName, parsedArguments, {
+          workspaceRoot,
+          accessPermission
+        });
+      plans.push(plan);
+      plannedToolCalls.push({
+        toolCallIndex: index,
+        plan
+      });
+    } catch (error) {
+      toolCallRecoveries.push(buildToolCallRecovery({
+        toolCallIndex: index,
+        toolCallId: toolCall.id,
+        toolName,
+        argumentsJson: toolCall.argumentsJson,
+        errorCode: "tool_argument_normalization_failed",
+        retryable: true,
+        finishReason,
+        errorText:
+          `Tool call for ${toolName} could not be executed because its arguments were not valid ` +
+          `for this runtime: ${error instanceof Error ? error.message : "unknown error"}. ` +
+          "Re-issue the same tool call with corrected arguments."
+      }));
+      continue;
+    }
   }
 
   return {
     plans,
-    incompleteToolCalls
+    plannedToolCalls,
+    toolCallRecoveries
   };
 }
 
@@ -208,8 +265,9 @@ function mergeTrace(
   trace: QueryTurnTrace,
   assistantText: string | null,
   toolCalls: QueryTurnToolCall[],
+  plannedToolCalls: Array<{ toolCallIndex: number; plan: ReturnType<typeof createToolPlanFromInput> }>,
   blocks: QueryTurnBlock[],
-  incompleteToolCalls: IncompleteToolCallRecovery[]
+  toolCallRecoveries: ToolCallRecovery[]
 ): QueryTurnTrace {
   return {
     ...trace,
@@ -219,8 +277,9 @@ function mergeTrace(
       selectedToolName: toolCalls[0]?.name ?? trace.response.selectedToolName,
       selectedArgumentsJson: toolCalls[0]?.argumentsJson ?? trace.response.selectedArgumentsJson,
       toolCalls,
+      plannedToolCalls,
       blocks,
-      incompleteToolCalls
+      toolCallRecoveries
     }
   };
 }
@@ -241,13 +300,20 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
     ? buildDecisionBlocks(assistantText, toolCalls)
     : normalizeDecisionBlocks(input.blocks ?? [], toolCalls);
-  const { plans, incompleteToolCalls } = parseToolPlans(
+  const { plans, plannedToolCalls, toolCallRecoveries } = parseToolPlans(
     input.workspaceRoot,
     toolCalls,
     input.accessPermission ?? "workspace_only",
     input.finishReason
   );
-  const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks, incompleteToolCalls);
+  const trace = mergeTrace(
+    input.trace,
+    assistantText,
+    toolCalls,
+    plannedToolCalls,
+    finalBlocks,
+    toolCallRecoveries
+  );
 
   return {
     plan: plans[0] ?? null,
@@ -257,8 +323,9 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
     assistantText,
     toolCallId: toolCalls[0]?.id ?? null,
     toolCalls,
+    plannedToolCalls,
     blocks: finalBlocks,
-    incompleteToolCalls,
+    toolCallRecoveries,
     trace
   };
 }

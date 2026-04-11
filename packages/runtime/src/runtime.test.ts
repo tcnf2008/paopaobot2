@@ -1954,13 +1954,14 @@ test("runtime closes skipped tool calls after an earlier block-native tool failu
       "assistant:text",
       "assistant:tool_use",
       "tool:error",
+      "assistant:tool_use",
       "tool:tool_result",
       "assistant:text"
     ]
   );
-  assert.equal(selected.messages[6]?.contentJson?.skipped, true);
-  assert.equal(selected.messages[6]?.contentJson?.toolCallId, "tool_glob_block_native");
-  assert.match(selected.messages[6]?.contentText ?? "", /Skipped Glob/);
+  assert.equal(selected.messages[7]?.contentJson?.skipped, true);
+  assert.equal(selected.messages[7]?.contentJson?.toolCallId, "tool_glob_block_native");
+  assert.match(selected.messages[7]?.contentText ?? "", /Skipped Glob/);
 });
 
 test("Edit fails when the file has not been fully read in the session", async () => {
@@ -2080,7 +2081,7 @@ test("runtime records truncated tool arguments as a retryable tool failure and l
             argumentsJson: `{"file_path":"${targetFile.replace(/\\/g, "\\\\")}","content":"<html>`
           }
         ],
-        incompleteToolCalls: [
+        toolCallRecoveries: [
           {
             toolCallIndex: 0,
             toolCallId: "tool_truncated",
@@ -2194,6 +2195,205 @@ test("runtime records truncated tool arguments as a retryable tool failure and l
   assert.ok(toolError);
   assert.match(toolError?.contentText ?? "", /truncated/i);
   assert.equal(fs.readFileSync(targetFile, "utf8"), "<html><body>ok</body></html>");
+});
+
+test("runtime feeds tool planning failures back to the model and skips later tool calls in the same turn", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  let turnCount = 0;
+
+  const gateway = new ScriptedGateway((input) => {
+    turnCount += 1;
+    if (turnCount === 1) {
+      const retryableWritePlan = createToolPlanFromInput(
+        "Write",
+        {
+          file_path: targetFile,
+          content: "should-not-run"
+        },
+        { workspaceRoot }
+      );
+      return {
+        plan: null,
+        plans: [],
+        plannedToolCalls: [
+          {
+            toolCallIndex: 1,
+            plan: retryableWritePlan
+          }
+        ],
+        turnLabel: "invalid-first-tool",
+        finishReason: "tool_calls",
+        assistantText: "I will read a file and then write a note.",
+        toolCallId: "tool_bad_read",
+        toolCalls: [
+          {
+            id: "tool_bad_read",
+            name: "Read",
+            argumentsJson: JSON.stringify({ file_path: path.resolve("/tmp/outside.txt") })
+          },
+          {
+            id: "tool_write_after_failure",
+            name: "Write",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "should-not-run"
+            })
+          }
+        ],
+        blocks: [
+          {
+            type: "text",
+            text: "I will read a file and then write a note."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 0,
+            toolCallId: "tool_bad_read",
+            toolName: "Read",
+            argumentsJson: JSON.stringify({ file_path: path.resolve("/tmp/outside.txt") })
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 1,
+            toolCallId: "tool_write_after_failure",
+            toolName: "Write",
+            argumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "should-not-run"
+            })
+          }
+        ],
+        toolCallRecoveries: [
+          {
+            toolCallIndex: 0,
+            toolCallId: "tool_bad_read",
+            toolName: "Read",
+            argumentsJson: JSON.stringify({ file_path: path.resolve("/tmp/outside.txt") }),
+            errorCode: "tool_argument_normalization_failed",
+            retryable: true,
+            finishReason: "tool_calls",
+            errorText:
+              "Tool call for Read could not be executed because its arguments were not valid for this runtime."
+          }
+        ],
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "I will read a file and then write a note.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: null,
+            plannedToolCalls: [
+              {
+                toolCallIndex: 1,
+                plan: retryableWritePlan
+              }
+            ],
+            streamed: true
+          }
+        }
+      };
+    }
+
+    if (turnCount === 2) {
+      const toolMessages = input.prompt.queryMessages.filter((message) => message.role === "tool");
+      assert.ok(
+        toolMessages.some(
+          (message) =>
+            message.content.includes("not valid for this runtime") ||
+            message.content.includes("corrected arguments")
+        )
+      );
+      assert.ok(
+        toolMessages.some((message) => message.content.includes("Skipped Write"))
+      );
+      return {
+        plan: createToolPlanFromInput(
+          "Write",
+          {
+            file_path: targetFile,
+            content: "recovered"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "retry-after-planning-failure",
+        finishReason: "tool_calls",
+        assistantText: "Retrying with a valid write only.",
+        toolCallId: "tool_valid_write",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Retrying with a valid write only.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "recovered"
+            }),
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "done",
+      finishReason: "stop",
+      assistantText: "Done.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Done.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Inspect a file and leave a note."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+
+  const planningError = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "error" &&
+      message.contentJson?.code === "tool_argument_normalization_failed"
+  );
+  const skippedWrite = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      message.contentText.includes("Skipped Write")
+  );
+
+  assert.ok(planningError);
+  assert.ok(skippedWrite);
+  assert.equal(fs.readFileSync(targetFile, "utf8"), "recovered");
 });
 
 test("Edit rejects partial Read previews as edit preconditions", async () => {

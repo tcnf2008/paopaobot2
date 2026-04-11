@@ -29,7 +29,7 @@ import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.t
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
-import type { IncompleteToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
+import type { ToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
 import { truncatePreview } from "../tooling/common.ts";
 
 function getOptionalInputString(input: Record<string, unknown>, key: string): string | undefined {
@@ -188,11 +188,26 @@ type ToolExecutionPipelineOptions = {
 export class ToolExecutionPipeline {
   constructor(private readonly options: ToolExecutionPipelineOptions) {}
 
-  recordIncompleteToolCallFailure(
+  private buildRecoveryInputSummary(recovery: ToolCallRecovery): string {
+    switch (recovery.errorCode) {
+      case "incomplete_tool_arguments":
+        return `${recovery.toolName} arguments were truncated before execution`;
+      case "invalid_tool_arguments":
+        return `${recovery.toolName} arguments were invalid before execution`;
+      case "tool_argument_normalization_failed":
+        return `${recovery.toolName} arguments failed runtime validation before execution`;
+      case "unsupported_tool":
+        return `${recovery.toolName} is not available in this runtime`;
+      default:
+        return `${recovery.toolName} could not be prepared for execution`;
+    }
+  }
+
+  recordRecoveredToolCallFailure(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
-    input: {
-      recovery: IncompleteToolCallRecovery;
+      input: {
+      recovery: ToolCallRecovery;
       trace: QueryTurnTrace | null;
       promptId: string | null;
     }
@@ -205,9 +220,9 @@ export class ToolExecutionPipeline {
         toolCallId: input.recovery.toolCallId,
         toolName: input.recovery.toolName,
         input: {
-          _incomplete_arguments: true
+          _recovered_tool_call_failure: input.recovery.errorCode
         },
-        inputSummary: `${input.recovery.toolName} arguments were truncated before execution`,
+        inputSummary: this.buildRecoveryInputSummary(input.recovery),
         trace: input.trace
       },
       isSidechain: session.kind === "sidechain",
@@ -610,6 +625,30 @@ export class ToolExecutionPipeline {
     promptId: string | null,
     reason: "requires_action" | "error"
   ): TranscriptMessageSnapshot {
+    const toolUseMessage = this.appendMessage(workspace, session.id, {
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "",
+      contentJson: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        input: execution.plan.input,
+        inputSummary: execution.plan.inputSummary,
+        trace: execution.trace ?? null
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: toolUseMessage.createdAt,
+      status: reason === "requires_action" ? "requires_action" : "retrying",
+      latestToolCallId: execution.toolCallId,
+      latestToolName: execution.plan.toolName,
+      messageCount: toolUseMessage.sequenceNo
+    });
+
     const skippedMessage = this.appendMessage(workspace, session.id, {
       role: "tool",
       kind: "tool_result",

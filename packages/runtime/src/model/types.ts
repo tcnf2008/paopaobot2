@@ -49,8 +49,9 @@ export type QueryTurnResponseSummary = {
     name: string;
     argumentsJson: string;
   }>;
+  plannedToolCalls?: QueryTurnPlannedToolCall[];
   blocks?: QueryTurnBlock[];
-  incompleteToolCalls?: IncompleteToolCallRecovery[];
+  toolCallRecoveries?: ToolCallRecovery[];
   streamed: boolean;
   transportResponseStatus?: number | null;
   transportResponseBodyText?: string | null;
@@ -62,13 +63,22 @@ export type QueryTurnToolCall = {
   argumentsJson: string;
 };
 
-export type IncompleteToolCallRecovery = {
+export type QueryTurnPlannedToolCall = {
+  toolCallIndex: number;
+  plan: ToolCallPlan;
+};
+
+export type ToolCallRecovery = {
   toolCallIndex: number;
   toolCallId: string | null;
   toolName: string;
   argumentsJson: string;
-  errorCode: "incomplete_tool_arguments";
-  retryable: true;
+  errorCode:
+    | "incomplete_tool_arguments"
+    | "invalid_tool_arguments"
+    | "tool_argument_normalization_failed"
+    | "unsupported_tool";
+  retryable: boolean;
   finishReason: string | null;
   errorText: string;
 };
@@ -99,8 +109,9 @@ export type QueryTurnDecision = {
   assistantText: string | null;
   toolCallId: string | null;
   toolCalls?: QueryTurnToolCall[];
+  plannedToolCalls?: QueryTurnPlannedToolCall[];
   blocks?: QueryTurnBlock[];
-  incompleteToolCalls?: IncompleteToolCallRecovery[];
+  toolCallRecoveries?: ToolCallRecovery[];
   trace: QueryTurnTrace;
 };
 
