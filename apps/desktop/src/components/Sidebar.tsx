@@ -18,11 +18,7 @@ import {
   verticalListSortingStrategy
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type {
-  SessionSnapshot,
-  SidebarSnapshot,
-  WorkspaceSidebarGroup
-} from "@paopao/shared";
+import type { WorkspaceSidebarGroup } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
 type SidebarProps = {
@@ -37,8 +33,15 @@ type WorkspaceGroupItemProps = {
   pendingDeleteKey: string | null;
   menuWorkspaceId: string | null;
   menuRef: React.RefObject<HTMLDivElement | null>;
+  editingSessionKey: string | null;
+  editingTitle: string;
+  sessionMenuKey: string | null;
   onCreateSession: (workspaceId: string) => void;
   onSelectSession: (workspaceId: string, sessionId: string) => void;
+  onBeginRename: (workspaceId: string, sessionId: string, currentTitle: string) => void;
+  onRenameTitleChange: (title: string) => void;
+  onCommitRename: (workspaceId: string, sessionId: string) => Promise<void>;
+  onCancelRename: () => void;
   onDeleteSession: (workspaceId: string, sessionId: string) => Promise<void>;
   onCloseWorkspace: (workspaceId: string) => void;
   onOpenWorkspaceInFinder: (workspaceId: string) => void;
@@ -46,6 +49,7 @@ type WorkspaceGroupItemProps = {
   onSetWorkspaceOverflowExpanded: (workspaceId: string, isExpanded: boolean) => void;
   setMenuWorkspaceId: React.Dispatch<React.SetStateAction<string | null>>;
   setPendingDeleteKey: React.Dispatch<React.SetStateAction<string | null>>;
+  setSessionMenuKey: React.Dispatch<React.SetStateAction<string | null>>;
 };
 
 const VISIBLE_SESSION_COUNT = 10;
@@ -93,15 +97,23 @@ function WorkspaceGroupItem({
   pendingDeleteKey,
   menuWorkspaceId,
   menuRef,
+  editingSessionKey,
+  editingTitle,
+  sessionMenuKey,
   onCreateSession,
   onSelectSession,
+  onBeginRename,
+  onRenameTitleChange,
+  onCommitRename,
+  onCancelRename,
   onDeleteSession,
   onCloseWorkspace,
   onOpenWorkspaceInFinder,
   onSetWorkspaceCollapsed,
   onSetWorkspaceOverflowExpanded,
   setMenuWorkspaceId,
-  setPendingDeleteKey
+  setPendingDeleteKey,
+  setSessionMenuKey
 }: WorkspaceGroupItemProps) {
   const {
     attributes,
@@ -235,39 +247,92 @@ function WorkspaceGroupItem({
         <div className="workspace-session-list">
           {visibleSessions.map((item) => {
             const deleteKey = `${group.workspace.id}:${item.id}`;
+            const sessionMenuKeyValue = `${group.workspace.id}:${item.id}`;
             const isPendingDelete = pendingDeleteKey === deleteKey;
             const isActiveSession = item.id === activeSessionId && group.workspace.id === activeWorkspaceId;
+            const isEditing = editingSessionKey === sessionMenuKeyValue;
+            const isSessionMenuOpen = sessionMenuKey === sessionMenuKeyValue;
 
             return (
               <div
                 key={item.id}
                 className={`session-row ${isActiveSession ? "active" : ""}`}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setMenuWorkspaceId(null);
+                  setPendingDeleteKey(null);
+                  setSessionMenuKey(isSessionMenuOpen ? null : sessionMenuKeyValue);
+                }}
               >
-                <button
-                  type="button"
-                  className="session-main-button"
-                  onClick={() => onSelectSession(group.workspace.id, item.id)}
-                >
-                  <div className="session-item-icon">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                    </svg>
+                {isEditing ? (
+                  <div className="session-rename-form">
+                    <div className="session-item-icon">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                      </svg>
+                    </div>
+                    <input
+                      autoFocus
+                      className="session-rename-input"
+                      value={editingTitle}
+                      onChange={(event) => onRenameTitleChange(event.target.value)}
+                      onBlur={() => {
+                        void onCommitRename(group.workspace.id, item.id);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void onCommitRename(group.workspace.id, item.id);
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          onCancelRename();
+                        }
+                      }}
+                    />
                   </div>
-                  <div className="session-item-title">{item.title}</div>
-                  {item.messageCount > 0 ? (
-                    <div className="session-item-badge">{item.messageCount}</div>
-                  ) : null}
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="session-main-button"
+                    onClick={() => onSelectSession(group.workspace.id, item.id)}
+                  >
+                    <div className="session-item-icon">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                      </svg>
+                    </div>
+                    <div className="session-item-title">{item.title}</div>
+                    {item.messageCount > 0 ? (
+                      <div className="session-item-badge">{item.messageCount}</div>
+                    ) : null}
+                  </button>
+                )}
 
                 <div className="session-actions">
                   <span className={`session-time ${isPendingDelete ? "hidden" : ""}`}>
                     {formatRelativeTime(item.updatedAt)}
                   </span>
+                  {isSessionMenuOpen ? (
+                    <div className="session-menu" ref={menuRef}>
+                      <button
+                        type="button"
+                        className="workspace-menu-item"
+                        onClick={() => {
+                          setSessionMenuKey(null);
+                          onBeginRename(group.workspace.id, item.id, item.title);
+                        }}
+                      >
+                        重命名
+                      </button>
+                    </div>
+                  ) : null}
                   <button
                     type="button"
                     className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
                     title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
                     onClick={async () => {
+                      setSessionMenuKey(null);
                       if (!isPendingDelete) {
                         setPendingDeleteKey(deleteKey);
                         return;
@@ -317,6 +382,9 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
   const actions = usePaopaoActions();
   const [menuWorkspaceId, setMenuWorkspaceId] = useState<string | null>(null);
   const [pendingDeleteKey, setPendingDeleteKey] = useState<string | null>(null);
+  const [sessionMenuKey, setSessionMenuKey] = useState<string | null>(null);
+  const [editingSessionKey, setEditingSessionKey] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sensors = useSensors(
@@ -346,6 +414,7 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
     const handlePointerDown = (event: MouseEvent) => {
       if (menuRef.current && event.target instanceof Node && !menuRef.current.contains(event.target)) {
         setMenuWorkspaceId(null);
+        setSessionMenuKey(null);
       }
     };
 
@@ -356,6 +425,28 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
   const activeWorkspaceId = sidebar.activeWorkspaceId ?? workspace?.id ?? null;
   const activeSessionId = sidebar.activeSessionId ?? session?.id ?? null;
   const orderedWorkspaceIds = sidebar.groups.map((group) => group.workspace.id);
+
+  async function handleCommitRename(workspaceId: string, sessionId: string): Promise<void> {
+    const nextTitle = editingTitle.trim();
+    if (!nextTitle) {
+      setEditingTitle("");
+      setEditingSessionKey(null);
+      return;
+    }
+
+    try {
+      await actions.renameSession(workspaceId, sessionId, nextTitle);
+      setEditingSessionKey(null);
+      setEditingTitle("");
+    } catch {
+      // Error state is surfaced by the store; keep editing mode active.
+    }
+  }
+
+  function handleCancelRename(): void {
+    setEditingSessionKey(null);
+    setEditingTitle("");
+  }
 
   function handleDragEnd(event: DragEndEvent): void {
     const { active, over } = event;
@@ -436,8 +527,18 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                     pendingDeleteKey={pendingDeleteKey}
                     menuWorkspaceId={menuWorkspaceId}
                     menuRef={menuRef}
+                    editingSessionKey={editingSessionKey}
+                    editingTitle={editingTitle}
+                    sessionMenuKey={sessionMenuKey}
                     onCreateSession={(workspaceId) => void actions.createSession(workspaceId)}
                     onSelectSession={(workspaceId, sessionId) => void actions.selectSession(workspaceId, sessionId)}
+                    onBeginRename={(_workspaceId, sessionId, currentTitle) => {
+                      setEditingSessionKey(`${group.workspace.id}:${sessionId}`);
+                      setEditingTitle(currentTitle);
+                    }}
+                    onRenameTitleChange={setEditingTitle}
+                    onCommitRename={handleCommitRename}
+                    onCancelRename={handleCancelRename}
                     onDeleteSession={(workspaceId, sessionId) => actions.deleteSession(workspaceId, sessionId)}
                     onCloseWorkspace={(workspaceId) => void actions.closeWorkspace(workspaceId)}
                     onOpenWorkspaceInFinder={(workspaceId) => void actions.openWorkspaceInFinder(workspaceId)}
@@ -449,6 +550,7 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                     }
                     setMenuWorkspaceId={setMenuWorkspaceId}
                     setPendingDeleteKey={setPendingDeleteKey}
+                    setSessionMenuKey={setSessionMenuKey}
                   />
                 ))}
               </div>
@@ -462,8 +564,15 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                   pendingDeleteKey={pendingDeleteKey}
                   menuWorkspaceId={menuWorkspaceId}
                   menuRef={menuRef}
+                  editingSessionKey={editingSessionKey}
+                  editingTitle={editingTitle}
+                  sessionMenuKey={sessionMenuKey}
                   onCreateSession={() => {}}
                   onSelectSession={() => {}}
+                  onBeginRename={() => {}}
+                  onRenameTitleChange={() => {}}
+                  onCommitRename={async () => {}}
+                  onCancelRename={() => {}}
                   onDeleteSession={async () => {}}
                   onCloseWorkspace={() => {}}
                   onOpenWorkspaceInFinder={() => {}}
@@ -471,6 +580,7 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                   onSetWorkspaceOverflowExpanded={() => {}}
                   setMenuWorkspaceId={() => {}}
                   setPendingDeleteKey={() => {}}
+                  setSessionMenuKey={() => {}}
                 />
               ) : null}
             </DragOverlay>

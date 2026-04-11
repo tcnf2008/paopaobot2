@@ -6,6 +6,16 @@ import type {
   PythonSidecarClientLike
 } from "../../integrations/pythonSidecar/types.ts";
 
+const mockAppSettings = {
+  accessPermission: "workspace_only" as const,
+  llmBaseUrl: "",
+  llmApiKey: "",
+  llmModel: "",
+  llmContextWindowTokens: 128_000,
+  llmMaxOutputTokens: 8_192,
+  websearchKey: ""
+};
+
 test("WebFetchTool description explains verification and citation workflow", () => {
   assert.match(WebFetchTool.description, /计划真正依赖的那个页面/);
   assert.match(WebFetchTool.description, /extraction_mode=technical_doc/);
@@ -71,6 +81,7 @@ test("WebFetchTool returns extracted content from the python sidecar client", as
   const output = await WebFetchTool.execute(input, {
     workspaceRoot: "/tmp/workspace",
     accessPermission: "workspace_only",
+    appSettings: mockAppSettings,
     pythonSidecarClient
   });
 

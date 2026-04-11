@@ -57,6 +57,7 @@ export type ToolCommandParseContext = {
 export type ToolExecutionContext = {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
+  appSettings: import("@paopao/shared").AppSettings;
   sessionId?: string;
   workspaceId?: string;
   signal?: AbortSignal;

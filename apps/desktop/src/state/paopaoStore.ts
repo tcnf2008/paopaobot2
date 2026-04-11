@@ -46,7 +46,13 @@ type StateUpdater = (current: PaopaoState) => PaopaoState;
 
 const INITIAL_STATE: PaopaoState = {
   appSettings: {
-    accessPermission: "workspace_only"
+    accessPermission: "workspace_only",
+    llmBaseUrl: "",
+    llmApiKey: "",
+    llmModel: "",
+    llmContextWindowTokens: 128_000,
+    llmMaxOutputTokens: 8_192,
+    websearchKey: ""
   },
   sidebar: {
     groups: [],
@@ -578,6 +584,21 @@ class PaopaoStore {
         this.hydrateAppState(result);
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to switch session.");
+      }
+    },
+    renameSession: async (workspaceId: string, sessionId: string, title: string): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.renameSession({
+          workspaceId,
+          sessionId,
+          title
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to rename session.");
+        throw error;
       }
     },
     deleteSession: async (workspaceId: string, sessionId: string): Promise<void> => {

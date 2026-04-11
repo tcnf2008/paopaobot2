@@ -6,6 +6,7 @@ import type {
   ExportSkillInput,
   ImportSkillInput,
   ReloadSkillsInput,
+  RenameSessionInput,
   RuntimeEvent,
   SelectSessionInput,
   SubmitSkillFeedbackInput,
@@ -42,6 +43,9 @@ const api: DesktopApi = {
   },
   selectSession(input: SelectSessionInput) {
     return ipcRenderer.invoke("paopao:session-select", input);
+  },
+  renameSession(input: RenameSessionInput) {
+    return ipcRenderer.invoke("paopao:session-rename", input);
   },
   deleteSession(input) {
     return ipcRenderer.invoke("paopao:session-delete", input);

@@ -16,7 +16,13 @@ test("AppSettingsStore returns workspace_only by default", () => {
   });
 
   assert.deepEqual(store.read(), {
-    accessPermission: "workspace_only"
+    accessPermission: "workspace_only",
+    llmBaseUrl: "",
+    llmApiKey: "",
+    llmModel: "",
+    llmContextWindowTokens: 128_000,
+    llmMaxOutputTokens: 8_192,
+    websearchKey: ""
   });
 });
 
@@ -27,14 +33,32 @@ test("AppSettingsStore persists full_disk_access", () => {
   });
 
   const saved = store.write({
-    accessPermission: "full_disk_access"
+    accessPermission: "full_disk_access",
+    llmBaseUrl: "https://example.com/v1",
+    llmApiKey: "api-key",
+    llmModel: "astron-code-latest",
+    llmContextWindowTokens: 256_000,
+    llmMaxOutputTokens: 16_384,
+    websearchKey: "search-key"
   });
 
   assert.deepEqual(saved, {
-    accessPermission: "full_disk_access"
+    accessPermission: "full_disk_access",
+    llmBaseUrl: "https://example.com/v1",
+    llmApiKey: "api-key",
+    llmModel: "astron-code-latest",
+    llmContextWindowTokens: 256_000,
+    llmMaxOutputTokens: 16_384,
+    websearchKey: "search-key"
   });
   assert.deepEqual(store.read(), {
-    accessPermission: "full_disk_access"
+    accessPermission: "full_disk_access",
+    llmBaseUrl: "https://example.com/v1",
+    llmApiKey: "api-key",
+    llmModel: "astron-code-latest",
+    llmContextWindowTokens: 256_000,
+    llmMaxOutputTokens: 16_384,
+    websearchKey: "search-key"
   });
 });
 
@@ -49,6 +73,12 @@ test("AppSettingsStore falls back to workspace_only for invalid content", () => 
   });
 
   assert.deepEqual(store.read(), {
-    accessPermission: "workspace_only"
+    accessPermission: "workspace_only",
+    llmBaseUrl: "",
+    llmApiKey: "",
+    llmModel: "",
+    llmContextWindowTokens: 128_000,
+    llmMaxOutputTokens: 8_192,
+    websearchKey: ""
   });
 });

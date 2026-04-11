@@ -108,10 +108,13 @@ function asOptionalInteger(value: unknown): number | null {
 }
 
 export function readWebSearchApiConfig(
+  apiKeyOverride?: string | null,
   env: NodeJS.ProcessEnv = process.env
 ): WebSearchApiConfig | null {
   const apiUrl = env.PAOPAO_WEB_SEARCH_API_URL?.trim() ?? "";
-  const apiKey = env.PAOPAO_WEB_SEARCH_API_KEY?.trim() ?? "";
+  const apiKey = (typeof apiKeyOverride === "string" && apiKeyOverride.trim()
+    ? apiKeyOverride.trim()
+    : env.PAOPAO_WEB_SEARCH_API_KEY?.trim() ?? "");
   const timeoutRaw = Number.parseInt(env.PAOPAO_WEB_SEARCH_TIMEOUT_MS ?? "", 10);
 
   if (!apiUrl || !apiKey) {
@@ -279,17 +282,17 @@ export const WebSearchTool = buildTool({
   getStepTitle(): string {
     return "Search the web";
   },
-  async execute(input): Promise<{
+  async execute(input, context): Promise<{
     rawOutputText: string;
     preview: string;
     mimeType: string;
     artifactKind: "report";
     llmContent: Record<string, unknown>;
   }> {
-    const config = readWebSearchApiConfig();
+    const config = readWebSearchApiConfig(context.appSettings.websearchKey);
     if (!config) {
       throw new Error(
-        "WebSearch is not configured. Set PAOPAO_WEB_SEARCH_API_URL and PAOPAO_WEB_SEARCH_API_KEY."
+        "WebSearch is not configured. Set PAOPAO_WEB_SEARCH_API_URL and either the websearchKey setting or PAOPAO_WEB_SEARCH_API_KEY."
       );
     }
 

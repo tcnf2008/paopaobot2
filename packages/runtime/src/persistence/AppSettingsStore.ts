@@ -3,8 +3,32 @@ import path from "node:path";
 import type { AppSettings } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function coercePositiveInt(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : fallback;
+}
+
+function coerceNonEmptyString(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
 const DEFAULT_APP_SETTINGS: AppSettings = {
-  accessPermission: "workspace_only"
+  accessPermission: "workspace_only",
+  llmBaseUrl: process.env.PAOPAO_LLM_BASE_URL?.trim() || "",
+  llmApiKey: process.env.PAOPAO_LLM_API_KEY?.trim() || "",
+  llmModel: process.env.PAOPAO_LLM_MODEL?.trim() || "",
+  llmContextWindowTokens: parsePositiveInt(process.env.PAOPAO_LLM_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW_TOKENS),
+  llmMaxOutputTokens: parsePositiveInt(process.env.PAOPAO_LLM_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
+  websearchKey: process.env.PAOPAO_WEB_SEARCH_API_KEY?.trim() || ""
 };
 
 type AppSettingsStoreOptions = {
@@ -25,9 +49,22 @@ export class AppSettingsStore {
 
     try {
       const parsed = JSON.parse(fs.readFileSync(this.options.path, "utf8")) as Partial<AppSettings>;
+      const defaultSettings = DEFAULT_APP_SETTINGS;
       return {
         accessPermission:
-          parsed.accessPermission === "full_disk_access" ? "full_disk_access" : "workspace_only"
+          parsed.accessPermission === "full_disk_access" ? "full_disk_access" : "workspace_only",
+        llmBaseUrl: coerceNonEmptyString(parsed.llmBaseUrl, defaultSettings.llmBaseUrl),
+        llmApiKey: coerceNonEmptyString(parsed.llmApiKey, defaultSettings.llmApiKey),
+        llmModel: coerceNonEmptyString(parsed.llmModel, defaultSettings.llmModel),
+        llmContextWindowTokens: coercePositiveInt(
+          parsed.llmContextWindowTokens,
+          defaultSettings.llmContextWindowTokens
+        ),
+        llmMaxOutputTokens: coercePositiveInt(
+          parsed.llmMaxOutputTokens,
+          defaultSettings.llmMaxOutputTokens
+        ),
+        websearchKey: coerceNonEmptyString(parsed.websearchKey, defaultSettings.websearchKey)
       };
     } catch {
       return DEFAULT_APP_SETTINGS;
@@ -35,11 +72,18 @@ export class AppSettingsStore {
   }
 
   write(input: Partial<AppSettings>): AppSettings {
+    const current = this.read();
     const nextSettings: AppSettings = {
-      ...this.read(),
+      ...current,
       ...input,
       accessPermission:
-        input.accessPermission === "full_disk_access" ? "full_disk_access" : "workspace_only"
+        input.accessPermission === "full_disk_access" ? "full_disk_access" : "workspace_only",
+      llmBaseUrl: coerceNonEmptyString(input.llmBaseUrl, current.llmBaseUrl),
+      llmApiKey: coerceNonEmptyString(input.llmApiKey, current.llmApiKey),
+      llmModel: coerceNonEmptyString(input.llmModel, current.llmModel),
+      llmContextWindowTokens: coercePositiveInt(input.llmContextWindowTokens, current.llmContextWindowTokens),
+      llmMaxOutputTokens: coercePositiveInt(input.llmMaxOutputTokens, current.llmMaxOutputTokens),
+      websearchKey: coerceNonEmptyString(input.websearchKey, current.websearchKey)
     };
 
     this.ensureParentDir();

@@ -2,6 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WebSearchTool, parseWebSearchApiResponse, readWebSearchApiConfig } from "./WebSearchTool.ts";
 
+const mockAppSettings = {
+  accessPermission: "workspace_only" as const,
+  llmBaseUrl: "",
+  llmApiKey: "",
+  llmModel: "",
+  llmContextWindowTokens: 128_000,
+  llmMaxOutputTokens: 8_192,
+  websearchKey: ""
+};
+
 test("WebSearchTool description explains discovery and verification workflow", () => {
   assert.match(WebSearchTool.description, /官方文档、外部 API、包行为/);
   assert.match(WebSearchTool.description, /WebSearch 用于发现/);
@@ -9,7 +19,7 @@ test("WebSearchTool description explains discovery and verification workflow", (
 });
 
 test("readWebSearchApiConfig returns null when configuration is incomplete", () => {
-  assert.equal(readWebSearchApiConfig({}), null);
+  assert.equal(readWebSearchApiConfig(undefined, {}), null);
 });
 
 test("parseWebSearchApiResponse extracts search results and usage", () => {
@@ -131,7 +141,8 @@ test("WebSearchTool executes against the configured provider and returns structu
     });
     const result = await WebSearchTool.execute(normalizedInput, {
       workspaceRoot: "/tmp/workspace",
-      accessPermission: "workspace_only"
+      accessPermission: "workspace_only",
+      appSettings: mockAppSettings
     });
 
     assert.deepEqual(seenRequest, {

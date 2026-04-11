@@ -60,7 +60,13 @@ const mockAppState: AppStateSnapshot = {
 };
 
 const mockSettings: AppSettings = {
-  accessPermission: "workspace_only"
+  accessPermission: "workspace_only",
+  llmBaseUrl: "https://example.com/v1",
+  llmApiKey: "mock-api-key",
+  llmModel: "astron-code-latest",
+  llmContextWindowTokens: 128_000,
+  llmMaxOutputTokens: 8_192,
+  websearchKey: ""
 };
 
 export const createMockApi = (): DesktopApi => {
@@ -82,6 +88,7 @@ export const createMockApi = (): DesktopApi => {
     },
     createSession: async () => mockAppState,
     selectSession: async () => mockAppState,
+    renameSession: async () => mockAppState,
     deleteSession: async () => mockAppState,
     cancelSession: async () => mockAppState,
     reorderWorkspaces: async () => mockAppState,

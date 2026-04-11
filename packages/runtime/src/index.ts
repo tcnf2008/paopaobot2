@@ -25,6 +25,7 @@ import type {
   ImportSkillInput,
   OpenWorkspaceResult,
   ReloadSkillsInput,
+  RenameSessionInput,
   ReorderWorkspacesInput,
   RuntimeEvent,
   SelectSessionInput,
@@ -87,6 +88,7 @@ type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
   skillsRoot?: string;
+  appSettingsPath?: string;
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
@@ -103,6 +105,7 @@ type WorkspaceCache = {
 };
 
 const APP_DIR_NAME = ".paopao";
+const DEFAULT_APP_SETTINGS_PATH = path.join(os.homedir(), APP_DIR_NAME, "app-settings.json");
 const execFileAsync = promisify(execFile);
 const AUTOMATION_TICK_INTERVAL_MS = 30_000;
 
@@ -116,6 +119,28 @@ function createId(prefix: string): string {
 
 function workspaceIdFromRoot(rootPath: string): string {
   return `ws_${createHash("sha1").update(rootPath).digest("hex").slice(0, 16)}`;
+}
+
+function resolveAppSettingsPath(options: RuntimeOptions): string {
+  if (options.appSettingsPath) {
+    return path.resolve(options.appSettingsPath);
+  }
+
+  if (options.dataRoot) {
+    return path.join(path.resolve(options.dataRoot), "app-settings.json");
+  }
+
+  return DEFAULT_APP_SETTINGS_PATH;
+}
+
+function deriveAutoSessionTitle(prompt: string): string {
+  const normalized = prompt.trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return SessionStore.DEFAULT_SESSION_TITLE;
+  }
+
+  const limit = 32;
+  return normalized.length > limit ? `${normalized.slice(0, limit).trim()}...` : normalized;
 }
 
 function loadRuntimeEnv(repoRoot?: string): void {
@@ -199,6 +224,9 @@ export class PaopaoRuntime {
     fs.mkdirSync(this.dataRoot, { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "logs"), { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "workspaces"), { recursive: true });
+    this.appSettingsStore = new AppSettingsStore({
+      path: resolveAppSettingsPath(options)
+    });
 
     this.logger = createAppLogger({
       dataRoot: this.dataRoot,
@@ -209,6 +237,7 @@ export class PaopaoRuntime {
       options.modelGateway ??
       new ModelGateway({
         llm: options.llm,
+        getAppSettings: () => this.getAppSettings(),
         logger: this.logger
       });
     const pythonSidecarManager = options.pythonSidecarClient
@@ -230,9 +259,6 @@ export class PaopaoRuntime {
       dataRoot: this.dataRoot,
       skillsRoot,
       workspaceIdFromRoot
-    });
-    this.appSettingsStore = new AppSettingsStore({
-      path: storageLayout.getAppSettingsPath()
     });
     this.workspaceRegistryStore = new WorkspaceRegistryStore({
       path: storageLayout.getWorkspaceRegistryPath()
@@ -788,6 +814,29 @@ export class PaopaoRuntime {
     return this.buildAppStateSnapshot();
   }
 
+  renameSessionForApp(input: RenameSessionInput): AppStateSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    const title = input.title.trim();
+    if (!title) {
+      throw new Error("Session title is required.");
+    }
+    if (title.length > 80) {
+      throw new Error("Session title must be 80 characters or fewer.");
+    }
+
+    const session = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      title,
+      titleSource: "manual"
+    });
+    this.upsertCachedSession(input.workspaceId, session);
+    this.emitEvent({
+      eventType: "session.updated",
+      workspaceId: input.workspaceId,
+      payload: { session }
+    });
+    return this.buildAppStateSnapshot();
+  }
+
   selectSessionForApp(input: SelectSessionInput): AppStateSnapshot {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     this.sessionStore.selectSession(workspaceRoot, input.sessionId);
@@ -1161,6 +1210,23 @@ export class PaopaoRuntime {
     }
 
     let effectiveSession = session;
+    if (
+      effectiveSession.titleSource !== "manual" &&
+      effectiveSession.messageCount === 0
+    ) {
+      const autoTitledSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+        title: deriveAutoSessionTitle(content),
+        titleSource: "auto"
+      });
+      effectiveSession = autoTitledSession;
+      this.upsertCachedSession(input.workspaceId, autoTitledSession);
+      this.emitEvent({
+        eventType: "session.updated",
+        workspaceId: input.workspaceId,
+        payload: { session: autoTitledSession }
+      });
+    }
+
     if (session.kind === "primary") {
       const activeTask = session.taskId ? this.taskStore.getTask(workspaceRoot, session.taskId) : null;
       if (activeTask && !["completed", "failed", "cancelled", "abandoned"].includes(activeTask.status)) {

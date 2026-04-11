@@ -81,7 +81,7 @@ class ScriptedGateway extends ModelGateway {
     private readonly responder: (
       input: QueryTurnProviderRequest
     ) => Promise<QueryTurnDecision> | QueryTurnDecision,
-    private readonly options?: {
+    private readonly scriptedOptions?: {
       textResponder?: (input: {
         workspaceRoot: string;
         messages: QueryProtocolMessage[];
@@ -92,7 +92,7 @@ class ScriptedGateway extends ModelGateway {
       contextBudget?: Partial<ContextBudgetSettings>;
     }
   ) {
-    super({ contextBudget: options?.contextBudget });
+    super({ contextBudget: scriptedOptions?.contextBudget });
   }
 
   override get hasQueryTurn(): boolean {
@@ -119,11 +119,11 @@ class ScriptedGateway extends ModelGateway {
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
   }): Promise<string | null> {
-    if (!this.options?.textResponder) {
+    if (!this.scriptedOptions?.textResponder) {
       return null;
     }
 
-    return await this.options.textResponder(input);
+    return await this.scriptedOptions.textResponder(input);
   }
 }
 

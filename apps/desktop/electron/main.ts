@@ -17,6 +17,7 @@ import type {
   ExportSkillInput,
   ImportSkillInput,
   ReloadSkillsInput,
+  RenameSessionInput,
   ReorderWorkspacesInput,
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
@@ -184,6 +185,10 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:session-select", (input: SelectSessionInput) => {
     return runtime.selectSessionForApp(input);
+  });
+
+  handleIpc("paopao:session-rename", (input: RenameSessionInput) => {
+    return runtime.renameSessionForApp(input);
   });
 
   handleIpc("paopao:session-delete", (input: DeleteSessionInput) => {

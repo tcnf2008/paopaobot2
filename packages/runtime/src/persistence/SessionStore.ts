@@ -18,6 +18,7 @@ type SessionStoreOptions = {
 
 type SessionUpdate = {
   title?: string;
+  titleSource?: SessionSnapshot["titleSource"];
   status?: SessionSnapshot["status"];
   parentSessionId?: string | null;
   taskId?: string | null;
@@ -38,6 +39,8 @@ type WorkspaceState = {
 
 export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
+
+  static readonly DEFAULT_SESSION_TITLE = "新会话";
 
   private readWorkspaceStateFile(statePath: string): WorkspaceState | null {
     if (!fs.existsSync(statePath)) {
@@ -73,6 +76,7 @@ export class SessionStore {
     const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
     return {
       ...parsed,
+      titleSource: parsed.titleSource ?? "default",
       latestPromptId: parsed.latestPromptId ?? null
     };
   }
@@ -91,7 +95,8 @@ export class SessionStore {
     return {
       id: sessionId,
       workspaceId,
-      title: recovery.title ?? sessionId,
+      title: recovery.title ?? SessionStore.DEFAULT_SESSION_TITLE,
+      titleSource: recovery.title ? "auto" : "default",
       kind: recovery.kind,
       status: recovery.status,
       parentSessionId: locator?.parentSessionId ?? null,
@@ -140,6 +145,9 @@ export class SessionStore {
     return {
       ...base,
       title: stored?.title?.trim() || transcriptDerived.title || base.title,
+      titleSource:
+        stored?.titleSource ??
+        (transcriptDerived.title ? "auto" : base.titleSource ?? "default"),
       kind: transcriptDerived.kind,
       status,
       parentSessionId: stored?.parentSessionId ?? locator?.parentSessionId ?? null,
@@ -288,7 +296,8 @@ export class SessionStore {
     const session: SessionSnapshot = {
       id: this.options.createId("session"),
       workspaceId: workspace.id,
-      title: input.title?.trim() || workspace.name,
+      title: input.title?.trim() || SessionStore.DEFAULT_SESSION_TITLE,
+      titleSource: input.title?.trim() ? "manual" : "default",
       kind: input.kind ?? "primary",
       status: "idle",
       parentSessionId: input.parentSessionId ?? null,
@@ -351,6 +360,7 @@ export class SessionStore {
     const next: SessionSnapshot = {
       ...current,
       title: update.title ?? current.title,
+      titleSource: update.titleSource ?? current.titleSource,
       status: update.status ?? current.status,
       parentSessionId:
         update.parentSessionId === undefined ? current.parentSessionId : update.parentSessionId,

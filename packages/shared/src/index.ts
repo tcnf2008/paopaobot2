@@ -87,6 +87,12 @@ export type AppAccessPermission = "workspace_only" | "full_disk_access";
 
 export type AppSettings = {
   accessPermission: AppAccessPermission;
+  llmBaseUrl: string;
+  llmApiKey: string;
+  llmModel: string;
+  llmContextWindowTokens: number;
+  llmMaxOutputTokens: number;
+  websearchKey: string;
 };
 
 export type SessionStatus =
@@ -101,6 +107,8 @@ export type SessionStatus =
   | "error";
 
 export type SessionKind = "primary" | "sidechain";
+
+export type SessionTitleSource = "default" | "auto" | "manual";
 
 export type TaskStatus =
   | "pending"
@@ -261,6 +269,7 @@ export type SessionSnapshot = {
   id: string;
   workspaceId: string;
   title: string;
+  titleSource: SessionTitleSource;
   kind: SessionKind;
   status: SessionStatus;
   parentSessionId: string | null;
@@ -430,6 +439,12 @@ export type SelectSessionResult = {
 export type DeleteSessionInput = {
   workspaceId: string;
   sessionId: string;
+};
+
+export type RenameSessionInput = {
+  workspaceId: string;
+  sessionId: string;
+  title: string;
 };
 
 export type CancelSessionInput = {
@@ -613,6 +628,7 @@ export interface DesktopApi {
   continueSession(input: ContinueSessionInput): Promise<ContinueSessionResult>;
   createSession(input: CreateSessionInput): Promise<AppStateSnapshot>;
   selectSession(input: SelectSessionInput): Promise<AppStateSnapshot>;
+  renameSession(input: RenameSessionInput): Promise<AppStateSnapshot>;
   deleteSession(input: DeleteSessionInput): Promise<AppStateSnapshot>;
   cancelSession(input: CancelSessionInput): Promise<AppStateSnapshot>;
   reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;

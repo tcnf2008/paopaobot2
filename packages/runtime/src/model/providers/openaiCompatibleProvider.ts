@@ -22,6 +22,7 @@ export type OpenAICompatibleAgentTurnConfig = {
   apiKey: string;
   model: string;
   timeoutMs: number;
+  maxOutputTokens?: number;
 };
 
 type OpenAICompatibleChatCompletionResponse = {
@@ -143,14 +144,25 @@ function createStreamIdleTimeoutError(timeoutMs: number): Error {
   return error;
 }
 
+function pickNonEmptyString(...values: Array<string | undefined | null>): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
 export function readOpenAICompatibleAgentTurnConfig(
-  overrides: Partial<OpenAICompatibleAgentTurnConfig> = {}
+  overrides: Partial<OpenAICompatibleAgentTurnConfig> = {},
+  env: NodeJS.ProcessEnv = process.env
 ): OpenAICompatibleAgentTurnConfig | null {
-  const baseUrl = overrides.baseUrl ?? process.env.PAOPAO_LLM_BASE_URL ?? "";
-  const apiKey = overrides.apiKey ?? process.env.PAOPAO_LLM_API_KEY ?? "";
-  const model = overrides.model ?? process.env.PAOPAO_LLM_MODEL ?? "";
-  const timeoutValue =
-    overrides.timeoutMs ?? Number.parseInt(process.env.PAOPAO_LLM_TIMEOUT_MS ?? "60000", 10);
+  const baseUrl = pickNonEmptyString(overrides.baseUrl, env.PAOPAO_LLM_BASE_URL);
+  const apiKey = pickNonEmptyString(overrides.apiKey, env.PAOPAO_LLM_API_KEY);
+  const model = pickNonEmptyString(overrides.model, env.PAOPAO_LLM_MODEL);
+  const timeoutValue = overrides.timeoutMs ?? Number.parseInt(env.PAOPAO_LLM_TIMEOUT_MS ?? "60000", 10);
+  const maxOutputTokensValue =
+    overrides.maxOutputTokens ?? Number.parseInt(env.PAOPAO_LLM_MAX_OUTPUT_TOKENS ?? "8192", 10);
 
   if (!baseUrl || !apiKey || !model) {
     return null;
@@ -160,7 +172,8 @@ export function readOpenAICompatibleAgentTurnConfig(
     baseUrl: normalizeOpenAICompatibleBaseUrl(baseUrl),
     apiKey,
     model,
-    timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000
+    timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000,
+    maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192
   };
 }
 
@@ -191,7 +204,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       model: this.config.model,
       temperature: MODEL_TEMPERATURE,
       messages: input.messages,
-      max_tokens: input.maxOutputTokens
+      max_tokens: input.maxOutputTokens ?? this.config.maxOutputTokens ?? 8_192
     }, aggregation, {
       sessionId: input.sessionId,
       purpose: input.purpose,
@@ -1030,6 +1043,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       temperature: MODEL_TEMPERATURE,
       parallel_tool_calls: false,
       tool_choice: "auto",
+      max_tokens: this.config.maxOutputTokens ?? 8_192,
       messages: input.prompt.queryMessages,
       tools: input.prompt.tools.map((tool) => ({
         type: "function",

@@ -4,6 +4,7 @@ import type {
   QueryTurnProvider,
   QueryTurnProviderRequest
 } from "./types.ts";
+import type { AppSettings } from "@paopao/shared";
 import {
   OpenAICompatibleAgentTurnProvider,
   readOpenAICompatibleAgentTurnConfig,
@@ -19,6 +20,7 @@ import type { Logger } from "pino";
 export type ModelGatewayOptions = {
   llm?: Partial<OpenAICompatibleAgentTurnConfig>;
   contextBudget?: Partial<ContextBudgetSettings>;
+  getAppSettings?: () => AppSettings;
   logger?: Logger;
 };
 
@@ -30,24 +32,12 @@ export type ModelTextGenerationPurpose =
   | "core_memory";
 
 export class ModelGateway {
-  private readonly queryTurnProvider: QueryTurnProvider | null;
-
-  private readonly textProvider: OpenAICompatibleAgentTurnProvider | null;
-
-  private readonly contextBudget: ContextBudgetSettings;
-
   constructor(options: ModelGatewayOptions = {}) {
-    const llmConfig = readOpenAICompatibleAgentTurnConfig(options.llm);
-    const provider = llmConfig
-      ? new OpenAICompatibleAgentTurnProvider(llmConfig, options.logger?.child({ component: "llm-provider" }))
-      : null;
-    this.queryTurnProvider = provider;
-    this.textProvider = provider;
-    this.contextBudget = readContextBudgetSettings(options.contextBudget);
+    this.config = options;
   }
 
   get hasQueryTurn(): boolean {
-    return this.queryTurnProvider !== null;
+    return this.getQueryTurnProvider() !== null;
   }
 
   async *streamQueryTurn(
@@ -57,8 +47,9 @@ export class ModelGateway {
       return;
     }
 
-    if (this.queryTurnProvider?.streamTurn) {
-      yield* this.queryTurnProvider.streamTurn(input);
+    const provider = this.getQueryTurnProvider();
+    if (provider?.streamTurn) {
+      yield* provider.streamTurn(input);
       return;
     }
 
@@ -76,13 +67,14 @@ export class ModelGateway {
       return null;
     }
 
-    if (this.queryTurnProvider?.runTurn) {
-      return this.queryTurnProvider.runTurn(input);
+    const provider = this.getQueryTurnProvider();
+    if (provider?.runTurn) {
+      return provider.runTurn(input);
     }
 
     let finalDecision: QueryTurnDecision | null = null;
-    if (this.queryTurnProvider?.streamTurn) {
-      for await (const event of this.queryTurnProvider.streamTurn(input)) {
+    if (provider?.streamTurn) {
+      for await (const event of provider.streamTurn(input)) {
         if (event.type === "decision") {
           finalDecision = event.decision;
         }
@@ -93,7 +85,7 @@ export class ModelGateway {
   }
 
   getContextBudget(): ContextBudgetSettings {
-    return this.contextBudget;
+    return this.resolveContextBudget();
   }
 
   async generateText(input: {
@@ -104,10 +96,52 @@ export class ModelGateway {
     purpose?: ModelTextGenerationPurpose;
     signal?: AbortSignal;
   }): Promise<string | null> {
-    if (!this.textProvider) {
+    const provider = this.getTextProvider();
+    if (!provider) {
       return null;
     }
 
-    return this.textProvider.generateText(input);
+    return provider.generateText(input);
   }
+
+  private resolveAppSettings(): AppSettings | null {
+    return this.config.getAppSettings?.() ?? null;
+  }
+
+  private resolveContextBudget(): ContextBudgetSettings {
+    const appSettings = this.resolveAppSettings();
+    return readContextBudgetSettings({
+      ...this.config.contextBudget,
+      contextWindowTokens: appSettings?.llmContextWindowTokens ?? this.config.contextBudget?.contextWindowTokens,
+      reservedOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.contextBudget?.reservedOutputTokens
+    });
+  }
+
+  private resolveOpenAICompatibleAgentTurnConfig(): OpenAICompatibleAgentTurnConfig | null {
+    const appSettings = this.resolveAppSettings();
+    return readOpenAICompatibleAgentTurnConfig(
+      {
+        ...this.config.llm,
+        baseUrl: appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl,
+        apiKey: appSettings?.llmApiKey ?? this.config.llm?.apiKey,
+        model: appSettings?.llmModel ?? this.config.llm?.model,
+        maxOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.llm?.maxOutputTokens
+      },
+      undefined
+    );
+  }
+
+  private getQueryTurnProvider(): QueryTurnProvider | null {
+    const llmConfig = this.resolveOpenAICompatibleAgentTurnConfig();
+    return llmConfig
+      ? new OpenAICompatibleAgentTurnProvider(llmConfig, this.config.logger?.child({ component: "llm-provider" }))
+      : null;
+  }
+
+  private getTextProvider(): OpenAICompatibleAgentTurnProvider | null {
+    const provider = this.getQueryTurnProvider();
+    return provider instanceof OpenAICompatibleAgentTurnProvider ? provider : null;
+  }
+
+  private readonly config: ModelGatewayOptions;
 }

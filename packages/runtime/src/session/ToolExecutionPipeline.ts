@@ -407,6 +407,7 @@ export class ToolExecutionPipeline {
         workspaceRoot: workspace.rootPath,
         workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
+        appSettings: this.options.getAppSettings(),
         sessionId: session.id,
         signal,
         agentType,
