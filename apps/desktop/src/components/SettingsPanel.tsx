@@ -6,11 +6,6 @@ type SettingsPanelProps = {
   onClose: () => void;
 };
 
-type PlannedSetting = {
-  title: string;
-  description: string;
-};
-
 type SettingsDraft = {
   llmBaseUrl: string;
   llmApiKey: string;
@@ -22,61 +17,6 @@ type SettingsDraft = {
 
 const MODEL_PRESETS = ["astron-code-latest", "gpt-5", "gpt-4.1", "qwen3.6-plus"] as const;
 
-const plannedSettingGroups: Array<{ title: string; items: PlannedSetting[] }> = [
-  {
-    title: "安全与访问",
-    items: [
-      {
-        title: "危险 Shell 操作二次确认",
-        description: "对 rm、mv、大范围 chmod 等高风险命令增加额外确认。"
-      },
-      {
-        title: "跨 Workspace Sidechain",
-        description: "遇到外部仓库路径时，自动建议切换 workspace 或新建 sidechain。"
-      }
-    ]
-  },
-  {
-    title: "界面与交互",
-    items: [
-      {
-        title: "默认侧边栏状态",
-        description: "启动时默认展开或折叠侧边栏。"
-      },
-      {
-        title: "自动滚动策略",
-        description: "控制新消息到达时是否自动滚动到底部。"
-      }
-    ]
-  },
-  {
-    title: "存储与记忆",
-    items: [
-      {
-        title: "自动 Memory 提取",
-        description: "控制会话内容在什么条件下沉淀为长期记忆。"
-      },
-      {
-        title: "Tool Output 压缩阈值",
-        description: "限制超长工具输出被持久化和展示的阈值。"
-      }
-    ]
-  },
-  {
-    title: "模型能力",
-    items: [
-      {
-        title: "模型配置",
-        description: "后续可以扩展更多模型相关能力，但这次先只保留 LLM 连接与预算设置。"
-      },
-      {
-        title: "推理策略",
-        description: "支持模型、上下文窗口与输出上限的不同组合。"
-      }
-    ]
-  }
-];
-
 const accessPermissionOptions: Array<{
   value: AppAccessPermission;
   title: string;
@@ -85,21 +25,17 @@ const accessPermissionOptions: Array<{
 }> = [
   {
     value: "workspace_only",
-    title: "仅访问当前 workspace",
-    description: "Read/Edit/Write/Grep/Glob 以及受控 Bash 仅能访问当前 workspace 内路径。",
-    risk: "推荐默认值，越界访问会被 runtime 拦截。"
+    title: "Workspace only",
+    description: "Read/Edit/Write/Grep/Glob and controlled Bash stay inside the active workspace.",
+    risk: "Recommended default. Out-of-scope access is blocked by runtime."
   },
   {
     value: "full_disk_access",
-    title: "完全访问权限",
-    description: "允许 agent 访问和修改整台电脑上的任意文件，不再局限于当前 workspace。",
-    risk: "高风险，仅在明确需要跨仓库或系统级文件操作时启用。"
+    title: "Full disk access",
+    description: "Agent can access and modify arbitrary files on the machine, not just the active workspace.",
+    risk: "High risk. Enable only when cross-repo or system-level file access is required."
   }
 ];
-
-function isHighRiskPermission(value: AppAccessPermission): boolean {
-  return value === "full_disk_access";
-}
 
 function parsePositiveInt(value: string): number | null {
   const parsed = Number.parseInt(value, 10);
@@ -131,7 +67,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
   useEffect(() => {
     setDraft(buildDraft(settings));
-  }, [settings]);
+  }, [
+    settings.llmBaseUrl,
+    settings.llmApiKey,
+    settings.llmModel,
+    settings.llmContextWindowTokens,
+    settings.llmMaxOutputTokens
+  ]);
 
   const resolvedModel = draft.modelChoice === "custom" ? draft.customModel.trim() : draft.modelChoice;
   const parsedContextWindowTokens = parsePositiveInt(draft.llmContextWindowTokens);
@@ -198,11 +140,11 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
       >
         <div className="settings-panel-header">
           <div>
-            <div className="eyebrow">应用配置</div>
+            <div className="eyebrow">Application settings</div>
             <h2 id="settings-title">Settings</h2>
             <p className="settings-panel-copy">
-              这里修改全局应用配置。LLM 的 baseURL、API key 和 model 会写入
-              <code>C:\\Users\\whp\\.paopao\\app-settings.json</code>，并在下一次请求时生效。
+              Update global application settings here. LLM connection details are written to
+              <code>C:\\Users\\whp\\.paopao\\app-settings.json</code>.
             </p>
           </div>
           <button className="icon-button" type="button" aria-label="Close settings" onClick={onClose}>
@@ -216,15 +158,15 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
         <div className="settings-section">
           <div className="settings-section-header">
             <div>
-              <div className="section-label">已生效</div>
-              <h3>访问权限</h3>
+              <div className="section-label">Active</div>
+              <h3>Access permission</h3>
             </div>
-            <span className={`settings-badge ${isHighRiskPermission(settings.accessPermission) ? "danger" : "active"}`}>
-              {settings.accessPermission === "full_disk_access" ? "高风险" : "默认"}
+            <span className={`settings-badge ${settings.accessPermission === "full_disk_access" ? "danger" : "active"}`}>
+              {settings.accessPermission === "full_disk_access" ? "High risk" : "Default"}
             </span>
           </div>
           <p className="settings-section-copy">
-            这是应用级策略，不跟随 workspace 切换。切换后，后续工具执行会按新权限边界运行。
+            This is an application-level policy. It does not follow workspace switches.
           </p>
           <div className="settings-option-list">
             {accessPermissionOptions.map((option) => {
@@ -234,7 +176,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 <label
                   key={option.value}
                   className={`settings-option-card ${checked ? "selected" : ""} ${
-                    isHighRiskPermission(option.value) ? "danger" : ""
+                    option.value === "full_disk_access" ? "danger" : ""
                   }`}
                 >
                   <input
@@ -248,8 +190,8 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                   <div className="settings-option-body">
                     <div className="settings-option-title-row">
                       <span className="settings-option-title">{option.title}</span>
-                      <span className={`settings-badge ${isHighRiskPermission(option.value) ? "danger" : "active"}`}>
-                        {isHighRiskPermission(option.value) ? "危险" : "推荐"}
+                      <span className={`settings-badge ${option.value === "full_disk_access" ? "danger" : "active"}`}>
+                        {option.value === "full_disk_access" ? "Danger" : "Recommended"}
                       </span>
                     </div>
                     <p>{option.description}</p>
@@ -265,12 +207,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
           <div className="settings-section-header">
             <div>
               <div className="section-label">LLM</div>
-              <h3>模型连接配置</h3>
+              <h3>Model connection</h3>
             </div>
             <span className="settings-badge active">Editable</span>
           </div>
           <p className="settings-section-copy">
-            这部分决定 runtime 连接哪个模型服务，以及上下文窗口和输出 token 的预算。
+            This config controls which model service the runtime uses, plus the context window and
+            output token budgets.
           </p>
 
           <div className="settings-form-grid">
@@ -281,9 +224,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 type="text"
                 placeholder="https://api.openai.com/v1"
                 value={draft.llmBaseUrl}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, llmBaseUrl: event.target.value }))
-                }
+                onChange={(event) => setDraft((current) => ({ ...current, llmBaseUrl: event.target.value }))}
                 disabled={isSaving}
               />
             </label>
@@ -295,9 +236,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 type="password"
                 placeholder="sk-..."
                 value={draft.llmApiKey}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, llmApiKey: event.target.value }))
-                }
+                onChange={(event) => setDraft((current) => ({ ...current, llmApiKey: event.target.value }))}
                 disabled={isSaving}
                 autoComplete="off"
               />
@@ -322,13 +261,13 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                     {model}
                   </option>
                 ))}
-                <option value="custom">自定义模型...</option>
+                <option value="custom">Custom model...</option>
               </select>
             </label>
 
             {draft.modelChoice === "custom" ? (
               <label className="settings-field">
-                <span className="settings-field-label">自定义 Model 名称</span>
+                <span className="settings-field-label">Custom model name</span>
                 <input
                   className="settings-input"
                   type="text"
@@ -343,7 +282,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
             ) : null}
 
             <label className="settings-field">
-              <span className="settings-field-label">上下文窗口大小</span>
+              <span className="settings-field-label">Context window</span>
               <input
                 className="settings-input"
                 type="number"
@@ -358,7 +297,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
             </label>
 
             <label className="settings-field">
-              <span className="settings-field-label">输出 token 上限</span>
+              <span className="settings-field-label">Output token limit</span>
               <input
                 className="settings-input"
                 type="number"
@@ -375,7 +314,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
           <div className="settings-actions">
             <div className="settings-hint">
-              {isDirty ? "有未保存的修改。" : "当前表单与已保存配置一致。"}
+              {isDirty ? "You have unsaved changes." : "The form matches the saved settings."}
             </div>
             <button
               className="primary-button"
@@ -383,35 +322,8 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
               onClick={() => void handleSaveModelSettings()}
               disabled={!isReadyToSave}
             >
-              {isSaving ? "Saving..." : "Save LLM Config"}
+              {isSaving ? "Saving..." : "Save LLM config"}
             </button>
-          </div>
-        </div>
-
-        <div className="settings-roadmap">
-          <div className="settings-section-header">
-            <div>
-              <div className="section-label">规划中</div>
-              <h3>后续可配置项</h3>
-            </div>
-          </div>
-          <div className="settings-roadmap-grid">
-            {plannedSettingGroups.map((group) => (
-              <section key={group.title} className="settings-roadmap-card">
-                <div className="settings-roadmap-title-row">
-                  <h4>{group.title}</h4>
-                  <span className="settings-badge planned">Planned</span>
-                </div>
-                <div className="settings-roadmap-list">
-                  {group.items.map((item) => (
-                    <article key={item.title} className="settings-roadmap-item">
-                      <div className="settings-roadmap-item-title">{item.title}</div>
-                      <p>{item.description}</p>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            ))}
           </div>
         </div>
       </section>
