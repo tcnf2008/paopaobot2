@@ -5,6 +5,7 @@ import {
   type ToolName
 } from "@paopao/shared";
 import type {
+  IncompleteToolCallRecovery,
   QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnToolCall,
@@ -129,37 +130,86 @@ function shouldRebuildBlocks(
 function parseToolPlans(
   workspaceRoot: string,
   toolCalls: QueryTurnToolCall[],
-  accessPermission: AppAccessPermission
+  accessPermission: AppAccessPermission,
+  finishReason: string | null
 ) {
-  return toolCalls.map((toolCall) => {
+  const plans: ReturnType<typeof createToolPlanFromInput>[] = [];
+  const incompleteToolCalls: IncompleteToolCallRecovery[] = [];
+
+  for (const [index, toolCall] of toolCalls.entries()) {
     const toolName = toolCall.name as ToolName;
     getToolByName(toolName);
 
+    const trimmedArguments = toolCall.argumentsJson.trim();
     let parsedArguments: Record<string, unknown> = {};
-    if (toolCall.argumentsJson.trim()) {
+    if (trimmedArguments) {
       try {
         parsedArguments = JSON.parse(toolCall.argumentsJson) as Record<string, unknown>;
       } catch (error) {
+        const canRecoverFromTruncation =
+          finishReason === "length" && index === toolCalls.length - 1;
+        if (canRecoverFromTruncation) {
+          incompleteToolCalls.push({
+            toolCallIndex: index,
+            toolCallId: toolCall.id,
+            toolName,
+            argumentsJson: toolCall.argumentsJson,
+            errorCode: "incomplete_tool_arguments",
+            retryable: true,
+            finishReason,
+            errorText:
+              `Tool call for ${toolName} could not be executed because its JSON arguments were ` +
+              "truncated when the model hit the output length limit. " +
+              "Re-issue the same tool call with complete JSON arguments. " +
+              "If the payload is large, split the work into smaller steps, such as creating a " +
+              "small file skeleton first and then using Edit to add the remaining content."
+          });
+          continue;
+        }
         throw new Error(
           `Assistant turn returned invalid JSON arguments for ${toolName}: ${
             error instanceof Error ? error.message : "unknown error"
           }`
         );
       }
+    } else if (finishReason === "length" && index === toolCalls.length - 1) {
+      incompleteToolCalls.push({
+        toolCallIndex: index,
+        toolCallId: toolCall.id,
+        toolName,
+        argumentsJson: toolCall.argumentsJson,
+        errorCode: "incomplete_tool_arguments",
+        retryable: true,
+        finishReason,
+        errorText:
+          `Tool call for ${toolName} could not be executed because its arguments were cut off ` +
+          "when the model hit the output length limit. " +
+          "Re-issue the same tool call with complete JSON arguments. " +
+          "If the payload is large, split the work into smaller steps."
+      });
+      continue;
     }
 
-    return createToolPlanFromInput(toolName, parsedArguments, {
+    plans.push(
+      createToolPlanFromInput(toolName, parsedArguments, {
       workspaceRoot,
       accessPermission
-    });
-  });
+      })
+    );
+  }
+
+  return {
+    plans,
+    incompleteToolCalls
+  };
 }
 
 function mergeTrace(
   trace: QueryTurnTrace,
   assistantText: string | null,
   toolCalls: QueryTurnToolCall[],
-  blocks: QueryTurnBlock[]
+  blocks: QueryTurnBlock[],
+  incompleteToolCalls: IncompleteToolCallRecovery[]
 ): QueryTurnTrace {
   return {
     ...trace,
@@ -169,7 +219,8 @@ function mergeTrace(
       selectedToolName: toolCalls[0]?.name ?? trace.response.selectedToolName,
       selectedArgumentsJson: toolCalls[0]?.argumentsJson ?? trace.response.selectedArgumentsJson,
       toolCalls,
-      blocks
+      blocks,
+      incompleteToolCalls
     }
   };
 }
@@ -190,8 +241,13 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
     ? buildDecisionBlocks(assistantText, toolCalls)
     : normalizeDecisionBlocks(input.blocks ?? [], toolCalls);
-  const plans = parseToolPlans(input.workspaceRoot, toolCalls, input.accessPermission ?? "workspace_only");
-  const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks);
+  const { plans, incompleteToolCalls } = parseToolPlans(
+    input.workspaceRoot,
+    toolCalls,
+    input.accessPermission ?? "workspace_only",
+    input.finishReason
+  );
+  const trace = mergeTrace(input.trace, assistantText, toolCalls, finalBlocks, incompleteToolCalls);
 
   return {
     plan: plans[0] ?? null,
@@ -202,6 +258,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
     toolCallId: toolCalls[0]?.id ?? null,
     toolCalls,
     blocks: finalBlocks,
+    incompleteToolCalls,
     trace
   };
 }

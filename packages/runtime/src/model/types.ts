@@ -50,6 +50,7 @@ export type QueryTurnResponseSummary = {
     argumentsJson: string;
   }>;
   blocks?: QueryTurnBlock[];
+  incompleteToolCalls?: IncompleteToolCallRecovery[];
   streamed: boolean;
   transportResponseStatus?: number | null;
   transportResponseBodyText?: string | null;
@@ -59,6 +60,17 @@ export type QueryTurnToolCall = {
   id: string | null;
   name: string;
   argumentsJson: string;
+};
+
+export type IncompleteToolCallRecovery = {
+  toolCallIndex: number;
+  toolCallId: string | null;
+  toolName: string;
+  argumentsJson: string;
+  errorCode: "incomplete_tool_arguments";
+  retryable: true;
+  finishReason: string | null;
+  errorText: string;
 };
 
 export type QueryTurnBlock =
@@ -88,6 +100,7 @@ export type QueryTurnDecision = {
   toolCallId: string | null;
   toolCalls?: QueryTurnToolCall[];
   blocks?: QueryTurnBlock[];
+  incompleteToolCalls?: IncompleteToolCallRecovery[];
   trace: QueryTurnTrace;
 };
 

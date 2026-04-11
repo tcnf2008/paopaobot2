@@ -10,27 +10,28 @@ type SkillListInput = {
 
 export const SkillListTool = buildTool({
   name: "SkillList",
-  description: "列出当前可用的全局 skills，包含用户全局 skill 和 builtin skill。",
+  description:
+    "List currently installed skills from the local catalog. Use this when the task may require a specialized workflow or integration and you should check existing skills before concluding the runtime cannot do it.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       query: {
         type: "string",
-        description: "可选搜索词。"
+        description: "Optional search text for name, description, or tags."
       },
       scope: {
         type: "string",
         enum: ["builtin", "user"],
-        description: "只查看某个 scope 的 skill。"
+        description: "Optionally restrict results to builtin or user-installed skills."
       },
       tag: {
         type: "string",
-        description: "按 tag 过滤。"
+        description: "Optional tag filter."
       },
       enabled_only: {
         type: "boolean",
-        description: "是否只返回 enabled 的 skill。"
+        description: "When true, only return enabled skills."
       }
     }
   },
@@ -77,6 +78,7 @@ export const SkillListTool = buildTool({
             `skill_id: ${skill.id}`,
             `scope: ${skill.scope}`,
             `status: ${skill.status}`,
+            `conditional: ${skill.conditional ? "yes" : "no"}`,
             `description: ${skill.description}`,
             skill.tags.length > 0 ? `tags: ${skill.tags.join(", ")}` : null,
             skill.lastUsedAt ? `last_used_at: ${skill.lastUsedAt}` : null,
@@ -97,6 +99,7 @@ export const SkillListTool = buildTool({
           description: skill.description,
           scope: skill.scope,
           status: skill.status,
+          conditional: skill.conditional,
           tags: skill.tags,
           quality_score: skill.qualityScore
         }))

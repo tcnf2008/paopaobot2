@@ -2043,6 +2043,159 @@ test("Edit fails when the file has not been fully read in the session", async ()
   assert.match(toolError?.contentText ?? "", /fully read/);
 });
 
+test("runtime records truncated tool arguments as a retryable tool failure and lets the model retry", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "demo.html");
+  let turnCount = 0;
+
+  const gateway = new ScriptedGateway((input) => {
+    turnCount += 1;
+    if (turnCount === 1) {
+      assert.match(input.prompt.systemPrompt, /Large Write Safety/);
+      return {
+        plan: null,
+        plans: [],
+        turnLabel: "truncated-write",
+        finishReason: "length",
+        assistantText: "I will create the file.",
+        toolCallId: "tool_truncated",
+        toolCalls: [
+          {
+            id: "tool_truncated",
+            name: "Write",
+            argumentsJson: `{"file_path":"${targetFile.replace(/\\/g, "\\\\")}","content":"<html>`
+          }
+        ],
+        blocks: [
+          {
+            type: "text",
+            text: "I will create the file."
+          },
+          {
+            type: "tool_call",
+            toolCallIndex: 0,
+            toolCallId: "tool_truncated",
+            toolName: "Write",
+            argumentsJson: `{"file_path":"${targetFile.replace(/\\/g, "\\\\")}","content":"<html>`
+          }
+        ],
+        incompleteToolCalls: [
+          {
+            toolCallIndex: 0,
+            toolCallId: "tool_truncated",
+            toolName: "Write",
+            argumentsJson: `{"file_path":"${targetFile.replace(/\\/g, "\\\\")}","content":"<html>`,
+            errorCode: "incomplete_tool_arguments",
+            retryable: true,
+            finishReason: "length",
+            errorText:
+              "Tool call for Write could not be executed because its JSON arguments were truncated when the model hit the output length limit. Re-issue the same tool call with complete JSON arguments."
+          }
+        ],
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "length",
+            assistantText: "I will create the file.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: null,
+            streamed: true
+          }
+        }
+      };
+    }
+
+    if (turnCount === 2) {
+      const toolMessages = input.prompt.queryMessages.filter((message) => message.role === "tool");
+      assert.ok(
+        toolMessages.some(
+          (message) =>
+            message.content.includes("truncated") &&
+            message.content.includes("complete JSON arguments")
+        )
+      );
+      assert.ok(hasToolCall(input.prompt.queryMessages, "Write"));
+      return {
+        plan: createToolPlanFromInput(
+          "Write",
+          {
+            file_path: targetFile,
+            content: "<html><body>ok</body></html>"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "retry-write",
+        finishReason: "tool_calls",
+        assistantText: "Retrying with a smaller complete write.",
+        toolCallId: "tool_retry",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Retrying with a smaller complete write.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: JSON.stringify({
+              file_path: targetFile,
+              content: "<html><body>ok</body></html>"
+            }),
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "after-retry",
+      finishReason: "stop",
+      assistantText: "Done.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Done.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Create a demo HTML file."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolError = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "error" &&
+      message.contentJson?.code === "incomplete_tool_arguments"
+  );
+
+  assert.ok(toolError);
+  assert.match(toolError?.contentText ?? "", /truncated/i);
+  assert.equal(fs.readFileSync(targetFile, "utf8"), "<html><body>ok</body></html>");
+});
+
 test("Edit rejects partial Read previews as edit preconditions", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");

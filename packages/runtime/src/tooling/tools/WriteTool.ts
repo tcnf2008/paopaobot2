@@ -62,9 +62,13 @@ function findLatestFullRead(
     }
 
     const startLine =
-      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
+      typeof fileRecord.start_line === "number"
+        ? fileRecord.start_line
+        : Number(fileRecord.start_line);
     const numLines =
-      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
+      typeof fileRecord.num_lines === "number"
+        ? fileRecord.num_lines
+        : Number(fileRecord.num_lines);
     const totalLines =
       typeof fileRecord.total_lines === "number"
         ? fileRecord.total_lines
@@ -74,7 +78,12 @@ function findLatestFullRead(
       return true;
     }
 
-    if (startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines) {
+    if (
+      startLine === 0 &&
+      Number.isFinite(numLines) &&
+      Number.isFinite(totalLines) &&
+      numLines === totalLines
+    ) {
       return true;
     }
   }
@@ -84,28 +93,30 @@ function findLatestFullRead(
 
 export const WriteTool = buildTool({
   name: "Write",
-  description: `向 workspace 写入完整文件。
+  description: `Write a complete file inside the workspace.
 
-用法：
-- 当你要新建文件，或有意整体替换整个文件时，使用 Write。
-- file_path 必须是 workspace 内的绝对路径。
-- content 必须是文件最终的完整内容。
-- 当目标父目录还不存在时，设置 create_directories。`,
+Usage:
+- Use Write when you need to create a new file, or when you intentionally want to replace the full contents of an existing file.
+- file_path must be an absolute path inside the workspace.
+- content must be the complete final contents of the file.
+- Set create_directories when the parent directory does not exist yet.
+- For large outputs, do not send one huge Write payload by default. Write a small valid skeleton first, then use Edit to add the remaining content in smaller steps.
+- If a previous Write failed because the arguments were truncated or incomplete, retry with a smaller complete payload instead of resending the same oversized content.`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       file_path: {
         type: "string",
-        description: "workspace 内目标文件的绝对路径。"
+        description: "workspace 鍐呯洰鏍囨枃浠剁殑缁濆璺緞銆?"
       },
       content: {
         type: "string",
-        description: "文件最终的完整内容。"
+        description: "鏂囦欢鏈€缁堢殑瀹屾暣鍐呭銆?"
       },
       create_directories: {
         type: "boolean",
-        description: "是否创建缺失的父目录。"
+        description: "鏄惁鍒涘缓缂哄け鐨勭埗鐩綍銆?"
       }
     },
     required: ["file_path", "content"]

@@ -935,7 +935,12 @@ export class QueryLoop {
   private evaluateTurn(input: EvaluateTurnInput): QueryLoopTurnEvaluation {
     const trace = input.decision?.trace ?? null;
     const decisionOperations = this.buildTurnOperations(input);
-    if (decisionOperations.some((operation) => operation.type === "tool_execution")) {
+    if (
+      decisionOperations.some(
+        (operation) =>
+          operation.type === "tool_execution" || operation.type === "tool_recovery"
+      )
+    ) {
       return {
         transition: "continue_with_tool",
         operations: decisionOperations
@@ -1019,6 +1024,19 @@ export class QueryLoop {
           decision.plans?.[block.toolCallIndex] ??
           (block.toolCallIndex === 0 ? decision.plan : null);
         if (!plan) {
+          const recovery = decision.incompleteToolCalls?.find(
+            (candidate) => candidate.toolCallIndex === block.toolCallIndex
+          );
+          if (recovery) {
+            operations.push({
+              type: "tool_recovery",
+              recovery: {
+                ...recovery,
+                toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${block.toolCallIndex}`
+              },
+              trace: decision.trace
+            });
+          }
           continue;
         }
 
@@ -1034,6 +1052,24 @@ export class QueryLoop {
             assistantText: null,
             trace: decision.trace
           }
+        });
+      }
+
+      for (const recovery of decision.incompleteToolCalls ?? []) {
+        if (operations.some(
+          (operation) =>
+            operation.type === "tool_recovery" &&
+            operation.recovery.toolCallIndex === recovery.toolCallIndex
+        )) {
+          continue;
+        }
+        operations.push({
+          type: "tool_recovery",
+          recovery: {
+            ...recovery,
+            toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${recovery.toolCallIndex}`
+          },
+          trace: decision.trace
         });
       }
 
@@ -1054,7 +1090,7 @@ export class QueryLoop {
     const toolCalls = decision.toolCalls ?? [];
     const toolCallIdSeed = Date.now();
 
-    return plans.map((plan, index) => ({
+    const operations: QueryLoopTurnOperation[] = plans.map((plan, index) => ({
       type: "tool_execution",
       execution: {
         plan,
@@ -1066,6 +1102,18 @@ export class QueryLoop {
         trace: decision.trace
       }
     }));
+    for (const recovery of decision.incompleteToolCalls ?? []) {
+      operations.push({
+        type: "tool_recovery",
+        recovery: {
+          ...recovery,
+          toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${recovery.toolCallIndex}`
+        },
+        trace: decision.trace
+      });
+    }
+
+    return operations;
   }
 
   private buildAssistantResponseText(input: EvaluateTurnInput): string {
@@ -1107,6 +1155,15 @@ export class QueryLoop {
           status: "retrying",
           lastMessageAt: message.createdAt,
           messageCount: message.sequenceNo
+        });
+        continue;
+      }
+
+      if (operation.type === "tool_recovery") {
+        this.toolPipeline.recordIncompleteToolCallFailure(workspace, session, {
+          recovery: operation.recovery,
+          trace: operation.trace,
+          promptId
         });
         continue;
       }

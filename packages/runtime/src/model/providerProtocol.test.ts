@@ -82,6 +82,30 @@ test("buildQueryTurnDecisionFromToolCall rejects invalid tool argument JSON", ()
   );
 });
 
+test("buildQueryTurnDecisionFromToolCall recovers truncated tool arguments when finish_reason is length", () => {
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    toolCall: {
+      id: "tool_1",
+      type: "function",
+      function: {
+        name: "Read",
+        arguments: '{"file_path":"/tmp/workspace/src/index.ts"'
+      }
+    },
+    assistantText: "Using Read",
+    finishReason: "length",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan, null);
+  assert.equal(decision.incompleteToolCalls?.length, 1);
+  assert.equal(decision.incompleteToolCalls?.[0]?.toolName, "Read");
+  assert.equal(decision.incompleteToolCalls?.[0]?.errorCode, "incomplete_tool_arguments");
+  assert.equal(decision.trace.response.incompleteToolCalls?.length, 1);
+});
+
 test("buildQueryTurnDecisionFromToolCall falls back to parsing textual tool-call markup", () => {
   const decision = buildQueryTurnDecisionFromToolCall({
     workspaceRoot,
@@ -193,6 +217,42 @@ test("buildQueryTurnDecisionFromToolCalls preserves multiple tool calls in order
     decision.blocks?.map((block) => block.type),
     ["text", "tool_call", "tool_call"]
   );
+});
+
+test("buildQueryTurnDecisionFromToolCalls keeps valid plans and recovers only the truncated tail tool call", () => {
+  const decision = buildQueryTurnDecisionFromToolCalls({
+    workspaceRoot,
+    toolCalls: [
+      {
+        id: "tool_1",
+        type: "function",
+        function: {
+          name: "Read",
+          arguments: JSON.stringify({ file_path: targetFile })
+        }
+      },
+      {
+        id: "tool_2",
+        type: "function",
+        function: {
+          name: "Glob",
+          arguments: '{"pattern":"src/*.ts"'
+        }
+      }
+    ],
+    assistantText: "Inspecting the file, then listing matches.",
+    finishReason: "length",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.deepEqual(
+    decision.plans?.map((plan) => plan.toolName),
+    ["Read"]
+  );
+  assert.equal(decision.incompleteToolCalls?.length, 1);
+  assert.equal(decision.incompleteToolCalls?.[0]?.toolName, "Glob");
+  assert.equal(decision.incompleteToolCalls?.[0]?.toolCallIndex, 1);
 });
 
 test("buildQueryTurnDecisionFromToolCalls removes Calling narration when structured tool calls exist", () => {

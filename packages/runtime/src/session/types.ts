@@ -1,5 +1,9 @@
 import type { SessionCompactionSnapshot, SessionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
-import type { QueryTurnDecision, QueryTurnTrace } from "../model/types.ts";
+import type {
+  IncompleteToolCallRecovery,
+  QueryTurnDecision,
+  QueryTurnTrace
+} from "../model/types.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
 
 export type QueryLoopTransition =
@@ -38,6 +42,11 @@ export type QueryLoopTurnOperation =
   | {
       type: "assistant_text";
       text: string;
+      trace: QueryTurnTrace | null;
+    }
+  | {
+      type: "tool_recovery";
+      recovery: IncompleteToolCallRecovery;
       trace: QueryTurnTrace | null;
     }
   | {

@@ -29,6 +29,8 @@ import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.t
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
+import type { IncompleteToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
+import { truncatePreview } from "../tooling/common.ts";
 
 function getOptionalInputString(input: Record<string, unknown>, key: string): string | undefined {
   const value = input[key];
@@ -185,6 +187,69 @@ type ToolExecutionPipelineOptions = {
 
 export class ToolExecutionPipeline {
   constructor(private readonly options: ToolExecutionPipelineOptions) {}
+
+  recordIncompleteToolCallFailure(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    input: {
+      recovery: IncompleteToolCallRecovery;
+      trace: QueryTurnTrace | null;
+      promptId: string | null;
+    }
+  ): TranscriptMessageSnapshot {
+    const toolUseMessage = this.appendMessage(workspace, session.id, {
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "",
+      contentJson: {
+        toolCallId: input.recovery.toolCallId,
+        toolName: input.recovery.toolName,
+        input: {
+          _incomplete_arguments: true
+        },
+        inputSummary: `${input.recovery.toolName} arguments were truncated before execution`,
+        trace: input.trace
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId: input.promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: toolUseMessage.createdAt,
+      status: "executing_tool",
+      latestToolCallId: input.recovery.toolCallId,
+      latestToolName: input.recovery.toolName as SessionSnapshot["latestToolName"],
+      messageCount: toolUseMessage.sequenceNo
+    });
+
+    const errorMessage = this.appendMessage(workspace, session.id, {
+      role: "tool",
+      kind: "error",
+      contentText: input.recovery.errorText,
+      contentJson: {
+        toolCallId: input.recovery.toolCallId,
+        toolName: input.recovery.toolName,
+        code: input.recovery.errorCode,
+        llmContent: {
+          retryable: input.recovery.retryable,
+          finish_reason: input.recovery.finishReason,
+          partial_arguments_json: truncatePreview(input.recovery.argumentsJson, 600)
+        }
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId: input.promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: errorMessage.createdAt,
+      status: "retrying",
+      messageCount: errorMessage.sequenceNo
+    });
+
+    return errorMessage;
+  }
 
   private getToolUseNarration(execution: QueryLoopToolExecution): string {
     const assistantText = execution.assistantText?.trim() ?? "";

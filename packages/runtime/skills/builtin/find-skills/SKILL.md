@@ -1,6 +1,6 @@
 ---
 name: find-skills
-description: Helps users discover and install agent skills when they ask questions like "how do I do X", "find a skill for X", "is there a skill that can...", or express interest in extending capabilities. This skill should be used when the user is looking for functionality that might exist as an installable skill.
+description: Helps users discover relevant agent skills when the current runtime may not directly support what they want. Use this when the user explicitly asks for a skill, or when a specialized capability may be better handled by an existing or installable skill. Recommend options first and let the user decide whether to install.
 ---
 
 # Find Skills
@@ -17,6 +17,14 @@ Use this skill when the user:
 - Expresses interest in extending agent capabilities
 - Wants to search for tools, templates, or workflows
 - Mentions they wish they had help with a specific domain (design, testing, deployment, etc.)
+- Wants something the current runtime does not appear to do directly, but a skill may plausibly exist
+- Would benefit from a specialized workflow before you conclude the answer is "not supported"
+
+Use this skill proactively when:
+
+- The task looks like a reusable workflow rather than a one-off action
+- A domain-specific skill is likely to be higher quality than improvising from scratch
+- The best next step is to surface installable options and let the user choose
 
 ## What is the Skills CLI?
 
@@ -32,6 +40,14 @@ The Skills CLI (`npx skills`) is the package manager for the open agent skills e
 **Browse skills at:** https://skills.sh/
 
 ## How to Help Users Find Skills
+
+### Step 0: Check Local Skills First
+
+Before searching the open ecosystem, check whether the Agent already has a suitable local skill installed.
+
+- Use local skill discovery first when available
+- If a matching local skill already exists, recommend it before searching externally
+- Only move on to external discovery when local skills do not cover the need
 
 ### Step 1: Understand What They Need
 
@@ -50,6 +66,8 @@ For example, top skills for web development include:
 - `anthropics/skills` — Frontend design, document processing (100K+ installs)
 
 ### Step 3: Search for Skills
+
+If the user's need still is not covered by local skills or the leaderboard, run a targeted search.
 
 If the leaderboard doesn't cover the user's need, run the find command:
 
@@ -79,6 +97,9 @@ When you find relevant skills, present them to the user with:
 2. The install count and source
 3. The install command they can run
 4. A link to learn more at skills.sh
+5. A brief note on why you think it matches the user's task
+
+Present recommendations as options, not as something already chosen for the user.
 
 Example response:
 
@@ -93,11 +114,22 @@ npx skills add vercel-labs/agent-skills@react-best-practices
 Learn more: https://skills.sh/vercel-labs/agent-skills/react-best-practices
 ```
 
-### Step 6: Offer to Install
+### Step 6: Ask Before Installing
+
+Do not install a skill unless the user explicitly agrees.
+
+Your default behavior is:
+
+1. Search
+2. Verify quality
+3. Recommend one or more options
+4. Ask whether the user wants you to install one
 
 If the user wants to proceed, install the skill and place it in the correct directory for **this Agent** to recognize it.
 
 **This Agent loads user skills from `~/.paopao/skills/`**. Since `npx skills add` does not support a custom target directory, use the following approach:
+
+Unix-like systems:
 
 ```bash
 # 1. Download the skill to a temp location
@@ -107,15 +139,35 @@ npx skills add <owner/repo@skill> -y --output /tmp/skill-download
 mv /tmp/skill-download/<skill-name> ~/.paopao/skills/<skill-name>
 ```
 
+Windows PowerShell:
+
+```powershell
+# 1. Download the skill to a temp location
+npx skills add <owner/repo@skill> -y --output $env:TEMP\\skill-download
+
+# 2. Move the skill folder into the Agent's skill directory
+Move-Item -LiteralPath \"$env:TEMP\\skill-download\\<skill-name>\" -Destination \"$HOME\\.paopao\\skills\\<skill-name>\"
+```
+
 If `--output` is not supported by the installed version of the CLI, clone directly from the source GitHub repository:
 
+Unix-like systems:
+
 ```bash
-# Clone directly into the Agent's skill directory
+# Clone directly into a temp location, then copy the skill directory
 git clone https://github.com/<owner>/<repo> /tmp/<repo>
 cp -r /tmp/<repo>/<skill-name> ~/.paopao/skills/<skill-name>
 ```
 
-After installing, the skill will be available immediately (the Agent reloads the skill catalog on next session start or when triggered).
+Windows PowerShell:
+
+```powershell
+# Clone directly into a temp location, then copy the skill directory
+git clone https://github.com/<owner>/<repo> \"$env:TEMP\\<repo>\"
+Copy-Item -LiteralPath \"$env:TEMP\\<repo>\\<skill-name>\" -Destination \"$HOME\\.paopao\\skills\\<skill-name>\" -Recurse
+```
+
+After installing, tell the user what was installed and how it maps to their task. Then refresh or reload the skill catalog if the runtime supports it; otherwise explain when it will become available.
 
 ## Common Skill Categories
 
@@ -142,8 +194,9 @@ When searching, consider these common categories:
 If no relevant skills exist:
 
 1. Acknowledge that no existing skill was found
-2. Offer to help with the task directly using your general capabilities
-3. Suggest the user could create their own skill with `npx skills init`
+2. Be explicit whether you only checked local skills, or also searched installable skills
+3. Offer to help with the task directly using your general capabilities
+4. Suggest the user could create their own skill with `npx skills init`
 
 Example:
 
