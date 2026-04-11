@@ -276,7 +276,9 @@ function buildHunks(numberedLines: NumberedDiffLine[]): {
 
 function buildDisplayPath(workspaceRoot: string, filePath: string): string {
   const relative = path.relative(workspaceRoot, filePath);
-  return relative && !relative.startsWith("..") ? relative : path.basename(filePath);
+  const displayPath =
+    relative && !relative.startsWith("..") ? relative : path.basename(filePath);
+  return displayPath.replace(/\\/g, "/");
 }
 
 export function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {

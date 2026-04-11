@@ -25,6 +25,7 @@ import { BrowserActionTool } from "./tools/BrowserActionTool.ts";
 import { BrowserInspectTool } from "./tools/BrowserInspectTool.ts";
 import { BrowserOpenTool } from "./tools/BrowserOpenTool.ts";
 import { BrowserScreenshotTool } from "./tools/BrowserScreenshotTool.ts";
+import { AttachFileTool } from "./tools/AttachFileTool.ts";
 import { WebFetchTool } from "./tools/WebFetchTool.ts";
 import { WebSearchTool } from "./tools/WebSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
@@ -63,7 +64,8 @@ const runtimeTools = [
   BrowserOpenTool,
   BrowserInspectTool,
   BrowserActionTool,
-  BrowserScreenshotTool
+  BrowserScreenshotTool,
+  AttachFileTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(

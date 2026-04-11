@@ -33,6 +33,7 @@ export type ToolName =
   | "BrowserInspect"
   | "BrowserAction"
   | "BrowserScreenshot"
+  | "AttachFile"
   | "WebFetch"
   | "WebSearch";
 
@@ -61,6 +62,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "BrowserInspect",
   "BrowserAction",
   "BrowserScreenshot",
+  "AttachFile",
   "WebFetch",
   "WebSearch"
 ];
@@ -75,6 +77,44 @@ export type ArtifactKind =
   | "task"
   | "tool_result"
   | "transcript";
+
+export type AttachmentSource =
+  | "user_upload"
+  | "clipboard_paste"
+  | "agent_generated"
+  | "tool_result"
+  | "imported";
+
+export type AttachmentPreviewKind =
+  | "image"
+  | "pdf"
+  | "markdown"
+  | "text"
+  | "audio"
+  | "office"
+  | "binary"
+  | "unknown";
+
+export type AttachmentLocationType = "local_file" | "remote_file";
+
+export type AttachmentAssetSnapshot = {
+  assetId: string;
+  workspaceId: string;
+  sessionId: string;
+  name: string;
+  originalName: string;
+  attachmentType: AttachmentLocationType;
+  attachmentUri: string;
+  mimeType: string;
+  extension: string | null;
+  sizeBytes: number;
+  sha256: string | null;
+  source: AttachmentSource;
+  previewKind: AttachmentPreviewKind;
+  storagePath: string;
+  textPreview: string | null;
+  createdAt: string;
+};
 
 export type WorkspaceSnapshot = {
   id: string;
@@ -321,6 +361,7 @@ export type TranscriptMessageSnapshot = {
   promptId?: string | null;
   contentText: string;
   contentJson?: Record<string, unknown> | null;
+  attachments?: AttachmentAssetSnapshot[] | null;
   createdAt: string;
 };
 
@@ -405,10 +446,23 @@ export type AppStateSnapshot = {
   browserSession: BrowserSessionSnapshot | null;
 };
 
+export type PendingAttachmentInput =
+  | {
+      kind: "local_file";
+      localPath: string;
+    }
+  | {
+      kind: "inline_data";
+      fileName: string;
+      mimeType: string;
+      bytesBase64: string;
+    };
+
 export type SendMessageInput = {
   workspaceId: string;
   sessionId: string;
   content: string;
+  attachments?: PendingAttachmentInput[];
 };
 
 export type SendMessageResult = {
@@ -482,6 +536,18 @@ export type SetWorkspaceCollapsedInput = {
 export type SetWorkspaceOverflowExpandedInput = {
   workspaceId: string;
   isOverflowExpanded: boolean;
+};
+
+export type OpenAttachmentInput = {
+  workspaceId: string;
+  sessionId: string;
+  assetId: string;
+};
+
+export type SaveAttachmentInput = {
+  workspaceId: string;
+  sessionId: string;
+  assetId: string;
 };
 
 export type RuntimeStreamBlock =
@@ -631,6 +697,8 @@ export interface DesktopApi {
   openWorkspace(rootPath?: string): Promise<AppStateSnapshot | null>;
   closeWorkspace(input: CloseWorkspaceInput): Promise<AppStateSnapshot>;
   openWorkspaceInFinder(input: OpenWorkspaceInFinderInput): Promise<void>;
+  openAttachment(input: OpenAttachmentInput): Promise<void>;
+  saveAttachment(input: SaveAttachmentInput): Promise<void>;
   getAppSettings(): Promise<AppSettings>;
   updateAppSettings(input: Partial<AppSettings>): Promise<AppSettings>;
   sendMessage(input: SendMessageInput): Promise<SendMessageResult>;

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { createPaopaoRuntime } from "@paopao/runtime";
@@ -16,9 +17,11 @@ import type {
   DeleteSessionInput,
   ExportSkillInput,
   ImportSkillInput,
+  OpenAttachmentInput,
   ReloadSkillsInput,
   RenameSessionInput,
   ReorderWorkspacesInput,
+  SaveAttachmentInput,
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
@@ -161,6 +164,23 @@ app.whenReady().then(async () => {
     }
 
     await shell.openPath(rootPath);
+  });
+
+  handleIpc("paopao:attachment-open", async (input: OpenAttachmentInput) => {
+    const storagePath = runtime.getAttachmentStoragePath(input);
+    await shell.openPath(storagePath);
+  });
+
+  handleIpc("paopao:attachment-save", async (input: SaveAttachmentInput) => {
+    const storagePath = runtime.getAttachmentStoragePath(input);
+    const result = await dialog.showSaveDialog({
+      title: "Save Attachment",
+      defaultPath: path.basename(storagePath)
+    });
+    if (result.canceled || !result.filePath) {
+      return;
+    }
+    fs.copyFileSync(storagePath, result.filePath);
   });
 
   handleIpc("paopao:app-settings-get", () => {

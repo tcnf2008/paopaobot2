@@ -42,6 +42,47 @@ function truncateText(value: string, maxChars: number): string {
   return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 }
 
+function buildAttachmentSummary(message: TranscriptMessageSnapshot): string | null {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  if (attachments.length === 0) {
+    return null;
+  }
+
+  const lines = attachments.map((attachment, index) => {
+    const previewLine = attachment.textPreview
+      ? `\n   - text_preview: ${truncateText(attachment.textPreview, 180)}`
+      : "";
+
+    return [
+      `${index + 1}. ${attachment.name}`,
+      `   - attachment_id: ${attachment.assetId}`,
+      `   - attachment_type: ${attachment.attachmentType}`,
+      `   - attachment_uri: ${attachment.attachmentUri}`,
+      `   - mime_type: ${attachment.mimeType}`,
+      `   - size_bytes: ${attachment.sizeBytes}`,
+      `   - preview_kind: ${attachment.previewKind}`,
+      previewLine ? previewLine.slice(1) : null
+    ]
+      .filter(Boolean)
+      .join("\n");
+  });
+
+  return ["Attachments:", ...lines].join("\n");
+}
+
+function mergeTextWithAttachmentSummary(
+  text: string | null | undefined,
+  message: TranscriptMessageSnapshot
+): string {
+  const base = text?.trim() ?? "";
+  const attachmentSummary = buildAttachmentSummary(message);
+  if (!attachmentSummary) {
+    return base;
+  }
+
+  return base ? `${base}\n\n${attachmentSummary}` : attachmentSummary;
+}
+
 function readArtifactPath(message: TranscriptMessageSnapshot): string | null {
   const artifact = message.contentJson?.artifact;
   if (
@@ -232,7 +273,10 @@ export function normalizeTranscriptForModel(
     if (message.role === "assistant") {
       normalized.push({
         role: "assistant",
-        content: sanitizeAssistantTextForDisplay(message.contentText || null, false)
+        content: sanitizeAssistantTextForDisplay(
+          mergeTextWithAttachmentSummary(message.contentText || null, message),
+          false
+        )
       });
       continue;
     }
@@ -240,7 +284,7 @@ export function normalizeTranscriptForModel(
     if (message.role === "system" || message.role === "user") {
       normalized.push({
         role: message.role,
-        content: message.contentText
+        content: mergeTextWithAttachmentSummary(message.contentText, message)
       });
     }
   }

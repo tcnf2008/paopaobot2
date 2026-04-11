@@ -65,14 +65,14 @@ type WebSearchExecutionOptions = {
   apiKeyOverride?: string | null;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
-  browserFactory?: () => Promise<SearchBrowserLike>;
+  browserFactory?: SearchBrowserFactory;
 };
 
 type WebSearchFallbackOptions = {
   query: string;
   topK: number;
   timeoutMs: number;
-  browserFactory?: () => Promise<SearchBrowserLike>;
+  browserFactory?: SearchBrowserFactory;
 };
 
 type SearchPageLike = {
@@ -82,14 +82,14 @@ type SearchPageLike = {
       waitUntil?: "domcontentloaded" | "load" | "networkidle0" | "networkidle2";
       timeout?: number;
     }
-  ): Promise<void>;
+  ): Promise<unknown>;
   waitForSelector(
     selector: string,
     options?: {
       timeout?: number;
     }
-  ): Promise<void>;
-  evaluate<T>(pageFunction: (...args: any[]) => T, ...args: any[]): Promise<T>;
+  ): Promise<unknown>;
+  evaluate<T>(pageFunction: (...args: any[]) => unknown, ...args: any[]): Promise<T>;
   close(): Promise<void>;
 };
 
@@ -97,6 +97,8 @@ type SearchBrowserLike = {
   newPage(): Promise<SearchPageLike>;
   close(): Promise<void>;
 };
+
+type SearchBrowserFactory = () => Promise<SearchBrowserLike>;
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -318,8 +320,9 @@ async function performWebSearchFallback(
       const items = Array.from(document.querySelectorAll("a.result__a"))
         .slice(0, topK)
         .map((anchor, index) => {
+          const htmlAnchor = anchor as HTMLAnchorElement;
           const link = (() => {
-            const rawHref = anchor.getAttribute("href") ?? anchor.href;
+            const rawHref = htmlAnchor.getAttribute("href") ?? htmlAnchor.href;
             try {
               const url = new URL(rawHref, location.href);
               const redirected = url.searchParams.get("uddg") ?? url.searchParams.get("rut");
@@ -378,7 +381,7 @@ async function launchSearchBrowser(): Promise<SearchBrowserLike> {
   const { default: puppeteer } = await import("puppeteer");
   const executablePath = resolveBrowserExecutablePath();
 
-  return await puppeteer.launch({
+  return (await puppeteer.launch({
     headless: true,
     executablePath: executablePath ?? undefined,
     defaultViewport: {
@@ -386,5 +389,5 @@ async function launchSearchBrowser(): Promise<SearchBrowserLike> {
       height: 960
     },
     args: process.platform === "linux" ? ["--no-sandbox", "--disable-setuid-sandbox"] : []
-  });
+  })) as SearchBrowserLike;
 }

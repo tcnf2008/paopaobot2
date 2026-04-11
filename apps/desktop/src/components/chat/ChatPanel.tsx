@@ -15,6 +15,7 @@ import {
   usePaopaoSelector
 } from "../../state/paopaoStore";
 import { MessageContent } from "./MessageContent";
+import { MessageAttachments } from "./MessageAttachments";
 import { Composer } from "./Composer";
 
 const FileChangeDiff = lazy(() =>
@@ -914,9 +915,13 @@ function buildRenderItems(
 
 const MessageCard = React.memo(function MessageCard({
   message,
+  onOpenAttachment,
+  onSaveAttachment,
   options
 }: {
   message: TranscriptMessageSnapshot;
+  onOpenAttachment?: (assetId: string) => void;
+  onSaveAttachment?: (assetId: string) => void;
   options?: {
     className?: string;
   };
@@ -980,6 +985,13 @@ const MessageCard = React.memo(function MessageCard({
         ) : (
           <MessageContent content={message.contentText} />
         )}
+        {message.attachments && message.attachments.length > 0 && onOpenAttachment && onSaveAttachment ? (
+          <MessageAttachments
+            attachments={message.attachments}
+            onOpen={onOpenAttachment}
+            onSave={onSaveAttachment}
+          />
+        ) : null}
       </article>
       <div className="message-actions">
         <span>{formatMessageTime(message.createdAt)}</span>
@@ -1283,7 +1295,31 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
 
     const item = listItem.item;
     if (item.type === "message") {
-      return <MessageCard message={item.message} />;
+      return (
+        <MessageCard
+          message={item.message}
+          onOpenAttachment={(assetId) => {
+            if (!workspaceId || !session) {
+              return;
+            }
+            void actions.openAttachment({
+              workspaceId,
+              sessionId: session.id,
+              assetId
+            });
+          }}
+          onSaveAttachment={(assetId) => {
+            if (!workspaceId || !session) {
+              return;
+            }
+            void actions.saveAttachment({
+              workspaceId,
+              sessionId: session.id,
+              assetId
+            });
+          }}
+        />
+      );
     }
 
     const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
@@ -1399,6 +1435,26 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         {item.finalMessage ? (
           <MessageCard
             message={item.finalMessage}
+            onOpenAttachment={(assetId) => {
+              if (!workspaceId || !session) {
+                return;
+              }
+              void actions.openAttachment({
+                workspaceId,
+                sessionId: session.id,
+                assetId
+              });
+            }}
+            onSaveAttachment={(assetId) => {
+              if (!workspaceId || !session) {
+                return;
+              }
+              void actions.saveAttachment({
+                workspaceId,
+                sessionId: session.id,
+                assetId
+              });
+            }}
             options={{
               className: "message-final"
             }}

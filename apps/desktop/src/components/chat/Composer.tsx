@@ -1,20 +1,96 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import TextareaAutosize from "react-textarea-autosize";
+import type { PendingAttachmentInput } from "@paopao/shared";
+
+type PendingComposerAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  sourceLabel: string;
+  upload: PendingAttachmentInput;
+};
 
 interface ComposerProps {
   sessionId: string | null;
   disabled: boolean;
   canCancel?: boolean;
-  onSend: (draft: string) => Promise<void>;
+  onSend: (draft: string, attachments: PendingAttachmentInput[]) => Promise<void>;
   onCancel?: () => Promise<void>;
+}
+
+function createComposerAttachmentId(): string {
+  return `pending_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function readFileAsBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  let binary = "";
+  const bytes = new Uint8Array(buffer);
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]);
+  }
+  return btoa(binary);
+}
+
+function getElectronFilePath(file: File): string | null {
+  const fileWithPath = file as File & { path?: string };
+  return typeof fileWithPath.path === "string" && fileWithPath.path.trim()
+    ? fileWithPath.path
+    : null;
+}
+
+async function toPendingAttachment(file: File, sourceLabel: string): Promise<PendingComposerAttachment> {
+  const localPath = getElectronFilePath(file);
+  if (localPath) {
+    return {
+      id: createComposerAttachmentId(),
+      name: file.name,
+      mimeType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      sourceLabel,
+      upload: {
+        kind: "local_file",
+        localPath
+      }
+    };
+  }
+
+  const bytesBase64 = await readFileAsBase64(file);
+  return {
+    id: createComposerAttachmentId(),
+    name: file.name || "pasted-image.png",
+    mimeType: file.type || "application/octet-stream",
+    sizeBytes: file.size,
+    sourceLabel,
+    upload: {
+      kind: "inline_data",
+      fileName: file.name || "pasted-image.png",
+      mimeType: file.type || "application/octet-stream",
+      bytesBase64
+    }
+  };
+}
+
+function formatAttachmentSize(sizeBytes: number): string {
+  if (sizeBytes < 1024) {
+    return `${sizeBytes} B`;
+  }
+  if (sizeBytes < 1024 * 1024) {
+    return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function Composer({ sessionId, disabled, canCancel = false, onSend, onCancel }: ComposerProps) {
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+  const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, PendingComposerAttachment[]>>({});
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draft = sessionId ? draftsBySession[sessionId] ?? "" : "";
+  const attachments = sessionId ? attachmentsBySession[sessionId] ?? [] : [];
 
   useEffect(() => {
     if (!sessionId || disabled) {
@@ -45,15 +121,58 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
     });
   }
 
+  function setAttachments(
+    nextAttachments:
+      | PendingComposerAttachment[]
+      | ((previous: PendingComposerAttachment[]) => PendingComposerAttachment[])
+  ): void {
+    if (!sessionId) {
+      return;
+    }
+
+    setAttachmentsBySession((current) => {
+      const previous = current[sessionId] ?? [];
+      const resolved =
+        typeof nextAttachments === "function" ? nextAttachments(previous) : nextAttachments;
+      if (resolved.length === 0) {
+        const { [sessionId]: _removed, ...rest } = current;
+        return rest;
+      }
+
+      return {
+        ...current,
+        [sessionId]: resolved
+      };
+    });
+  }
+
+  async function appendFiles(files: File[], sourceLabel: string): Promise<void> {
+    if (!sessionId || files.length === 0) {
+      return;
+    }
+
+    const pending = await Promise.all(files.map((file) => toPendingAttachment(file, sourceLabel)));
+    setAttachments((current) => [...current, ...pending]);
+  }
+
+  const canSend = useMemo(
+    () => !disabled && !isSending && (draft.trim().length > 0 || attachments.length > 0),
+    [attachments.length, disabled, draft, isSending]
+  );
+
   const handleSend = async () => {
-    if (disabled || isSending || !draft.trim()) {
+    if (!canSend) {
       return;
     }
 
     setIsSending(true);
     try {
-      await onSend(draft);
+      await onSend(
+        draft,
+        attachments.map((attachment) => attachment.upload)
+      );
       setDraft("");
+      setAttachments([]);
     } finally {
       setIsSending(false);
       textareaRef.current?.focus();
@@ -67,18 +186,26 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
     }
   };
 
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.items)
+      .filter((item) => item.kind === "file")
+      .map((item) => item.getAsFile())
+      .filter((item): item is File => Boolean(item));
+
+    if (files.length === 0) {
+      return;
+    }
+
+    e.preventDefault();
+    await appendFiles(files, "粘贴");
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDraggingFiles(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) {
-      const filePaths = files
-        .map((f) => {
-          const fileWithPath = f as File & { path?: string };
-          return fileWithPath.path || f.name;
-        })
-        .join(" ");
-      setDraft((prev) => (prev ? `${prev} ${filePaths} ` : `${filePaths} `));
+      void appendFiles(files, "拖拽");
     }
   };
 
@@ -103,24 +230,78 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="composer-file-input"
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 0) {
+            void appendFiles(files, "选择");
+          }
+          event.target.value = "";
+        }}
+      />
+
+      {attachments.length > 0 ? (
+        <div className="composer-attachments">
+          {attachments.map((attachment) => (
+            <div key={attachment.id} className="composer-attachment-chip">
+              <div className="composer-attachment-chip-main">
+                <span className="composer-attachment-chip-name">{attachment.name}</span>
+                <span className="composer-attachment-chip-meta">
+                  {attachment.sourceLabel} · {formatAttachmentSize(attachment.sizeBytes)}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="composer-attachment-chip-remove"
+                onClick={() => {
+                  setAttachments((current) => current.filter((item) => item.id !== attachment.id));
+                }}
+                disabled={disabled || isSending}
+                title="移除附件"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <TextareaAutosize
         ref={textareaRef}
         minRows={1}
         maxRows={10}
-        placeholder="描述一个目标，Enter 发送，Shift+Enter 换行，拖拽文件可插入路径"
+        placeholder="描述一个目标，Enter 发送，Shift+Enter 换行，可选择/拖拽文件，支持粘贴图片"
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
+        onPaste={(event) => {
+          void handlePaste(event);
+        }}
         disabled={disabled || isSending}
       />
       <div className="composer-footer">
         <div className="composer-hint-row">
           <span className="composer-hint">
-            {sessionId && draft ? "草稿会跟随当前会话保留" : "Enter 发送，Shift+Enter 换行，Cmd/Ctrl+K 打开命令面板"}
+            {sessionId && (draft || attachments.length > 0)
+              ? "草稿和待发送附件会跟随当前会话保留"
+              : "Enter 发送，Shift+Enter 换行，支持多文件拖拽和图片粘贴"}
           </span>
-          {isDraggingFiles ? <span className="composer-drop-indicator">释放以插入文件路径</span> : null}
+          {isDraggingFiles ? <span className="composer-drop-indicator">释放以上传附件</span> : null}
         </div>
         <div className="composer-actions">
+          <button
+            type="button"
+            className="composer-action-button composer-action-button-attach"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={disabled || isSending}
+            title="选择附件"
+          >
+            ＋
+          </button>
           {canCancel && onCancel ? (
             <button
               type="button"
@@ -139,7 +320,7 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
               onClick={() => {
                 void handleSend();
               }}
-              disabled={disabled || isSending || !draft.trim()}
+              disabled={!canSend}
               title="Send"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

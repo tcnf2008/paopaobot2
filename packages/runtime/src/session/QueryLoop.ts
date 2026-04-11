@@ -95,6 +95,13 @@ type QueryLoopOptions = {
     event: QueryTurnStreamEvent
   ) => void;
   onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
+  attachFile: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    filePath: string;
+    source: import("@paopao/shared").AttachmentSource;
+  }) => import("@paopao/shared").AttachmentAssetSnapshot;
   cancelTask: (input: {
     workspaceRoot: string;
     taskId: string;
@@ -262,6 +269,7 @@ export class QueryLoop {
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,
       onTaskUpdated: options.onTaskUpdated,
+      attachFile: options.attachFile,
       listSkills: options.listSkills,
       loadSkill: options.loadSkill,
       activateSkill: options.activateSkill,

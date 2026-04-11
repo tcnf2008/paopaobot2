@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type {
+  AttachmentAssetSnapshot,
   SessionCompactionSnapshot,
   SessionSnapshot,
   TranscriptMessageKind,
@@ -28,6 +29,7 @@ type AppendMessageInput = {
   agentId?: string | null;
   taskId?: string | null;
   promptId?: string | null;
+  attachments?: AttachmentAssetSnapshot[] | null;
 };
 
 export type TranscriptSessionRecoverySnapshot = {
@@ -134,7 +136,8 @@ export class TranscriptStore {
           isSidechain: parsed.isSidechain ?? false,
           agentId: parsed.agentId ?? null,
           taskId: parsed.taskId ?? null,
-          promptId: parsed.promptId ?? null
+          promptId: parsed.promptId ?? null,
+          attachments: Array.isArray(parsed.attachments) ? parsed.attachments : null
         });
       } catch {
         break;
@@ -185,6 +188,7 @@ export class TranscriptStore {
       promptId: input.promptId ?? null,
       contentText: input.contentText,
       contentJson: input.contentJson ?? null,
+      attachments: input.attachments ?? null,
       createdAt: this.options.nowIso()
     };
 

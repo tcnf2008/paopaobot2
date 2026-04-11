@@ -26,11 +26,13 @@ function createFakeBrowser(resultItems: WebSearchResultItem[]) {
   };
 
   const page = {
-    goto: async (url: string) => {
+    goto: async (url: string): Promise<undefined> => {
       seen.gotoUrl = url;
+      return undefined;
     },
-    waitForSelector: async () => undefined,
-    evaluate: async (_pageFunction: (...args: any[]) => unknown, ..._args: any[]) => resultItems,
+    waitForSelector: async (): Promise<undefined> => undefined,
+    evaluate: async <T,>(_pageFunction: (...args: any[]) => unknown, ..._args: any[]): Promise<T> =>
+      resultItems as T,
     close: async () => {
       seen.closed = true;
     }

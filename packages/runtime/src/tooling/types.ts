@@ -153,6 +153,13 @@ export type ToolExecutionContext = {
     latestSummary?: string | null;
     errorText?: string | null;
   }) => TaskSnapshot;
+  attachFile?: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    filePath: string;
+    source: import("@paopao/shared").AttachmentSource;
+  }) => import("@paopao/shared").AttachmentAssetSnapshot;
 };
 
 export type ToolValidationResult =
@@ -187,6 +194,7 @@ export type ToolExecutionOutput = {
     kind: TranscriptMessageSnapshot["kind"];
     contentText: string;
     contentJson?: Record<string, unknown>;
+    attachments?: import("@paopao/shared").AttachmentAssetSnapshot[] | null;
   }>;
   contextModifier?: {
     requiresAction?: boolean;

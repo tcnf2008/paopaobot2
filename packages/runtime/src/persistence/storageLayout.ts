@@ -137,6 +137,31 @@ export class StorageLayout {
     return path.join(this.getSessionDir(rootPath, sessionId), "tool-results");
   }
 
+  getSessionAttachmentsDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "attachments");
+  }
+
+  getSessionAttachmentsFilesDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionAttachmentsDir(rootPath, sessionId), "files");
+  }
+
+  getSessionAttachmentsMetaDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionAttachmentsDir(rootPath, sessionId), "meta");
+  }
+
+  getSessionAttachmentFilePath(
+    rootPath: string,
+    sessionId: string,
+    assetId: string,
+    fileName: string
+  ): string {
+    return path.join(this.getSessionAttachmentsFilesDir(rootPath, sessionId), `${assetId}-${fileName}`);
+  }
+
+  getSessionAttachmentMetaPath(rootPath: string, sessionId: string, assetId: string): string {
+    return path.join(this.getSessionAttachmentsMetaDir(rootPath, sessionId), `${assetId}.json`);
+  }
+
   getCompactionPath(rootPath: string, sessionId: string): string {
     return path.join(this.getSessionDir(rootPath, sessionId), "other", "compaction.json");
   }

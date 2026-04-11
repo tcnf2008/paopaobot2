@@ -5,9 +5,11 @@ import type {
   DesktopApi,
   ExportSkillInput,
   ImportSkillInput,
+  OpenAttachmentInput,
   ReloadSkillsInput,
   RenameSessionInput,
   RuntimeEvent,
+  SaveAttachmentInput,
   SelectSessionInput,
   SubmitSkillFeedbackInput,
   SendMessageInput
@@ -25,6 +27,12 @@ const api: DesktopApi = {
   },
   openWorkspaceInFinder(input) {
     return ipcRenderer.invoke("paopao:workspace-open-in-finder", input);
+  },
+  openAttachment(input: OpenAttachmentInput) {
+    return ipcRenderer.invoke("paopao:attachment-open", input);
+  },
+  saveAttachment(input: SaveAttachmentInput) {
+    return ipcRenderer.invoke("paopao:attachment-save", input);
   },
   getAppSettings() {
     return ipcRenderer.invoke("paopao:app-settings-get");

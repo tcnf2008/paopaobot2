@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { config as loadDotenv } from "dotenv";
 import type {
+  AttachmentAssetSnapshot,
   ActiveSkillSnapshot,
   AppSettings,
   AppStateSnapshot,
@@ -24,7 +25,9 @@ import type {
   ExportSkillInput,
   ImportSkillInput,
   OpenWorkspaceResult,
+  OpenAttachmentInput,
   ReloadSkillsInput,
+  SaveAttachmentInput,
   RenameSessionInput,
   ReorderWorkspacesInput,
   RuntimeEvent,
@@ -53,6 +56,7 @@ import {
   type QueryLoopSettingsOverrides
 } from "./session/queryLoopConfig.ts";
 import { ArtifactStore } from "./persistence/ArtifactStore.ts";
+import { AttachmentStore } from "./persistence/AttachmentStore.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
 import { TaskStore } from "./persistence/TaskStore.ts";
 import { TranscriptStore } from "./persistence/TranscriptStore.ts";
@@ -169,6 +173,8 @@ export class PaopaoRuntime {
   private readonly taskStore: TaskStore;
 
   private readonly artifactStore: ArtifactStore;
+
+  private readonly attachmentStore: AttachmentStore;
 
   private readonly queryLoop: QueryLoop;
 
@@ -318,6 +324,11 @@ export class PaopaoRuntime {
       createId,
       storageLayout
     });
+    this.attachmentStore = new AttachmentStore({
+      createId,
+      nowIso,
+      storageLayout
+    });
     this.subagentStore = new SubagentStore({
       storageLayout
     });
@@ -395,6 +406,14 @@ export class PaopaoRuntime {
           payload: { task: taskSnapshot }
         });
       },
+      attachFile: ({ workspaceRoot, workspaceId, sessionId, filePath, source }) =>
+        this.attachmentStore.importLocalFile({
+          rootPath: workspaceRoot,
+          workspaceId,
+          sessionId,
+          localPath: filePath,
+          source
+        }),
       cancelTask: ({ workspaceRoot, taskId, reason }) =>
         this.cancelTask({
           workspaceRoot,
@@ -1188,15 +1207,22 @@ export class PaopaoRuntime {
     return this.resolveWorkspaceRoot(workspaceId);
   }
 
+  getAttachmentStoragePath(input: OpenAttachmentInput | SaveAttachmentInput): string {
+    const attachment = this.resolveAttachmentOrThrow(input.workspaceId, input.sessionId, input.assetId);
+    return attachment.storagePath;
+  }
+
   private async appendUserMessageAndRun(input: {
     workspaceId: string;
     sessionId: string;
     content: string;
+    attachments?: import("@paopao/shared").PendingAttachmentInput[];
     awaitCompletion?: boolean;
   }): Promise<SendMessageResult> {
     const content = input.content.trim();
-    if (!content) {
-      throw new Error("Message content is required.");
+    const normalizedAttachments = input.attachments ?? [];
+    if (!content && normalizedAttachments.length === 0) {
+      throw new Error("Message content or attachments are required.");
     }
 
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
@@ -1215,7 +1241,12 @@ export class PaopaoRuntime {
       effectiveSession.messageCount === 0
     ) {
       const autoTitledSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-        title: deriveAutoSessionTitle(content),
+        title: deriveAutoSessionTitle(content || normalizedAttachments.map((item) => {
+          if (item.kind === "local_file") {
+            return path.basename(item.localPath);
+          }
+          return item.fileName;
+        }).join(", ")),
         titleSource: "auto"
       });
       effectiveSession = autoTitledSession;
@@ -1255,16 +1286,43 @@ export class PaopaoRuntime {
       payload: { session: queuedSession }
     });
 
+    const attachments = normalizedAttachments.map((attachment) => {
+      if (attachment.kind === "local_file") {
+        return this.attachmentStore.importLocalFile({
+          rootPath: workspaceRoot,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          localPath: attachment.localPath,
+          source: "user_upload"
+        });
+      }
+
+      return this.attachmentStore.importInlineData({
+        rootPath: workspaceRoot,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType,
+        bytesBase64: attachment.bytesBase64,
+        source: "clipboard_paste"
+      });
+    });
+
+    const userPromptForRuntime =
+      content ||
+      attachments.map((attachment) => `Attached ${attachment.name}`).join(", ");
+
     const message = this.transcriptStore.appendMessage(workspaceRoot, input.sessionId, {
       role: "user",
       kind: "text",
       contentText: content,
+      attachments,
       isSidechain: effectiveSession.kind === "sidechain",
       taskId: effectiveSession.taskId,
       promptId: createId("prompt")
     });
     const updatedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-      latestUserPrompt: content,
+      latestUserPrompt: userPromptForRuntime,
       latestPromptId: message.promptId ?? null,
       lastMessageAt: message.createdAt,
       messageCount: message.sequenceNo
@@ -1288,7 +1346,7 @@ export class PaopaoRuntime {
     const runPromise = this.runSession({
       workspace: this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot),
       sessionId: input.sessionId,
-      initialUserPrompt: content,
+      initialUserPrompt: userPromptForRuntime,
       promptId: message.promptId ?? createId("prompt"),
       resumeReason: "fresh_user_message"
     });
@@ -1302,6 +1360,19 @@ export class PaopaoRuntime {
       session: updatedSession,
       message
     };
+  }
+
+  private resolveAttachmentOrThrow(
+    workspaceId: string,
+    sessionId: string,
+    assetId: string
+  ): AttachmentAssetSnapshot {
+    const workspaceRoot = this.getWorkspaceRoot(workspaceId);
+    const attachment = this.attachmentStore.readAttachment(workspaceRoot, sessionId, assetId);
+    if (!attachment) {
+      throw new Error(`Attachment not found: ${assetId}`);
+    }
+    return attachment;
   }
 
   private getWorkspaceRoot(workspaceId: string): string {

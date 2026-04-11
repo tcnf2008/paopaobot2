@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type {
+  PendingAttachmentInput,
   AppSettings,
   AppStateSnapshot,
   BrowserSessionSnapshot,
@@ -528,9 +529,12 @@ class PaopaoStore {
         }));
       }
     },
-    sendMessage: async (draft: string): Promise<void> => {
+    sendMessage: async (
+      draft: string,
+      attachments: PendingAttachmentInput[] = []
+    ): Promise<void> => {
       const current = this.state;
-      if (!current.workspace || !current.session || !draft.trim()) {
+      if (!current.workspace || !current.session || (!draft.trim() && attachments.length === 0)) {
         return;
       }
 
@@ -541,7 +545,8 @@ class PaopaoStore {
           await window.paopao.continueSession({
             workspaceId: current.workspace.id,
             sessionId: current.session.id,
-            content: draft
+            content: draft,
+            attachments
           });
           return;
         }
@@ -549,10 +554,29 @@ class PaopaoStore {
         await window.paopao.sendMessage({
           workspaceId: current.workspace.id,
           sessionId: current.session.id,
-          content: draft
+          content: draft,
+          attachments
         });
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to send message.");
+      }
+    },
+    openAttachment: async (input: { workspaceId: string; sessionId: string; assetId: string }): Promise<void> => {
+      this.setError(null);
+
+      try {
+        await window.paopao.openAttachment(input);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to open attachment.");
+      }
+    },
+    saveAttachment: async (input: { workspaceId: string; sessionId: string; assetId: string }): Promise<void> => {
+      this.setError(null);
+
+      try {
+        await window.paopao.saveAttachment(input);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to save attachment.");
       }
     },
     createSession: async (workspaceId?: string): Promise<void> => {

@@ -164,6 +164,13 @@ type ToolExecutionPipelineOptions = {
     latestSummary?: string | null;
     errorText?: string | null;
   }) => TaskSnapshot;
+  attachFile: (input: {
+    workspaceRoot: string;
+    workspaceId: string;
+    sessionId: string;
+    filePath: string;
+    source: import("@paopao/shared").AttachmentSource;
+  }) => import("@paopao/shared").AttachmentAssetSnapshot;
   spawnSubagent: (input: {
     workspace: WorkspaceSnapshot;
     parentSession: SessionSnapshot;
@@ -434,6 +441,7 @@ export class ToolExecutionPipeline {
         createTask: this.options.createTask,
         listTasks: this.options.listTasks,
         updateTask: this.options.updateTask,
+        attachFile: this.options.attachFile,
         transcriptMessages: this.options.transcriptStore.listMessages(
           workspace.rootPath,
           session.id
@@ -778,6 +786,7 @@ export class ToolExecutionPipeline {
       kind: TranscriptMessageSnapshot["kind"];
       contentText: string;
       contentJson?: Record<string, unknown>;
+      attachments?: TranscriptMessageSnapshot["attachments"];
       isSidechain?: boolean;
       taskId?: string | null;
       promptId?: string | null;

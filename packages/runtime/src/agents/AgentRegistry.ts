@@ -60,7 +60,8 @@ const EDITING_TOOLS: ToolName[] = [
   "BrowserOpen",
   "BrowserInspect",
   "BrowserAction",
-  "BrowserScreenshot"
+  "BrowserScreenshot",
+  "AttachFile"
 ];
 
 const PLANNING_TOOLS: ToolName[] = [

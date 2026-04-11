@@ -598,6 +598,129 @@ textarea {
   position: relative;
 }
 
+.message-attachments {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.message-attachment-card {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(8, 13, 25, 0.48);
+}
+
+.message-attachment-header,
+.message-attachment-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.message-attachment-title-block {
+  min-width: 0;
+}
+
+.message-attachment-name {
+  font-weight: 700;
+  color: #e5eefc;
+  overflow-wrap: anywhere;
+}
+
+.message-attachment-meta {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.message-attachment-image,
+.message-attachment-pdf {
+  width: 100%;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(2, 6, 23, 0.4);
+}
+
+.message-attachment-image {
+  max-height: 360px;
+  object-fit: contain;
+}
+
+.message-attachment-pdf {
+  min-height: 420px;
+}
+
+.message-attachment-audio {
+  width: 100%;
+}
+
+.message-attachment-text {
+  max-height: 280px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.1);
+  background: rgba(2, 6, 23, 0.24);
+}
+
+.composer-file-input {
+  display: none;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.composer-attachment-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  background: rgba(8, 13, 25, 0.72);
+}
+
+.composer-attachment-chip-main {
+  min-width: 0;
+}
+
+.composer-attachment-chip-name {
+  display: block;
+  font-weight: 700;
+  color: #e5f4ff;
+  overflow-wrap: anywhere;
+}
+
+.composer-attachment-chip-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.composer-attachment-chip-remove {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 0;
+}
+
+.composer-attachment-chip-remove:hover {
+  color: #f8fafc;
+}
+
+.composer-action-button-attach {
+  min-width: 40px;
+}
+
 /* Sidebar Refactor Styles */
 .sidebar-actions {
   padding: 0 0 8px;
