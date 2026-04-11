@@ -59,6 +59,7 @@ export type SkillSelectionContext = {
   latestUserPrompt: string;
   activeTaskText: string | null;
   activeFilePaths: string[];
+  matchedFilePatternSkillIds: string[];
   activeSkillIds: string[];
   maxCandidates: number;
 };
@@ -66,6 +67,11 @@ export type SkillSelectionContext = {
 export type SkillSelectionResult = {
   candidates: SkillSelectionCandidateSnapshot[];
   autoActivatedSkillIds: string[];
+};
+
+export type ConditionalSkillActivationResult = {
+  activatedSkillIds: string[];
+  matchedSkillIds: string[];
 };
 
 export type SkillUsageRecord = ActiveSkillSnapshot & {

@@ -45,8 +45,16 @@ export class SkillSelector {
       .map((skill) => {
         let score = 0;
         const reasons: string[] = [];
+        const explicitMention = prompt.includes(skill.name.toLowerCase());
+        const alreadyActive = context.activeSkillIds.includes(skill.id);
+        const recentlyUsed = Boolean(skill.lastUsedAt);
+        const preferredAgentMatched =
+          skill.compatibility.preferredAgents.length > 0 &&
+          Boolean(context.agentType) &&
+          skill.compatibility.preferredAgents.includes(context.agentType!);
+        const filePatternMatched = context.matchedFilePatternSkillIds.includes(skill.id);
 
-        if (prompt.includes(skill.name.toLowerCase())) {
+        if (explicitMention) {
           score += this.explicitMentionBoost;
           reasons.push(`Prompt explicitly mentions skill ${skill.name}.`);
         }
@@ -65,12 +73,12 @@ export class SkillSelector {
           reasons.push(`Prompt overlaps description tokens: ${matchingDescriptionTokens.join(", ")}.`);
         }
 
-        if (context.activeSkillIds.includes(skill.id)) {
+        if (alreadyActive) {
           score += this.recentUseBoost;
           reasons.push("Skill is already active in the current session.");
         }
 
-        if (skill.lastUsedAt) {
+        if (recentlyUsed) {
           score += this.recentUseBoost;
           reasons.push("Skill was used recently in this workspace.");
         }
@@ -80,16 +88,11 @@ export class SkillSelector {
           reasons.push(`Skill quality score contributes ${skill.qualityScore.toFixed(2)}.`);
         }
 
-        if (skill.compatibility.preferredAgents.length > 0 && context.agentType) {
-          if (skill.compatibility.preferredAgents.includes(context.agentType)) {
-            score += 2;
-            reasons.push(`Skill prefers agent type ${context.agentType}.`);
-          }
+        if (preferredAgentMatched && context.agentType) {
+          score += 2;
+          reasons.push(`Skill prefers agent type ${context.agentType}.`);
         }
 
-        const filePatternMatched = skill.compatibility.filePatterns.some((pattern) =>
-          context.activeFilePaths.some((path) => path.endsWith(pattern.replace(/^\*\*\//, "")))
-        );
         if (filePatternMatched) {
           score += 1;
           reasons.push("Skill matches one or more active file paths.");
@@ -99,7 +102,14 @@ export class SkillSelector {
           skillId: skill.id,
           score,
           reasons,
-          suggestedLoadLevel: score >= 6 ? "overview" : "metadata"
+          suggestedLoadLevel: explicitMention || filePatternMatched ? "full" : score >= 6 ? "overview" : "metadata",
+          signals: {
+            explicitMention,
+            filePatternMatched,
+            alreadyActive,
+            recentlyUsed,
+            preferredAgentMatched
+          }
         } satisfies SkillSelectionCandidateSnapshot;
       })
       .filter((candidate) => candidate.score > 0)

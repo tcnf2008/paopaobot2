@@ -75,6 +75,7 @@ export type SkillSnapshot = {
   helpfulCount: number;
   unhelpfulCount: number;
   qualityScore: number;
+  conditional: boolean;
 };
 
 export type SkillContentSnapshot = {
@@ -91,6 +92,13 @@ export type SkillSelectionCandidateSnapshot = {
   score: number;
   reasons: string[];
   suggestedLoadLevel: Exclude<SkillLoadLevel, "resource">;
+  signals: {
+    explicitMention: boolean;
+    filePatternMatched: boolean;
+    alreadyActive: boolean;
+    recentlyUsed: boolean;
+    preferredAgentMatched: boolean;
+  };
 };
 
 export type ActiveSkillSnapshot = {

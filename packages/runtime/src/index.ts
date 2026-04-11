@@ -395,7 +395,20 @@ export class PaopaoRuntime {
           errorText
         }),
       listSkills: (workspaceRoot, input) => this.skillCatalogService.listSkills(workspaceRoot, input),
-      selectSkills: ({ workspace, session, latestUserPrompt, activeTaskText, activeFilePaths, activeSkillIds, maxCandidates }) =>
+      listDiscoverableSkills: (workspaceRoot, activeSkillIds, input) =>
+        this.skillCatalogService.listDiscoverableSkills(workspaceRoot, activeSkillIds, input),
+      findSkillsMatchingFilePaths: (workspaceRoot, filePaths, input) =>
+        this.skillCatalogService.getSkillsMatchingFilePaths(workspaceRoot, filePaths, input),
+      selectSkills: ({
+        workspace,
+        session,
+        latestUserPrompt,
+        activeTaskText,
+        activeFilePaths,
+        matchedFilePatternSkillIds,
+        activeSkillIds,
+        maxCandidates
+      }) =>
         this.skillSelector.selectCandidates(
           {
             workspaceId: workspace.id,
@@ -405,10 +418,13 @@ export class PaopaoRuntime {
             latestUserPrompt,
             activeTaskText,
             activeFilePaths,
+            matchedFilePatternSkillIds,
             activeSkillIds,
             maxCandidates
           },
-          this.skillCatalogService.listSkills(workspace.rootPath, { enabledOnly: true })
+          this.skillCatalogService.listDiscoverableSkills(workspace.rootPath, activeSkillIds, {
+            enabledOnly: true
+          })
         ),
       loadSkill: (workspaceRoot, input) => this.skillLoader.load(workspaceRoot, input),
       listActiveSkills: (workspaceRoot, sessionId) =>

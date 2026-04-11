@@ -189,6 +189,26 @@ function classifyResourceKind(relativePath: string): SkillResourceKind {
   return "other";
 }
 
+function simpleGlobToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
+    .replace(/\*\*\//g, "__DOUBLE_STAR_DIR__")
+    .replace(/\*\*/g, "__DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/__DOUBLE_STAR_DIR__/g, "(?:.*/)?")
+    .replace(/__DOUBLE_STAR__/g, ".*");
+  return new RegExp(`^${escaped}$`);
+}
+
+function matchesGlobPattern(relativePath: string, pattern: string): boolean {
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  const normalizedPath = relativePath.replace(/\\/g, "/");
+  const basename = path.posix.basename(normalizedPath);
+  const matcher = (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
+
+  return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
+}
+
 function listResourceEntries(rootDir: string): SkillResourceEntrySnapshot[] {
   const entries: SkillResourceEntrySnapshot[] = [];
   const queue: Array<{ absolutePath: string; relativePath: string }> = [
@@ -374,7 +394,8 @@ export class SkillCatalogService {
       lastUsedAt: input.lastUsedAt,
       helpfulCount: input.feedbackSummary.helpfulCount,
       unhelpfulCount: input.feedbackSummary.unhelpfulCount,
-      qualityScore: input.feedbackSummary.qualityScore
+      qualityScore: input.feedbackSummary.qualityScore,
+      conditional: input.document.frontmatter.filePatterns.length > 0
     };
   }
 
@@ -586,8 +607,83 @@ export class SkillCatalogService {
     return this.ensureContextCache(workspaceRoot).skills.filter((skill) => matchesFilters(skill, input));
   }
 
+  listDiscoverableSkills(
+    workspaceRoot: string | null,
+    activeSkillIds: string[] = [],
+    input?: SkillListFilterInput
+  ): SkillSnapshot[] {
+    const activeSkillIdSet = new Set(activeSkillIds);
+    return this.listSkills(workspaceRoot, input).filter((skill) => {
+      if (skill.status !== "enabled") {
+        return false;
+      }
+      if (!skill.conditional) {
+        return true;
+      }
+      return activeSkillIdSet.has(skill.id);
+    });
+  }
+
+  listConditionalSkills(workspaceRoot: string | null, input?: SkillListFilterInput): SkillSnapshot[] {
+    return this.listSkills(workspaceRoot, input).filter((skill) => skill.conditional);
+  }
+
+  getSkillsMatchingFilePaths(
+    workspaceRoot: string | null,
+    filePaths: string[],
+    input?: SkillListFilterInput
+  ): SkillSnapshot[] {
+    const normalizedWorkspaceRoot = workspaceRoot ? path.resolve(workspaceRoot) : null;
+    const normalizedFilePaths = filePaths
+      .map((filePath) =>
+        path.isAbsolute(filePath)
+          ? path.resolve(filePath)
+          : normalizedWorkspaceRoot
+            ? path.resolve(normalizedWorkspaceRoot, filePath)
+            : path.resolve(filePath)
+      )
+      .filter((filePath, index, items) => items.indexOf(filePath) === index);
+
+    return this.listConditionalSkills(workspaceRoot, input).filter((skill) =>
+      normalizedFilePaths.some((filePath) => this.skillMatchesFilePath(skill, filePath, normalizedWorkspaceRoot))
+    );
+  }
+
   getSkill(workspaceRoot: string | null, skillId: string): SkillSnapshot | null {
     return this.ensureContextCache(workspaceRoot).skills.find((skill) => skill.id === skillId) ?? null;
+  }
+
+  skillMatchesFilePath(
+    skill: SkillSnapshot,
+    filePath: string,
+    workspaceRoot: string | null = null
+  ): boolean {
+    if (skill.compatibility.filePatterns.length === 0) {
+      return false;
+    }
+
+    const normalizedFilePath = path.isAbsolute(filePath)
+      ? path.resolve(filePath)
+      : workspaceRoot
+        ? path.resolve(workspaceRoot, filePath)
+        : path.resolve(filePath);
+    const normalizedWorkspaceRoot = workspaceRoot ? path.resolve(workspaceRoot) : null;
+    const relativeToWorkspace =
+      normalizedWorkspaceRoot && normalizedFilePath.startsWith(`${normalizedWorkspaceRoot}${path.sep}`)
+        ? path.relative(normalizedWorkspaceRoot, normalizedFilePath)
+        : null;
+    const relativeToSkillRoot = path.relative(skill.rootDir, normalizedFilePath);
+    const candidates = [
+      normalizedFilePath,
+      relativeToWorkspace,
+      relativeToSkillRoot.startsWith("..") ? null : relativeToSkillRoot
+    ]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => value.replace(/\\/g, "/"));
+
+    return skill.compatibility.filePatterns.some((pattern) =>
+      candidates.some((candidate) => matchesGlobPattern(candidate, pattern))
+    );
   }
 
   load(workspaceRoot: string | null, input: SkillLoadInput): SkillContentSnapshot | null {

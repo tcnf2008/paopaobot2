@@ -186,3 +186,63 @@ test("SkillCatalogService imports and exports global user skills", () => {
   assert.ok(fs.existsSync(path.join(exportedPath, "SKILL.md")));
   assert.ok(fs.existsSync(path.join(exportedPath, "templates", "summary.md")));
 });
+
+test("SkillCatalogService treats file_patterns as conditional activation and matches workspace files", () => {
+  const userRoot = createTempDir("skill-user-");
+  const workspaceRoot = createTempDir("skill-workspace-");
+  const docsDir = path.join(workspaceRoot, "docs");
+  fs.mkdirSync(docsDir, { recursive: true });
+  fs.writeFileSync(path.join(docsDir, "guide.md"), "# Guide\n", "utf8");
+
+  writeSkill({
+    rootDir: userRoot,
+    name: "doc-writer",
+    title: "Doc Writer",
+    description: "Writes docs when markdown files are in play.",
+    extraFrontmatter: ['file_patterns: ["docs/**/*.md"]']
+  });
+  writeSkill({
+    rootDir: userRoot,
+    name: "always-on",
+    title: "Always On",
+    description: "Always discoverable."
+  });
+
+  const service = new SkillCatalogService({
+    userRoot
+  });
+
+  const conditionalSkill = service.getSkill(workspaceRoot, "skill:user:doc-writer");
+  const unconditionalSkill = service.getSkill(workspaceRoot, "skill:user:always-on");
+
+  assert.ok(conditionalSkill);
+  assert.ok(unconditionalSkill);
+  assert.equal(conditionalSkill.conditional, true);
+  assert.equal(unconditionalSkill.conditional, false);
+
+  const discoverableWithoutActivation = service.listDiscoverableSkills(workspaceRoot, [], {
+    enabledOnly: true
+  });
+  assert.deepEqual(
+    discoverableWithoutActivation.map((skill) => skill.id),
+    ["skill:user:always-on"]
+  );
+
+  const matched = service.getSkillsMatchingFilePaths(workspaceRoot, ["docs/guide.md"], {
+    enabledOnly: true
+  });
+  assert.deepEqual(
+    matched.map((skill) => skill.id),
+    ["skill:user:doc-writer"]
+  );
+
+  const discoverableWithActivation = service.listDiscoverableSkills(
+    workspaceRoot,
+    ["skill:user:doc-writer"],
+    { enabledOnly: true }
+  );
+  assert.deepEqual(
+    discoverableWithActivation.map((skill) => skill.id).sort(),
+    ["skill:user:always-on", "skill:user:doc-writer"]
+  );
+});

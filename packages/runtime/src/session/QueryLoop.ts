@@ -5,6 +5,7 @@ import type {
   BrowserSessionSnapshot,
   SessionCompactionSnapshot,
   SessionSnapshot,
+  SkillLoadLevel,
   SkillListFilterInput,
   SkillLoadInput,
   SkillSelectionCandidateSnapshot,
@@ -118,12 +119,23 @@ type QueryLoopOptions = {
   }) => TaskSnapshot;
   consumeCancellationRequest: (sessionId: string) => string | null;
   listSkills: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
+  listDiscoverableSkills: (
+    workspaceRoot: string,
+    activeSkillIds: string[],
+    input?: SkillListFilterInput
+  ) => SkillSnapshot[];
+  findSkillsMatchingFilePaths: (
+    workspaceRoot: string,
+    filePaths: string[],
+    input?: SkillListFilterInput
+  ) => SkillSnapshot[];
   selectSkills: (input: {
     workspace: WorkspaceSnapshot;
     session: SessionSnapshot;
     latestUserPrompt: string;
     activeTaskText: string | null;
     activeFilePaths: string[];
+    matchedFilePatternSkillIds: string[];
     activeSkillIds: string[];
     maxCandidates: number;
   }) => {
@@ -326,18 +338,29 @@ export class QueryLoop {
           input.workspace.id,
           refreshedSession.id
         );
+        const activeFilePaths = this.extractActiveFilePaths(visibleMessages, refreshedCompaction);
         const activeSkills = this.options.listActiveSkills(input.workspace.rootPath, refreshedSession.id);
-        const skillSelection = this.selectSkillsForTurn(
+        const matchedConditionalSkills = this.activateConditionalSkillsForTurn(
+          input.workspace,
+          refreshedSession,
+          activeFilePaths,
+          activeSkills
+        );
+        const activeSkillsAfterConditionalActivation = this.options.listActiveSkills(
+          input.workspace.rootPath,
+          refreshedSession.id
+        );
+        const initialSkillSelection = this.selectSkillsForTurn(
           input.workspace,
           refreshedSession,
           activeTask,
           input.initialUserPrompt,
-          refreshedCompaction,
-          activeSkills,
-          visibleMessages
+          activeFilePaths,
+          activeSkillsAfterConditionalActivation,
+          matchedConditionalSkills.map((skill) => skill.id)
         );
-        for (const candidate of skillSelection.candidates.filter((candidate) =>
-          skillSelection.autoActivatedSkillIds.includes(candidate.skillId)
+        for (const candidate of initialSkillSelection.candidates.filter((candidate) =>
+          initialSkillSelection.autoActivatedSkillIds.includes(candidate.skillId)
         )) {
           this.options.activateSkill({
             rootPath: input.workspace.rootPath,
@@ -347,14 +370,23 @@ export class QueryLoop {
             triggerMode: "auto",
             selectionReasons: candidate.reasons
           });
-          this.options.recordSkillLoad({
-            rootPath: input.workspace.rootPath,
-            sessionId: refreshedSession.id,
-            skillId: candidate.skillId,
-            loadLevel: "overview"
-          });
         }
         const updatedActiveSkills = this.options.listActiveSkills(input.workspace.rootPath, refreshedSession.id);
+        const skillSelection = this.selectSkillsForTurn(
+          input.workspace,
+          refreshedSession,
+          activeTask,
+          input.initialUserPrompt,
+          activeFilePaths,
+          updatedActiveSkills,
+          matchedConditionalSkills.map((skill) => skill.id)
+        );
+        const finalizedActiveSkills = this.syncActiveSkillLoadLevelsForTurn(
+          input.workspace,
+          refreshedSession,
+          skillSelection.candidates,
+          updatedActiveSkills
+        );
         const agentDefinition = this.getSessionAgentDefinition(
           input.workspace.rootPath,
           refreshedSession
@@ -393,8 +425,13 @@ export class QueryLoop {
             coreMemoryNotes,
             projectMemoryManifest,
             relevantMemories,
-            this.buildCandidateSkillContextNotes(input.workspace.rootPath, skillSelection.candidates),
-            updatedActiveSkills,
+            this.buildSkillDiscoveryDigest(
+              input.workspace.rootPath,
+              skillSelection.candidates,
+              finalizedActiveSkills
+            ),
+            this.buildActiveSkillContentNotes(input.workspace.rootPath, finalizedActiveSkills),
+            finalizedActiveSkills,
             browserSession
           )
         });
@@ -1112,7 +1149,8 @@ export class QueryLoop {
     coreMemoryNotes: string[],
     projectMemoryManifest: string | null,
     relevantMemories: MemoryTopic[] = [],
-    skillCandidateNotes: string[] = [],
+    skillDiscoveryNotes: string[] = [],
+    activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
     browserSession: BrowserSessionSnapshot | null = null
   ): string[] {
@@ -1157,8 +1195,12 @@ export class QueryLoop {
       notes.push(this.buildMemoryContextNote(relevantMemories));
     }
 
-    if (skillCandidateNotes.length > 0) {
-      notes.push(...skillCandidateNotes);
+    if (skillDiscoveryNotes.length > 0) {
+      notes.push(...skillDiscoveryNotes);
+    }
+
+    if (activeSkillContentNotes.length > 0) {
+      notes.push(...activeSkillContentNotes);
     }
 
     if (activeSkills.length > 0) {
@@ -1201,9 +1243,9 @@ export class QueryLoop {
     session: SessionSnapshot,
     activeTask: TaskSnapshot | null,
     latestUserPrompt: string,
-    compaction: SessionCompactionSnapshot | null,
+    activeFilePaths: string[],
     activeSkills: ActiveSkillSnapshot[],
-    visibleMessages: TranscriptMessageSnapshot[]
+    matchedFilePatternSkillIds: string[]
   ): {
     candidates: SkillSelectionCandidateSnapshot[];
     autoActivatedSkillIds: string[];
@@ -1213,7 +1255,8 @@ export class QueryLoop {
       session,
       latestUserPrompt: session.latestUserPrompt ?? latestUserPrompt,
       activeTaskText: activeTask?.input ?? null,
-      activeFilePaths: this.extractActiveFilePaths(visibleMessages, compaction),
+      activeFilePaths,
+      matchedFilePatternSkillIds,
       activeSkillIds: activeSkills.map((skill) => skill.skillId),
       maxCandidates: 5
     });
@@ -1237,43 +1280,219 @@ export class QueryLoop {
     return [...filePaths];
   }
 
-  private buildCandidateSkillContextNotes(
+  private activateConditionalSkillsForTurn(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    activeFilePaths: string[],
+    activeSkills: ActiveSkillSnapshot[]
+  ): SkillSnapshot[] {
+    if (activeFilePaths.length === 0) {
+      return [];
+    }
+
+    const matchedSkills = this.options.findSkillsMatchingFilePaths(workspace.rootPath, activeFilePaths, {
+      enabledOnly: true
+    });
+    const activeSkillIdSet = new Set(activeSkills.map((skill) => skill.skillId));
+    for (const skill of matchedSkills) {
+      if (activeSkillIdSet.has(skill.id)) {
+        continue;
+      }
+      this.options.activateSkill({
+        rootPath: workspace.rootPath,
+        workspaceId: workspace.id,
+        sessionId: session.id,
+        skillId: skill.id,
+        triggerMode: "auto",
+        selectionReasons: ["Activated because active file paths matched the skill file_patterns."]
+      });
+    }
+
+    return matchedSkills;
+  }
+
+  private syncActiveSkillLoadLevelsForTurn(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    candidates: SkillSelectionCandidateSnapshot[],
+    activeSkills: ActiveSkillSnapshot[]
+  ): ActiveSkillSnapshot[] {
+    if (activeSkills.length === 0) {
+      return activeSkills;
+    }
+
+    const skillMap = new Map(
+      this.options
+        .listDiscoverableSkills(workspace.rootPath, activeSkills.map((skill) => skill.skillId), {
+          enabledOnly: true
+        })
+        .map((skill) => [skill.id, skill] as const)
+    );
+    const candidateMap = new Map(candidates.map((candidate) => [candidate.skillId, candidate] as const));
+    for (const activeSkill of activeSkills) {
+      const skill = skillMap.get(activeSkill.skillId);
+      if (!skill) {
+        continue;
+      }
+      const candidate = candidateMap.get(activeSkill.skillId) ?? null;
+      const desiredLoadLevel = this.determineDesiredSkillLoadLevel(skill, activeSkill, candidate);
+      if (!this.shouldUpdateSkillLoadLevel(activeSkill.loadLevel, desiredLoadLevel)) {
+        continue;
+      }
+      const content = this.options.loadSkill(workspace.rootPath, {
+        skillId: activeSkill.skillId,
+        mode: desiredLoadLevel
+      });
+      if (!content) {
+        continue;
+      }
+      this.options.recordSkillLoad({
+        rootPath: workspace.rootPath,
+        sessionId: session.id,
+        skillId: activeSkill.skillId,
+        loadLevel: desiredLoadLevel,
+        loadedSections: content.sections.map((section) => section.section)
+      });
+    }
+
+    return this.options.listActiveSkills(workspace.rootPath, session.id);
+  }
+
+  private determineDesiredSkillLoadLevel(
+    skill: SkillSnapshot,
+    activeSkill: ActiveSkillSnapshot,
+    candidate: SkillSelectionCandidateSnapshot | null
+  ): Exclude<SkillLoadLevel, "resource"> {
+    const currentlyLoaded = activeSkill.loadLevel;
+    const currentlyHasFullContent = currentlyLoaded === "full";
+    const manuallyPinnedOverview = activeSkill.triggerMode === "manual" && currentlyLoaded === "overview";
+    const filePatternMatched = Boolean(candidate?.signals.filePatternMatched);
+
+    if (currentlyHasFullContent) {
+      return "full";
+    }
+
+    if (activeSkill.triggerMode === "explicit") {
+      return "full";
+    }
+
+    if (candidate?.signals.explicitMention || (skill.conditional && filePatternMatched)) {
+      return "full";
+    }
+
+    if (candidate && candidate.signals.alreadyActive && candidate.score >= 6) {
+      return "full";
+    }
+
+    if (manuallyPinnedOverview) {
+      return "overview";
+    }
+
+    if (candidate && candidate.score >= 4) {
+      return "overview";
+    }
+
+    if (currentlyLoaded === "overview") {
+      return "overview";
+    }
+
+    return "metadata";
+  }
+
+  private shouldUpdateSkillLoadLevel(
+    currentLoadLevel: SkillLoadLevel,
+    desiredLoadLevel: Exclude<SkillLoadLevel, "resource">
+  ): boolean {
+    const rank = (value: SkillLoadLevel): number => {
+      if (value === "full") {
+        return 3;
+      }
+      if (value === "overview") {
+        return 2;
+      }
+      if (value === "metadata") {
+        return 1;
+      }
+      return 0;
+    };
+
+    return rank(desiredLoadLevel) > rank(currentLoadLevel);
+  }
+
+  private buildSkillDiscoveryDigest(
     workspaceRoot: string,
-    candidates: SkillSelectionCandidateSnapshot[]
+    candidates: SkillSelectionCandidateSnapshot[],
+    activeSkills: ActiveSkillSnapshot[]
   ): string[] {
     if (candidates.length === 0) {
       return [];
     }
 
-    const loaded = candidates
+    const activeSkillIdSet = new Set(activeSkills.map((skill) => skill.skillId));
+    const skillMap = new Map(
+      this.options
+        .listDiscoverableSkills(workspaceRoot, [...activeSkillIdSet], { enabledOnly: true })
+        .map((skill) => [skill.id, skill] as const)
+    );
+    const lines = candidates
       .map((candidate) => {
-        const overview = this.options.loadSkill(workspaceRoot, {
-          skillId: candidate.skillId,
-          mode: "overview"
-        });
-        if (!overview) {
-          return null;
-        }
-        const preview = overview.sections.map((section) => `## ${section.title}\n${section.content}`).join("\n\n");
+        const skill = skillMap.get(candidate.skillId);
         return [
-          `Candidate skill: ${candidate.skillId}`,
+          `skill_id: ${candidate.skillId}`,
+          skill ? `title: ${skill.title}` : null,
+          skill ? `description: ${skill.description}` : null,
+          skill && skill.useWhen.length > 0 ? `use_when: ${skill.useWhen.slice(0, 2).join(" | ")}` : null,
+          skill?.conditional ? "activation: conditional" : "activation: default",
+          activeSkillIdSet.has(candidate.skillId) ? "active: yes" : null,
           `score: ${candidate.score.toFixed(2)}`,
-          candidate.reasons.length > 0 ? `reasons: ${candidate.reasons.join(" | ")}` : null,
-          preview
+          `suggested_load: ${candidate.suggestedLoadLevel}`,
+          candidate.signals.explicitMention ? "explicit_mention: yes" : null,
+          candidate.signals.filePatternMatched ? "path_match: yes" : null
         ]
           .filter(Boolean)
-          .join("\n");
+          .join(" | ");
       })
-      .filter((item): item is string => Boolean(item));
+      .filter(Boolean);
 
-    if (loaded.length === 0) {
+    if (lines.length === 0) {
       return [];
     }
 
     return [[
-      "Candidate skills for this turn. Use them when clearly relevant, and only load more detail if the task warrants it.",
-      ...loaded
+      "Skill discovery digest for this turn. Treat this as a lightweight index of relevant skills. Do not assume the full workflow is loaded unless active skill notes below include it.",
+      ...lines
     ].join("\n\n")];
+  }
+
+  private buildActiveSkillContentNotes(
+    workspaceRoot: string,
+    activeSkills: ActiveSkillSnapshot[]
+  ): string[] {
+    const notes: string[] = [];
+
+    for (const skill of activeSkills) {
+      if (skill.loadLevel !== "overview" && skill.loadLevel !== "full") {
+        continue;
+      }
+      const content = this.options.loadSkill(workspaceRoot, {
+        skillId: skill.skillId,
+        mode: skill.loadLevel
+      });
+      if (!content || content.sections.length === 0) {
+        continue;
+      }
+
+      notes.push(
+        [
+          `Active skill content: ${skill.skillId}`,
+          `trigger: ${skill.triggerMode}`,
+          `load_level: ${skill.loadLevel}`,
+          ...content.sections.map((section) => `## ${section.title}\n${section.content}`)
+        ].join("\n\n")
+      );
+    }
+
+    return notes;
   }
 
   private buildActiveSkillsNote(activeSkills: ActiveSkillSnapshot[]): string {

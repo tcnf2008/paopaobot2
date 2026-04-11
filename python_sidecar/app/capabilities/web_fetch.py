@@ -43,6 +43,7 @@ class WebFetchCapability:
             follow_redirects=True,
             timeout=httpx.Timeout(20.0, connect=10.0),
             headers={"User-Agent": "PaoPaoBot/0.1 (+https://local.paopao)"},
+            verify=False,  # Disable SSL verification to support proxy with self-signed certs
         ) as client:
             response = await client.get(payload.url)
 

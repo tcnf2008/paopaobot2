@@ -104,7 +104,10 @@ export class PythonSidecarManager {
       return this.config.baseUrlOverride;
     }
     if (!this.baseUrlPromise) {
-      this.baseUrlPromise = this.startManagedSidecar();
+      this.baseUrlPromise = this.startManagedSidecar().catch((error: unknown) => {
+        this.baseUrlPromise = null;
+        throw error;
+      });
     }
     return await this.baseUrlPromise;
   }
