@@ -98,6 +98,9 @@ const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令。
 - 当 shell、git、构建、测试或其他命令行操作更适合用终端表达时，使用 Bash。
 - command 应该是你要执行的精确 shell 命令。
 - 命令会以 workspace root 作为当前工作目录执行。
+- 在 win32 上，这个工具实际通过 PowerShell 执行，而不是通过 GNU bash 执行。
+- 因此在 win32 上只能使用 PowerShell 兼容命令；不要使用 \`find\`, \`head\`, \`tail\`, \`ls -la\`, \`grep\`, \`chmod\` 等 Unix-only 命令或 bash 专属语法。
+- 在 win32 上优先使用 \`Get-ChildItem\`, \`Select-Object\`, \`Where-Object\`, \`Select-String\`, \`Get-Content\`, \`Set-Content\` 等 PowerShell 命令。
 - 如果有帮助，可以用 description 记录一条简短、便于人理解的命令目的说明。
 - 对可能运行较久的命令，用 timeout 限定时长。
 - 不要通过追加 '&' 来后台执行。run_in_background 预留给未来支持，当前通常应保持未设置。

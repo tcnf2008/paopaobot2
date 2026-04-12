@@ -131,6 +131,15 @@ function buildRuntimeContractOverlay(input: {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
 }): string {
+  const shellPlatformOverlay =
+    os.platform() === "win32"
+      ? [
+          "- 在 win32 上，Bash 工具实际通过 PowerShell 执行，不是通过 GNU bash 执行。",
+          "- 因此在 win32 上生成 Bash 命令时，只能使用 PowerShell 兼容语法。",
+          "- 不要在 win32 上生成 Unix-only 命令或 bash 专属语法，例如 `find`, `head`, `tail`, `ls -la`, `grep`, `chmod`, 或依赖 bash 语义的管道/通配写法。",
+          "- 在 win32 上优先使用 `Get-ChildItem`, `Select-Object`, `Where-Object`, `Select-String`, `Get-Content`, `Set-Content` 等 PowerShell 命令。"
+        ].join("\n")
+      : null;
   const accessPolicyDescription =
     input.accessPermission === "full_disk_access"
       ? "访问范围：full disk access。只有在任务确实需要时，你才可以读取或修改 workspace root 之外的文件，但仍要严格控制范围，避免无关的系统变更。"
@@ -156,6 +165,7 @@ function buildRuntimeContractOverlay(input: {
     "- 要么发出合法的结构化工具调用，要么继续输出普通 assistant 文本。",
     "- 不要用纯文本模拟工具调用。",
     "- 不要在 assistant 内容里暴露工具参数。",
+    shellPlatformOverlay,
     `- 可用工具：${input.toolNames.join(", ")}。`,
 
     "# Runtime 约束",
