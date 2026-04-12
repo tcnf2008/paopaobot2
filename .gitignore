@@ -13,3 +13,4 @@ __pycache__/
 .venv/
 .agents/skills/
 *.egg-info/
+.vscode/
