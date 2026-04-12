@@ -133,6 +133,7 @@ export type AppSettings = {
   llmContextWindowTokens: number;
   llmMaxOutputTokens: number;
   websearchKey: string;
+  isTaskPanelCollapsed: boolean;
 };
 
 export type SessionContextUsageSnapshot = {

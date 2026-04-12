@@ -644,7 +644,15 @@ textarea {
   background: rgba(2, 6, 23, 0.4);
 }
 
+.message-attachment-image-button {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
 .message-attachment-image {
+  display: block;
   max-height: 360px;
   object-fit: contain;
 }
@@ -663,6 +671,63 @@ textarea {
   padding: 12px;
   border: 1px solid rgba(148, 163, 184, 0.1);
   background: rgba(2, 6, 23, 0.24);
+}
+
+.attachment-preview-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(2, 6, 23, 0.82);
+  backdrop-filter: blur(8px);
+}
+
+.attachment-preview-content {
+  width: min(1100px, 100%);
+  max-height: 100%;
+  display: grid;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(8, 13, 25, 0.96);
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.45);
+}
+
+.attachment-preview-header,
+.attachment-preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.attachment-preview-title-block {
+  min-width: 0;
+}
+
+.attachment-preview-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fbff;
+  overflow-wrap: anywhere;
+}
+
+.attachment-preview-meta {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.attachment-preview-image {
+  width: 100%;
+  max-height: calc(100vh - 220px);
+  object-fit: contain;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(2, 6, 23, 0.4);
 }
 
 .composer-file-input {

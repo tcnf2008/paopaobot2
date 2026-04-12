@@ -13,7 +13,8 @@ const mockAppSettings = {
   llmModel: "",
   llmContextWindowTokens: 128_000,
   llmMaxOutputTokens: 8_192,
-  websearchKey: ""
+  websearchKey: "",
+  isTaskPanelCollapsed: false
 };
 
 test("WebFetchTool description explains verification and citation workflow", () => {

@@ -28,7 +28,8 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   llmModel: process.env.PAOPAO_LLM_MODEL?.trim() || "",
   llmContextWindowTokens: parsePositiveInt(process.env.PAOPAO_LLM_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW_TOKENS),
   llmMaxOutputTokens: parsePositiveInt(process.env.PAOPAO_LLM_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
-  websearchKey: process.env.PAOPAO_WEB_SEARCH_API_KEY?.trim() || ""
+  websearchKey: process.env.PAOPAO_WEB_SEARCH_API_KEY?.trim() || "",
+  isTaskPanelCollapsed: false
 };
 
 type AppSettingsStoreOptions = {
@@ -64,7 +65,11 @@ export class AppSettingsStore {
           parsed.llmMaxOutputTokens,
           defaultSettings.llmMaxOutputTokens
         ),
-        websearchKey: coerceNonEmptyString(parsed.websearchKey, defaultSettings.websearchKey)
+        websearchKey: coerceNonEmptyString(parsed.websearchKey, defaultSettings.websearchKey),
+        isTaskPanelCollapsed:
+          typeof parsed.isTaskPanelCollapsed === "boolean"
+            ? parsed.isTaskPanelCollapsed
+            : defaultSettings.isTaskPanelCollapsed
       };
     } catch {
       return DEFAULT_APP_SETTINGS;
@@ -83,7 +88,11 @@ export class AppSettingsStore {
       llmModel: coerceNonEmptyString(input.llmModel, current.llmModel),
       llmContextWindowTokens: coercePositiveInt(input.llmContextWindowTokens, current.llmContextWindowTokens),
       llmMaxOutputTokens: coercePositiveInt(input.llmMaxOutputTokens, current.llmMaxOutputTokens),
-      websearchKey: coerceNonEmptyString(input.websearchKey, current.websearchKey)
+      websearchKey: coerceNonEmptyString(input.websearchKey, current.websearchKey),
+      isTaskPanelCollapsed:
+        typeof input.isTaskPanelCollapsed === "boolean"
+          ? input.isTaskPanelCollapsed
+          : current.isTaskPanelCollapsed
     };
 
     this.ensureParentDir();

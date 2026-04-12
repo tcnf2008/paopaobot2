@@ -54,12 +54,12 @@ export function App() {
   const workspace = usePaopaoSelector((state) => state.workspace);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
   const errorText = usePaopaoSelector((state) => state.errorText);
+  const isTaskPanelCollapsed = usePaopaoSelector((state) => state.appSettings.isTaskPanelCollapsed);
   const actions = usePaopaoActions();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSkillsLibraryOpen, setIsSkillsLibraryOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const [isTaskPanelCollapsed, setIsTaskPanelCollapsed] = useState(false);
 
   useEffect(() => {
     if (errorText) {
@@ -146,7 +146,11 @@ export function App() {
                 >
                   <TaskPanel
                     collapsed={isTaskPanelCollapsed}
-                    onToggleCollapsed={() => setIsTaskPanelCollapsed((current) => !current)}
+                    onToggleCollapsed={() => {
+                      void actions.updateAppSettings({
+                        isTaskPanelCollapsed: !isTaskPanelCollapsed
+                      });
+                    }}
                   />
                 </Suspense>
               </ErrorBoundary>

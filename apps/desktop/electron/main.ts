@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { pathToFileURL } from "node:url";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
 import { createPaopaoRuntime } from "@paopao/runtime";
 import {
   createAppLogger,
@@ -34,6 +35,18 @@ const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
   scope: "desktop-main"
 });
 setupProcessLogging(logger);
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "paopao-attachment",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true
+    }
+  }
+]);
 
 const runtime = createPaopaoRuntime({ repoRoot });
 
@@ -275,6 +288,25 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:skills-feedback", (input: SubmitSkillFeedbackInput) => {
     return runtime.submitSkillFeedbackForApp(input);
+  });
+
+  protocol.handle("paopao-attachment", async (request) => {
+    try {
+      const requestUrl = new URL(request.url);
+      const rawPath =
+        requestUrl.searchParams.get("path") ??
+        decodeURIComponent(requestUrl.pathname.replace(/^\/+/, ""));
+      const filePath = path.normalize(rawPath);
+      if (!fs.existsSync(filePath)) {
+        logger.warn({ requestUrl: request.url, filePath }, "Attachment preview file not found");
+        return new Response("Attachment not found.", { status: 404 });
+      }
+
+      return net.fetch(pathToFileURL(filePath).toString());
+    } catch (error) {
+      logger.error({ err: error, requestUrl: request.url }, "Failed to resolve attachment preview URL");
+      return new Response("Failed to load attachment.", { status: 500 });
+    }
   });
 
   ipcMain.on(
