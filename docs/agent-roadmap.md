@@ -220,7 +220,7 @@
 
 - P0: 定义 capability manifest
 - P0: 定义 adapter lifecycle
-- P0: 为 python sidecar 扩展 session 型 capability
+- P0: 为 runtime capability 扩展 session 型能力接口
 - P1: 选 1 到 2 个高价值集成做样板
 - P2: 形成插件开发文档与示例
 

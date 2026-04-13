@@ -72,9 +72,6 @@ import { AutoDreamPipeline } from "./memory/AutoDreamPipeline.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
 import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
-import { PythonSidecarManager } from "./integrations/pythonSidecar/PythonSidecarManager.ts";
-import { PythonSidecarClient } from "./integrations/pythonSidecar/PythonSidecarClient.ts";
-import type { PythonSidecarClientLike } from "./integrations/pythonSidecar/types.ts";
 import type { Logger } from "pino";
 import {
   SkillCatalogService,
@@ -83,7 +80,8 @@ import {
   SkillUsageStore
 } from "./skills/index.ts";
 import { BrowserSessionManager } from "./browser/index.ts";
-import type { PythonCapabilityManifest } from "./integrations/pythonSidecar/types.ts";
+import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
+import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
 import { updateTaskPlanForPhase } from "./planning/taskPlan.ts";
 
 type RuntimeOptions = {
@@ -94,7 +92,7 @@ type RuntimeOptions = {
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
-  pythonSidecarClient?: PythonSidecarClientLike;
+  webFetchService?: WebFetchServiceLike;
 };
 
 type WorkspaceCache = {
@@ -184,7 +182,7 @@ export class PaopaoRuntime {
 
   private readonly memoryExtractionCursorStore: MemoryExtractionCursorStore;
 
-  private readonly pythonSidecarClient: PythonSidecarClientLike;
+  private readonly webFetchService: WebFetchServiceLike;
 
   private readonly memoryConsolidationPipeline: MemoryConsolidationPipeline;
 
@@ -244,18 +242,9 @@ export class PaopaoRuntime {
         getAppSettings: () => this.getAppSettings(),
         logger: this.logger
       });
-    const pythonSidecarManager = options.pythonSidecarClient
-      ? null
-      : new PythonSidecarManager({
-          repoRoot: options.repoRoot,
-          logger: this.logger.child({ component: "python-sidecar-manager" })
-        });
-    this.pythonSidecarClient =
-      options.pythonSidecarClient ??
-      new PythonSidecarClient({
-        manager: pythonSidecarManager!,
-        logger: this.logger.child({ component: "python-sidecar-client" })
-      });
+    this.webFetchService =
+      options.webFetchService ??
+      new WebFetchService();
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const skillsRoot = path.resolve(options.skillsRoot ?? path.join(this.dataRoot, "skills"));
     const legacySkillRoots = options.dataRoot ? [] : [path.join(os.homedir(), "paopao", "skills")];
@@ -367,7 +356,7 @@ export class PaopaoRuntime {
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
       autoDreamPipeline: this.autoDreamPipeline,
-      pythonSidecarClient: this.pythonSidecarClient,
+      webFetchService: this.webFetchService,
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,
@@ -1183,8 +1172,8 @@ export class PaopaoRuntime {
     return await this.executeAutomation(automation, "manual");
   }
 
-  async listCapabilityManifests(): Promise<PythonCapabilityManifest[]> {
-    return await this.pythonSidecarClient.listCapabilities();
+  async listCapabilityManifests(): Promise<RuntimeCapabilityManifest[]> {
+    return [this.webFetchService.getManifest()];
   }
 
   getOpenWorkspaceRoot(workspaceId: string): string | null {

@@ -1,7 +1,7 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalInteger, coerceRequiredString, truncatePreview } from "../common.ts";
 import { ToolExecutionError } from "../types.ts";
-import type { WebFetchCapabilityResponseData } from "../../integrations/pythonSidecar/types.ts";
+import type { WebFetchResult } from "../../capabilities/webFetch/types.ts";
 
 type WebFetchToolInput = {
   url: string;
@@ -19,7 +19,7 @@ function coerceExtractionMode(value: unknown): "article" | "technical_doc" | "po
   throw new Error("extraction_mode must be article, technical_doc, or portal.");
 }
 
-function buildRawOutput(data: WebFetchCapabilityResponseData, maxChars?: number): string {
+function buildRawOutput(data: WebFetchResult, maxChars?: number): string {
   const markdown =
     typeof maxChars === "number" && data.content_markdown.length > maxChars
       ? `${data.content_markdown.slice(0, maxChars).trimEnd()}\n\n...[truncated]`
@@ -38,7 +38,7 @@ function buildRawOutput(data: WebFetchCapabilityResponseData, maxChars?: number)
 
 export const WebFetchTool = buildTool({
   name: "WebFetch",
-  description: `抓取公开网页，并通过本地 Python sidecar 提取其主体内容。
+  description: `抓取公开网页，并在 runtime 内提取其主体内容。
 
 用法：
 - 在 WebSearch 之后使用，或者在你已经知道具体 URL 时使用。
@@ -102,30 +102,14 @@ export const WebFetchTool = buildTool({
     return "Fetch web page";
   },
   async execute(input, context) {
-    if (!context.pythonSidecarClient) {
-      throw new ToolExecutionError("Python sidecar client is not available in this runtime.", {
-        code: "python_sidecar_unavailable"
+    if (!context.webFetchService) {
+      throw new ToolExecutionError("WebFetch service is not available in this runtime.", {
+        code: "web_fetch_unavailable"
       });
     }
-    const response = await context.pythonSidecarClient.callCapability<
-      WebFetchToolInput,
-      WebFetchCapabilityResponseData
-    >({
-      capability: "web.fetch",
-      payload: input,
-      session: {
-        mode: "stateless",
-        metadata: context.sessionId ? { parent_runtime_session_id: context.sessionId } : null
-      }
+    const response = await context.webFetchService.fetch(input, {
+      signal: context.signal
     });
-
-    if (!response.ok) {
-      throw new ToolExecutionError(response.error.message, {
-        code: response.error.code || "python_sidecar_error",
-        llmContent: response.error.details ?? undefined
-      });
-    }
-
     const rawOutputText = buildRawOutput(response.data, input.max_chars);
     return {
       rawOutputText,

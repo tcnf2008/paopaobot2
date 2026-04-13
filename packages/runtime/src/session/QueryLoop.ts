@@ -40,9 +40,9 @@ import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts"
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { AutoDreamPipeline } from "../memory/AutoDreamPipeline.ts";
 import type { MemoryLocation, MemoryTopic } from "../memory/types.ts";
-import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
+import type { WebFetchServiceLike } from "../capabilities/webFetch/types.ts";
 import { getAgentDefinition, type AgentDefinition } from "../agents/AgentRegistry.ts";
 import type {
   SubagentContextMode,
@@ -76,7 +76,7 @@ type QueryLoopOptions = {
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
   autoDreamPipeline: AutoDreamPipeline;
-  pythonSidecarClient?: PythonSidecarClientLike;
+  webFetchService?: WebFetchServiceLike;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
@@ -263,7 +263,7 @@ export class QueryLoop {
       artifactStore: options.artifactStore,
       memoryStore: options.memoryStore,
       memoryConsolidationPipeline: options.memoryConsolidationPipeline,
-      pythonSidecarClient: options.pythonSidecarClient,
+      webFetchService: options.webFetchService,
       subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
       onMessageCreated: options.onMessageCreated,

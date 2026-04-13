@@ -5,9 +5,11 @@ import react from "@vitejs/plugin-react";
 import electron from "vite-plugin-electron/simple";
 
 const repoRoot = path.resolve(__dirname, "../..");
+const canvasShimPath = path.resolve(__dirname, "electron/shims/canvas.ts");
 const sharedAliases = {
   "@paopao/shared": path.resolve(repoRoot, "packages/shared/src/index.ts"),
-  "@paopao/runtime": path.resolve(repoRoot, "packages/runtime/src/index.ts")
+  "@paopao/runtime": path.resolve(repoRoot, "packages/runtime/src/index.ts"),
+  canvas: canvasShimPath
 };
 const mainWatchRoots = [
   path.resolve(repoRoot, "apps/desktop/electron"),

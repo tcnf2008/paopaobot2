@@ -5372,43 +5372,32 @@ test("runtime executes due automations and records automation runs", async () =>
   assert.ok(selected.messages.some((message) => message.role === "user" && message.contentText.includes("Summarize the current workspace status.")));
 });
 
-test("runtime exposes python sidecar capability manifests", async () => {
+test("runtime exposes runtime capability manifests", async () => {
   const dataRoot = createTempDir("paopao-data-");
-  const pythonSidecarClient = {
-    async callCapability() {
+  const webFetchService = {
+    async fetch() {
       throw new Error("not used");
     },
-    async createSession() {
-      throw new Error("not used");
-    },
-    async getSession() {
-      return null;
-    },
-    async deleteSession() {
-      return true;
-    },
-    async listCapabilities() {
-      return [
-        {
-          name: "web.fetch",
-          description: "Fetch a public page.",
-          provider: "test-provider",
-          input_schema: {
-            type: "object"
-          },
-          tags: ["web"],
-          session: {
-            mode: "stateless" as const,
-            session_type: null
-          }
+    getManifest() {
+      return {
+        name: "web.fetch",
+        description: "Fetch a public page.",
+        provider: "test-provider",
+        input_schema: {
+          type: "object"
+        },
+        tags: ["web"],
+        session: {
+          mode: "stateless" as const,
+          session_type: null
         }
-      ];
+      };
     }
   };
 
   const runtime = createPaopaoRuntime({
     dataRoot,
-    pythonSidecarClient
+    webFetchService
   });
   const manifests = await runtime.listCapabilityManifests();
   assert.equal(manifests.length, 1);

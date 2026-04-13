@@ -2,14 +2,14 @@
 
 ## 项目定位
 
-`paopaobot2` 是一个基于 `pnpm workspace + Electron + React + TypeScript + Node runtime + Python sidecar` 的本地智能助理 / agent 平台。
+`paopaobot2` 是一个基于 `pnpm workspace + Electron + React + TypeScript + Node runtime` 的本地智能助理 / agent 平台。
 
 它不是纯前端项目，也不是单一后端项目。改动时要默认这是一个跨层系统：
 
 - `apps/desktop` 负责桌面端 UI 和 Electron 壳
 - `packages/runtime` 负责 agent runtime、tool pipeline、memory、task、skill、browser 等核心逻辑
 - `packages/shared` 负责跨层共享类型与数据
-- `python_sidecar` 负责 Python 能力，当前主要是网页抓取类 capability
+- `packages/runtime/src/capabilities` 负责 runtime 内能力实现，当前包含 `web.fetch`
 
 ## 先看什么
 
@@ -76,27 +76,25 @@
 - 浏览器端共享逻辑
 - 公共导出入口
 
-### `python_sidecar`
+### `packages/runtime/src/capabilities`
 
-Python 侧车服务，当前主要提供：
+runtime 内能力实现，当前主要提供：
 
-- FastAPI 服务
 - `web.fetch` capability
-- session 管理
+- HTTP 抓取
+- Playwright fallback
+- 正文/portal 提取
 
 优先关注：
 
-- `python_sidecar/app/main.py`
-- `python_sidecar/app/capabilities/web_fetch.py`
-- `python_sidecar/app/session_store.py`
-- `python_sidecar/tests/`
+- `packages/runtime/src/capabilities/webFetch/WebFetchService.ts`
+- `packages/runtime/src/capabilities/webFetch/providers/`
+- `packages/runtime/src/capabilities/webFetch/extractors/`
 
 ## 环境基线
 
 - Node.js `22.22.1`
 - pnpm `10.8.1`
-- Python `3.13.*`
-
 仓库使用 `pnpm workspace`，不要把它当成单包工程。
 
 ## 常用命令
@@ -143,18 +141,12 @@ pnpm typecheck
 pnpm test:runtime
 ```
 
-### Python sidecar 自检
-
-```bash
-node scripts/check-python-sidecar.mjs
-```
-
 ## 修改原则
 
 1. 先找最小改动面，再扩大范围。
 2. 不要在没有必要时跨越多个层级重构。
 3. 如果改动影响 `runtime` 和 `desktop` 两侧，优先保证接口稳定，再改 UI。
-4. 如果涉及 Python sidecar，要同时考虑启动脚本、自检脚本和 FastAPI 路由。
+4. 如果涉及 runtime capability，要同时考虑 tool 注入、能力边界和 fallback 行为。
 5. 不要删除看起来“暂时没用”的能力，除非确认它是死代码。
 
 ## 代码约定
@@ -172,16 +164,15 @@ node scripts/check-python-sidecar.mjs
 2. `pnpm typecheck`
 3. `pnpm test:runtime`
 4. 桌面端手动启动验证
-5. 如果碰到 Python 能力，补跑 `node scripts/check-python-sidecar.mjs`
+5. 如果碰到浏览器抓取或渲染能力，补做一次桌面端手动启动验证
 
 ## 排错原则
 
 - 如果同类报错反复出现，先回头检查方案是否跑偏，而不是继续堆修补。
-- 优先判断问题属于 UI、runtime、sidecar、还是数据模型层。
+- 优先判断问题属于 UI、runtime、capability、还是数据模型层。
 - 如果一个修复需要改很多地方，先补一条清晰的设计边界，再动手。
 
 ## 额外说明
 
 这个仓库里已经有若干设计文档和历史分析文档。做较大的改动时，先对齐文档里的方向，再动代码。
 改动后
-

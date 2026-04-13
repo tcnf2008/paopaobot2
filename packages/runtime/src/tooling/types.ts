@@ -16,8 +16,8 @@ import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
-import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import type { SkillUsageStore } from "../skills/SkillUsageStore.ts";
+import type { WebFetchServiceLike } from "../capabilities/webFetch/types.ts";
 
 export type JsonSchema =
   | {
@@ -65,7 +65,7 @@ export type ToolExecutionContext = {
   taskStore?: TaskStore;
   subagentStore?: SubagentStore;
   agentType?: string | null;
-  pythonSidecarClient?: PythonSidecarClientLike;
+  webFetchService?: WebFetchServiceLike;
   skillUsageStore?: SkillUsageStore;
   listSkills?: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
   loadSkill?: (workspaceRoot: string, input: SkillLoadInput) => SkillContentSnapshot | null;

@@ -7,10 +7,18 @@
     ".": "./src/index.ts"
   },
   "types": "./src/index.ts",
+  "devDependencies": {
+    "@types/turndown": "^5.0.5"
+  },
   "dependencies": {
+    "@mixmark-io/domino": "^2.2.0",
     "@paopao/shared": "workspace:*",
+    "@mozilla/readability": "^0.6.0",
     "dotenv": "^17.4.0",
+    "linkedom": "^0.18.12",
     "pino": "^10.3.1",
-    "puppeteer": "^24.40.0"
+    "playwright-core": "^1.54.2",
+    "puppeteer": "^24.40.0",
+    "turndown": "^7.2.0"
   }
 }

@@ -1,10 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { WebFetchTool } from "./WebFetchTool.ts";
-import type {
-  PythonCapabilityResponse,
-  PythonSidecarClientLike
-} from "../../integrations/pythonSidecar/types.ts";
+import type { WebFetchServiceLike } from "../../capabilities/webFetch/types.ts";
 
 const mockAppSettings = {
   accessPermission: "workspace_only" as const,
@@ -24,19 +21,12 @@ test("WebFetchTool description explains verification and citation workflow", () 
   assert.match(WebFetchTool.description, /引用返回的 final_url/);
 });
 
-test("WebFetchTool returns extracted content from the python sidecar client", async () => {
-  let seenCapability: string | null = null;
+test("WebFetchTool returns extracted content from the runtime web fetch service", async () => {
   let seenPayload: Record<string, unknown> | null = null;
-  const pythonSidecarClient: PythonSidecarClientLike = {
-    async callCapability<Payload extends Record<string, unknown>, Data extends Record<string, unknown>>(input: {
-      capability: string;
-      payload: Payload;
-      session?: import("../../integrations/pythonSidecar/types.ts").PythonSidecarSessionBinding | null;
-    }): Promise<PythonCapabilityResponse<Data>> {
-      seenCapability = input.capability;
-      seenPayload = input.payload;
+  const webFetchService: WebFetchServiceLike = {
+    async fetch(payload) {
+      seenPayload = payload as Record<string, unknown>;
       return {
-        ok: true,
         data: {
           url: "https://example.com/docs",
           final_url: "https://example.com/docs",
@@ -51,22 +41,14 @@ test("WebFetchTool returns extracted content from the python sidecar client", as
         },
         meta: {
           capability: "web.fetch",
-          provider: "readability_lxml",
-          duration_ms: 42
+          provider: "node_http_readability",
+          duration_ms: 42,
+          fallback_used: false
         }
-      } as unknown as PythonCapabilityResponse<Data>;
+      };
     },
-    async createSession() {
+    getManifest() {
       throw new Error("not used");
-    },
-    async getSession() {
-      return null;
-    },
-    async deleteSession() {
-      return true;
-    },
-    async listCapabilities() {
-      return [];
     }
   };
 
@@ -83,10 +65,9 @@ test("WebFetchTool returns extracted content from the python sidecar client", as
     workspaceRoot: "/tmp/workspace",
     accessPermission: "workspace_only",
     appSettings: mockAppSettings,
-    pythonSidecarClient
+    webFetchService
   });
 
-  assert.equal(seenCapability, "web.fetch");
   assert.deepEqual(seenPayload, {
     url: "https://example.com/docs",
     extraction_mode: "technical_doc",

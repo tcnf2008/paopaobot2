@@ -15,8 +15,8 @@ import { TranscriptStore } from "../persistence/TranscriptStore.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
-import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { WebFetchServiceLike } from "../capabilities/webFetch/types.ts";
 import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
 import type {
   SubagentContextMode,
@@ -71,7 +71,7 @@ type ToolExecutionPipelineOptions = {
   artifactStore: ArtifactStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
-  pythonSidecarClient?: PythonSidecarClientLike;
+  webFetchService?: WebFetchServiceLike;
   subagentStore: SubagentStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -418,7 +418,7 @@ export class ToolExecutionPipeline {
         agentType,
         memoryStore: this.options.memoryStore,
         memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
-        pythonSidecarClient: this.options.pythonSidecarClient,
+        webFetchService: this.options.webFetchService,
         taskStore: this.options.taskStore,
         subagentStore: this.options.subagentStore,
         listSkills: (workspaceRoot: string, input?: import("@paopao/shared").SkillListFilterInput) =>

@@ -1,0 +1,173 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { WebFetchService } from "./WebFetchService.ts";
+import type { RawWebPage, WebFetchProvider } from "./types.ts";
+
+function createProvider(name: string, handler: (url: string) => RawWebPage): WebFetchProvider {
+  return {
+    name,
+    async fetch(input) {
+      return handler(input.url);
+    }
+  };
+}
+
+test("WebFetchService extracts article content from HTML", async () => {
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "Example Article",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head><title>Example Article</title></head>
+          <body>
+            <article>
+              <h1>Shipping the new runtime</h1>
+              <p>The runtime now streams tool events and persists richer session metadata for debugging.</p>
+              <p>This article explains the implementation details, migration notes, and rollout plan.</p>
+            </article>
+          </body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/article",
+    extraction_mode: "article"
+  });
+
+  assert.equal(response.data.title, "Example Article");
+  assert.match(response.data.content_markdown, /Shipping the new runtime/);
+  assert.equal(response.meta.fallback_used, false);
+});
+
+test("WebFetchService falls back to portal digest for link-heavy pages", async () => {
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "腾讯网",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head>
+            <title>腾讯网</title>
+            <meta name="description" content="腾讯网从2003年创立至今，已经成为集新闻信息和生活服务为一体的门户平台。">
+          </head>
+          <body>
+            <div id="hot-picks">
+              <div class="card-title"><span class="title">热点精选</span></div>
+              <a href="https://news.example.com/a1">中美就伊朗问题举行了高层会谈？外交部回应</a>
+              <a href="https://news.example.com/a2">福建省政府领导成员分工调整</a>
+              <a href="https://news.example.com/a3">商务部回应稀土出口管制</a>
+              <a href="https://news.example.com/a4">“科幻电影般的战争”来了</a>
+            </div>
+            <div id="hot-video">
+              <div class="card-title"><span class="title">今日热播</span></div>
+              <a href="https://news.example.com/v1">国际航协：即便霍尔木兹海峡重新开放 全球航空燃油供应仍需数月才能恢复正常</a>
+              <a href="https://news.example.com/v2">上万日本民众集会 抗议政府推进修宪扩军</a>
+              <a href="https://news.example.com/v3">中国第42次南极考察 我国南极航空能力稳步增强</a>
+            </div>
+          </body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://www.qq.com",
+    extraction_mode: "article"
+  });
+
+  assert.equal(response.data.title, "腾讯网");
+  assert.match(response.data.content_markdown, /## 热点精选/);
+  assert.match(response.data.content_markdown, /## 今日热播/);
+  assert.ok(response.data.section_titles.length >= 2);
+});
+
+test("WebFetchService preserves JSON responses as fenced markdown", async () => {
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: null,
+      contentType: "application/json",
+      statusCode: 200,
+      bodyKind: "json",
+      bodyText: "{\"ok\":true,\"service\":\"test\"}",
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/data.json"
+  });
+
+  assert.match(response.data.content_markdown, /```json/);
+  assert.equal(response.data.word_count, 1);
+});
+
+test("WebFetchService uses Playwright fallback for client-rendered shells", async () => {
+  let playwrightCalls = 0;
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "App Shell",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head><title>App Shell</title><script>window.__NEXT_DATA__ = {};</script></head>
+          <body><div id="root">Loading...</div></body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    })),
+    playwrightProvider: createProvider("playwright_readability", (url) => {
+      playwrightCalls += 1;
+      return {
+        url,
+        finalUrl: `${url}/rendered`,
+        titleHint: "Rendered Docs",
+        contentType: "text/html",
+        statusCode: 200,
+        bodyKind: "html",
+        bodyText: `
+          <html>
+            <head><title>Rendered Docs</title></head>
+            <body>
+              <article>
+                <h1>Rendered from Playwright</h1>
+                <p>This page required client-side rendering before the article content became available.</p>
+                <p>The runtime should only pay this cost when the lightweight HTTP fetch clearly returned a shell.</p>
+              </article>
+            </body>
+          </html>
+        `,
+        provider: "playwright_readability"
+      };
+    })
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/app",
+    extraction_mode: "article"
+  });
+
+  assert.equal(playwrightCalls, 1);
+  assert.equal(response.meta.fallback_used, true);
+  assert.equal(response.meta.fallback_reason, "client_rendered_shell");
+  assert.equal(response.data.final_url, "https://example.com/app/rendered");
+  assert.match(response.data.content_markdown, /Rendered from Playwright/);
+});
