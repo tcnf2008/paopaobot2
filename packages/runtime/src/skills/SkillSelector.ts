@@ -27,7 +27,7 @@ export class SkillSelector {
   private readonly recentUseBoost: number;
 
   constructor(options: SkillSelectorOptions = {}) {
-    this.defaultMaxCandidates = options.defaultMaxCandidates ?? 5;
+    this.defaultMaxCandidates = options.defaultMaxCandidates ?? 10;
     this.explicitMentionBoost = options.explicitMentionBoost ?? 8;
     this.recentUseBoost = options.recentUseBoost ?? 2;
   }

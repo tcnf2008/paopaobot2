@@ -1340,7 +1340,7 @@ export class QueryLoop {
       activeFilePaths,
       matchedFilePatternSkillIds,
       activeSkillIds: activeSkills.map((skill) => skill.skillId),
-      maxCandidates: 5
+      maxCandidates: 10
     });
   }
 
