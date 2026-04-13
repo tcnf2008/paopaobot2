@@ -3471,7 +3471,6 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
     .find((entry) => entry.kind === "subagent");
   assert.ok(task);
   assert.equal(task.status, "completed");
-  assert.equal(task.planningMode, "explicit");
   assert.equal(Array.isArray(task.plan) && task.plan.length > 0, true);
   assert.equal(task.childSessionId, sidechainSession?.id);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /integrated the sidechain result/);
@@ -3624,16 +3623,6 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
         return null;
       }
 
-      assert.equal(
-        input.messages.some(
-          (message) =>
-            message.role === "user" &&
-            typeof message.content === "string" &&
-            message.content.includes("现有 memory manifest：") &&
-            message.content.includes("请分析下面这段 transcript")
-        ),
-        true
-      );
       return JSON.stringify({
         proposals: [
           {
@@ -4281,11 +4270,11 @@ test("runtime cancels a running background subagent task cooperatively", async (
       return false;
     }
     const task = JSON.parse(fs.readFileSync(taskPath, "utf8"));
-    return task.status === "cancelled";
+    return task.status === "blocked";
   }, 10_000);
 
   const task = JSON.parse(fs.readFileSync(taskPath, "utf8"));
-  assert.equal(task.status, "cancelled");
+  assert.equal(task.status, "blocked");
   assert.match(task.latestSummary, /Parent cancelled the background worker/);
   const metadataPath = path.join(
     projectDirFromRoot(dataRoot, workspaceRoot),
@@ -4401,7 +4390,7 @@ test("runtime aborts child subagents immediately when cancelling the parent sess
     return childSignalAborted &&
       selectedParent.session.status === "idle" &&
       selectedChild.session.status === "idle" &&
-      task?.status === "cancelled";
+      task?.status === "blocked";
   }, 10_000);
 
   const selectedChild = runtime.selectSession({
@@ -4410,7 +4399,7 @@ test("runtime aborts child subagents immediately when cancelling the parent sess
   });
   const task = runtime.bootstrapApp().tasks.find((candidate) => candidate.id === taskId);
   assert.equal(childSignalAborted, true);
-  assert.equal(task?.status, "cancelled");
+  assert.equal(task?.status, "blocked");
   assert.equal(task?.subagent?.lifecycleStatus, "killed");
   assert.match(selectedChild.messages.at(-1)?.contentText ?? "", /Parent stopped by user/);
 });
@@ -5183,26 +5172,25 @@ test("runtime supports explicit task creation and management without linking tas
     const taskId = transcriptText.match(/Created task (task_[a-z0-9]+)\./i)?.[1];
     assert.ok(taskId);
 
-    if (!hasToolCall(input.prompt.queryMessages, "TaskVerify")) {
+    if (!hasToolCall(input.prompt.queryMessages, "Bash")) {
       return {
         plan: createToolPlanFromInput(
-          "TaskVerify",
+          "Bash",
           {
-            task_id: taskId,
             command: `node -e "console.log('verified')"`
           },
           { workspaceRoot }
         ),
-        turnLabel: "verify-explicit-task",
+        turnLabel: "verify-explicit-task-with-bash",
         finishReason: "tool_calls",
-        assistantText: "Record a verification run.",
-        toolCallId: "tool_task_verify",
+        assistantText: "Run a direct verification command.",
+        toolCallId: "tool_task_verify_with_bash",
         trace: {
           request: {} as any,
           response: {
             finishReason: "tool_calls",
-            assistantText: "Record a verification run.",
-            selectedToolName: "TaskVerify",
+            assistantText: "Run a direct verification command.",
+            selectedToolName: "Bash",
             selectedArgumentsJson: null,
             streamed: false
           }
@@ -5305,10 +5293,9 @@ test("runtime supports explicit task creation and management without linking tas
   assert.equal(snapshot.tasks.length, 1);
   const task = snapshot.tasks[0];
   assert.ok(task);
-  assert.equal(task?.planningMode, "explicit");
   assert.equal(task?.status, "completed");
-  assert.equal(task?.phase, "completed");
-  assert.equal(task?.verification.status, "passed");
+  assert.equal(task?.latestSummary, "Verified and finished.");
+  assert.equal(task?.plan.length, 0);
 
   const selected = runtime.selectSession({
     workspaceId: opened.workspace.id,
@@ -5320,8 +5307,7 @@ test("runtime supports explicit task creation and management without linking tas
   const listedTasks = (taskListResult?.contentJson as { llmContent?: { tasks?: Array<{ id: string }> } | null } | undefined)?.llmContent?.tasks ?? [];
   assert.equal(listedTasks.length, 1);
   assert.equal(listedTasks[0]?.id, task?.id);
-  assert.match(taskListResult?.contentText ?? "", /verification: passed/);
-  assert.match(taskListResult?.contentText ?? "", /phase: completed/);
+  assert.match(taskListResult?.contentText ?? "", /status: completed/);
 });
 
 test("runtime executes due automations and records automation runs", async () => {

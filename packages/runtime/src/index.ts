@@ -82,7 +82,6 @@ import {
 import { BrowserSessionManager } from "./browser/index.ts";
 import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
-import { updateTaskPlanForPhase } from "./planning/taskPlan.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -409,22 +408,24 @@ export class PaopaoRuntime {
           taskId,
           reason
         }),
-      createTask: ({ workspaceRoot, workspaceId, sessionId, parentTaskId, title, input }) =>
+      createTask: ({ workspaceRoot, workspaceId, sessionId, parentTaskId, title, input, plan }) =>
         this.createExplicitTask({
           workspaceRoot,
           workspaceId,
           sessionId,
           parentTaskId,
           title,
-          input
+          input,
+          plan
         }),
       listTasks: ({ workspaceRoot, visibleOnly }) => this.listWorkspaceTasks(workspaceRoot, visibleOnly ?? false),
-      updateTask: ({ workspaceRoot, taskId, title, status, latestSummary, errorText }) =>
+      updateTask: ({ workspaceRoot, taskId, title, status, plan, latestSummary, errorText }) =>
         this.updateExplicitTask({
           workspaceRoot,
           taskId,
           title,
           status,
+          plan,
           latestSummary,
           errorText
         }),
@@ -545,7 +546,6 @@ export class PaopaoRuntime {
           sessionId: parentSession.id,
           parentTaskId: parentSession.taskId,
           kind: "subagent",
-          planningMode: "explicit",
           title: title?.trim() || `${agentDefinition.agentType} task`,
           input: taskPrompt
         });
@@ -661,7 +661,7 @@ export class PaopaoRuntime {
               parentSession.id,
               childSession.id
             );
-            if (currentTask?.status === "cancelled" || currentMetadata?.status === "killed") {
+            if (currentTask?.status === "blocked" || currentMetadata?.status === "killed") {
               return this.finalizeSubagentRun({
                 workspace,
                 parentSessionId: parentSession.id,
@@ -1231,25 +1231,6 @@ export class PaopaoRuntime {
       });
     }
 
-    if (session.kind === "primary") {
-      const activeTask = session.taskId ? this.taskStore.getTask(workspaceRoot, session.taskId) : null;
-      if (activeTask && !["completed", "failed", "cancelled", "abandoned"].includes(activeTask.status)) {
-        const nextTask = this.taskStore.updateTask(workspaceRoot, activeTask.id, {
-          status: "running",
-          phase: activeTask.planningMode === "explicit" ? "planning" : "executing",
-          latestSummary: content,
-          errorText: null,
-          plan: updateTaskPlanForPhase({
-            plan: activeTask.plan,
-            phase: activeTask.planningMode === "explicit" ? "planning" : "executing",
-            nowIso: nowIso(),
-            note: content
-          })
-        });
-        this.emitTaskUpdated(input.workspaceId, nextTask);
-      }
-    }
-
     const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
       status: session.status === "waiting_user" ? "retrying" : "querying_model"
     });
@@ -1372,7 +1353,7 @@ export class PaopaoRuntime {
   }
 
   private shouldExposeTask(task: TaskSnapshot): boolean {
-    return task.kind === "subagent" || task.planningMode === "explicit";
+    return true;
   }
 
   private buildSubagentTaskSnapshot(metadata: SubagentMetadata | null): SubagentTaskSnapshot | null {
@@ -1910,15 +1891,16 @@ export class PaopaoRuntime {
     parentTaskId?: string | null;
     title: string;
     input: string;
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
   }): TaskSnapshot {
     const task = this.taskStore.createTask(input.workspaceRoot, {
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       parentTaskId: input.parentTaskId ?? null,
       kind: "user_request",
-      planningMode: "explicit",
       title: input.title,
-      input: input.input
+      input: input.input,
+      plan: input.plan
     });
     this.emitTaskUpdated(input.workspaceId, task);
     return task;
@@ -1929,6 +1911,7 @@ export class PaopaoRuntime {
     taskId: string;
     title?: string;
     status?: TaskSnapshot["status"];
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
   }): TaskSnapshot {
@@ -1938,20 +1921,10 @@ export class PaopaoRuntime {
     }
 
     const nextStatus = input.status ?? task.status;
-    const nextPhase =
-      nextStatus === "completed"
-        ? "completed"
-        : nextStatus === "running"
-          ? "executing"
-          : nextStatus === "pending"
-            ? (task.planningMode === "explicit" ? "planning" : "executing")
-        : nextStatus === "failed" || nextStatus === "cancelled" || nextStatus === "abandoned"
-          ? "blocked"
-          : task.phase;
     const nextTask = this.taskStore.updateTask(input.workspaceRoot, task.id, {
       title: input.title,
       status: nextStatus,
-      phase: nextPhase,
+      plan: input.plan,
       latestSummary: input.latestSummary === undefined ? task.latestSummary : input.latestSummary,
       errorText: input.errorText === undefined ? task.errorText : input.errorText
     });
@@ -1972,7 +1945,7 @@ export class PaopaoRuntime {
     if (task.kind !== "subagent") {
       throw new Error("TaskCancel currently only supports subagent tasks.");
     }
-    if (task.status === "completed" || task.status === "failed" || task.status === "cancelled" || task.status === "abandoned") {
+    if (task.status === "completed" || task.status === "failed" || task.status === "blocked") {
       return task;
     }
 
@@ -1989,7 +1962,7 @@ export class PaopaoRuntime {
     }
 
     const cancelledTask = this.taskStore.updateTask(input.workspaceRoot, task.id, {
-      status: "cancelled",
+      status: "blocked",
       latestSummary: reason,
       errorText: reason
     });
@@ -2039,7 +2012,7 @@ export class PaopaoRuntime {
       input.parentSessionId,
       input.childSessionId,
       {
-        status: input.status === "abandoned" ? "abandoned" : input.status === "cancelled" ? "killed" : input.status === "failed" ? "failed" : "completed",
+        status: input.status === "blocked" ? "killed" : input.status === "failed" ? "failed" : "completed",
         completedAt: nowIso(),
         summary: input.summary,
         errorText: input.errorText ?? undefined
@@ -2051,12 +2024,7 @@ export class PaopaoRuntime {
       childSessionId: input.childSessionId,
       taskId: input.task.id,
       summary: input.summary,
-      status:
-        input.status === "cancelled"
-          ? "cancelled"
-          : input.status === "failed" || input.status === "abandoned"
-            ? "failed"
-            : "completed"
+      status: input.status === "blocked" ? "cancelled" : input.status === "failed" ? "failed" : "completed"
     });
   }
 
@@ -2192,7 +2160,7 @@ export class PaopaoRuntime {
       input.parentSessionId,
       input.childSessionId
     );
-    const cancelled = task?.status === "cancelled" || metadata?.status === "killed";
+    const cancelled = task?.status === "blocked" || metadata?.status === "killed";
     const failed = !cancelled && completedChildSession?.status === "error";
     const requiresAction = !cancelled && (
       completedChildSession?.status === "requires_action" ||
@@ -2299,7 +2267,7 @@ export class PaopaoRuntime {
         task,
         childSessionId,
         parentSessionId: task.sessionId,
-        status: "abandoned",
+        status: "blocked",
         summary: "Background subagent could not be recovered because the parent session is missing.",
         errorText: "Parent session missing."
       });
@@ -2318,7 +2286,7 @@ export class PaopaoRuntime {
         task,
         childSessionId,
         parentSessionId: parentSession.id,
-        status: "abandoned",
+        status: "blocked",
         summary: "Background subagent could not be recovered because the child session is missing.",
         errorText: "Child session missing."
       });

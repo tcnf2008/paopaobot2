@@ -66,7 +66,6 @@ import type {
   QueryLoopResumeReason,
   QueryLoopTurnEvaluation
 } from "./types.ts";
-import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
 
 type QueryLoopOptions = {
   modelGateway: ModelGateway;
@@ -114,6 +113,7 @@ type QueryLoopOptions = {
     parentTaskId?: string | null;
     title: string;
     input: string;
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
   }) => TaskSnapshot;
   listTasks: (input: {
     workspaceRoot: string;
@@ -124,6 +124,7 @@ type QueryLoopOptions = {
     taskId: string;
     title?: string;
     status?: TaskSnapshot["status"];
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
   }) => TaskSnapshot;
@@ -1248,14 +1249,10 @@ export class QueryLoop {
           `Task id: ${activeTask.id}.`,
           `Task kind: ${activeTask.kind}.`,
           `Task status: ${activeTask.status}.`,
-          `Task phase: ${activeTask.phase}.`,
           `Task input: ${activeTask.input}.`,
           activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null,
-          activeTask.planningMode === "explicit" && activeTask.plan.length > 0
+          activeTask.plan.length > 0
             ? `Task plan: ${activeTask.plan.map((step) => `[${step.status}] ${step.title}`).join(" | ")}.`
-            : null,
-          activeTask.verification.summary
-            ? `Task verification: ${activeTask.verification.status}. ${activeTask.verification.summary}.`
             : null
         ]
           .filter(Boolean)
@@ -1815,42 +1812,11 @@ export class QueryLoop {
     status: SessionSnapshot["status"]
   ): void {
     const finalMessages = this.options.transcriptStore.listMessages(workspace.rootPath, session.id);
-    const finalAssistant = [...finalMessages]
-      .reverse()
-      .find((message) => message.role === "assistant" && ["text", "status", "error"].includes(message.kind));
     const updatedSession = this.updateSession(workspace, session.id, {
       status,
       lastMessageAt,
       messageCount: finalMessages.length
     });
-
-    const linkedTask = updatedSession.taskId
-      ? this.options.taskStore.getTask(workspace.rootPath, updatedSession.taskId)
-      : null;
-
-    if (linkedTask && !["cancelled", "abandoned"].includes(linkedTask.status)) {
-      const phase =
-        status === "error"
-          ? "blocked"
-          : status === "waiting_user"
-            ? "blocked"
-            : status === "idle"
-              ? "completed"
-              : "executing";
-      const task = this.options.taskStore.updateTask(workspace.rootPath, updatedSession.taskId!, {
-        latestSummary: finalAssistant?.contentText ?? null,
-        status: status === "error" ? "failed" : status === "idle" ? "completed" : "running",
-        phase,
-        plan: updateTaskPlanForPhase({
-          plan: linkedTask.plan,
-          phase,
-          nowIso: new Date().toISOString(),
-          note: finalAssistant?.contentText ?? null
-        }),
-        errorText: status === "error" ? finalAssistant?.contentText ?? "Task failed." : null
-      });
-      this.options.onTaskUpdated(workspace.id, task);
-    }
 
     const agentType = this.getSessionAgentType(workspace.rootPath, updatedSession);
     const sessionMemoryUpdate = this.updateSessionMemory(
@@ -1865,21 +1831,19 @@ export class QueryLoop {
         "Session memory background update failed"
       );
     });
-    const extraction = (!linkedTask || !["cancelled", "abandoned"].includes(linkedTask.status))
-      ? this.options.memoryExtractionPipeline.extractFromSession({
-          workspace,
-          session: updatedSession,
-          messages: finalMessages,
-          agentType: updatedSession.kind === "sidechain"
-            ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
-            : null
-        }).catch((error) => {
-          this.options.logger.warn(
-            { err: error, sessionId: updatedSession.id },
-            "Memory extraction background update failed"
-          );
-        })
-      : Promise.resolve();
+    const extraction = this.options.memoryExtractionPipeline.extractFromSession({
+      workspace,
+      session: updatedSession,
+      messages: finalMessages,
+      agentType: updatedSession.kind === "sidechain"
+        ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+        : null
+    }).catch((error) => {
+      this.options.logger.warn(
+        { err: error, sessionId: updatedSession.id },
+        "Memory extraction background update failed"
+      );
+    });
     void Promise.all([sessionMemoryUpdate, extraction])
       .then(() => this.options.autoDreamPipeline.runForSession({
         workspace,

@@ -16,13 +16,12 @@ const TASK_STATUS_ORDER: Record<TaskSnapshot["status"], number> = {
   running: 0,
   pending: 1,
   failed: 2,
-  cancelled: 3,
-  abandoned: 4,
-  completed: 5
+  blocked: 3,
+  completed: 4
 };
 
 function isTaskStatus(value: string): value is TaskSnapshot["status"] {
-  return ["pending", "running", "completed", "failed", "cancelled", "abandoned"].includes(value);
+  return ["pending", "running", "completed", "failed", "blocked"].includes(value);
 }
 
 function isTaskKind(value: string): value is TaskKind {
@@ -44,7 +43,7 @@ export const TaskListTool = buildTool({
     properties: {
       status: {
         type: "string",
-        enum: ["pending", "running", "completed", "failed", "cancelled", "abandoned"],
+        enum: ["pending", "running", "completed", "failed", "blocked"],
         description: "可选；按 task status 过滤。"
       },
       kind: {
@@ -114,8 +113,7 @@ export const TaskListTool = buildTool({
           `#${index + 1} ${task.title}`,
           `task_id: ${task.id}`,
           `status: ${task.status}`,
-          `phase: ${task.phase}`,
-          `verification: ${task.verification.status}`,
+          task.plan.length > 0 ? `steps: ${task.plan.length}` : null,
           `kind: ${task.kind}`,
           task.parentTaskId ? `parent_task_id: ${task.parentTaskId}` : null,
           task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,

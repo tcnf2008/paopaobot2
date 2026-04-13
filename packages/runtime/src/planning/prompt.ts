@@ -319,43 +319,39 @@ function buildTaskManagementOverlay(toolNames: string[]): string | null {
   const hasTaskList = toolNames.includes("TaskList");
   const hasTaskRead = toolNames.includes("TaskRead");
   const hasTaskUpdate = toolNames.includes("TaskUpdate");
-  const hasTaskVerify = toolNames.includes("TaskVerify");
 
-  if (!hasTaskCreate && !hasTaskList && !hasTaskRead && !hasTaskUpdate && !hasTaskVerify) {
+  if (!hasTaskCreate && !hasTaskList && !hasTaskRead && !hasTaskUpdate) {
     return null;
   }
 
   return [
     "# Task 管理策略",
-    "- task 是显式规划层和协作层，不是默认执行状态机。普通单步、纯问答、信息解释，或少于 3 个琐碎步骤就能完成的工作，不要为了形式感创建 task。",
+    "- task 是显式规划层和协作层。普通单步、纯问答、信息解释，或少于 3 个琐碎步骤就能完成的工作，不要为了形式感创建 task。",
     "- 只有在复杂多步工作、多个明确交付物、需要持续跟踪、需要委派/阻塞管理，或用户明确要求显示任务列表时，才创建显式 task。",
-    "- 收到新的复杂工作后，应尽早把需要持续跟踪的部分显式化；如果只是一个简单直接的动作，直接做即可。",
+    "- 对复杂工作，task 就是你的显式计划载体：title 表示目标，input 记录任务边界，plan steps 记录步骤和当前进展。",
     hasTaskList
       ? "- 创建 task 前先用 TaskList 查看已有显式 task，避免重复创建。"
       : null,
     hasTaskCreate
-      ? "- TaskCreate 用于创建显式工作项。标题要短、可执行、面向结果；描述要写清目标、范围、约束和验收线索，让另一位 agent 接手时也能理解。"
+      ? "- TaskCreate 用于创建显式工作项。标题要短、可执行、面向结果；描述要写清目标、范围、约束和验收线索。复杂任务应尽量在创建时附上 plan steps。"
       : null,
     hasTaskUpdate
-      ? "- 一旦开始处理某个显式 task，就用 TaskUpdate 把它推进到 running。通常同一时间只保留一个 running 的显式 task，除非确实存在独立并行工作。"
+      ? "- 一旦开始处理某个显式 task，就用 TaskUpdate 把它推进到 running，并持续更新 latest_summary、error_text 和 plan steps。"
       : null,
     hasTaskUpdate
-      ? "- 状态要及时更新。不要把一整轮工作的进展拖到最后一次性补记。"
+      ? "- 状态要及时更新。不要把一整轮工作的进展拖到最后一次性补记；如果你创建了 task，就要负责把它维护到最终状态。"
       : null,
     hasTaskRead
       ? "- 在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态。"
       : null,
     hasTaskUpdate && hasTaskList
-      ? "- 完成某个显式 task 后，及时标记完成；如果因此暴露出新的后续工作，再用 TaskList/TaskCreate 决定是否补充新的 task。"
-      : null,
-    hasTaskVerify
-      ? "- 需要命令行证据时，用 TaskVerify 记录测试、lint、构建或脚本校验结果。TaskVerify 记录的是验收证据，不自动替代 completed 决策。"
+      ? "- 完成某个显式 task 后，及时标记 completed / failed / blocked；如果因此暴露出新的后续工作，再用 TaskList/TaskCreate 决定是否补充新的 task。"
       : null,
     hasTaskUpdate
       ? "- 只有当工作真正完成，并且验证已经完成或验证缺口已经在摘要里说清楚时，才把 task 标成 completed。"
       : null,
     hasTaskUpdate
-      ? "- 如果遇到阻塞、错误或部分完成，不要标 completed。更新 latest_summary/error_text，必要时保留 running 或标 failed。"
+      ? "- 如果遇到阻塞、错误或部分完成，不要标 completed。更新 latest_summary/error_text，并使用 running / failed / blocked 反映真实状态。"
       : null,
     hasTaskCreate
       ? "- 如果过程中发现新的后续工作，创建新的显式 task，而不是把多个不相关结果塞进同一个 task。"

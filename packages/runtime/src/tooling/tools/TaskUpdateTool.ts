@@ -1,4 +1,4 @@
-import type { TaskSnapshot } from "@paopao/shared";
+import type { TaskPlanStepSnapshot, TaskSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalString, coerceRequiredString } from "../common.ts";
 
@@ -6,12 +6,51 @@ type TaskUpdateInput = {
   task_id: string;
   title?: string;
   status?: TaskSnapshot["status"];
+  steps?: TaskPlanStepSnapshot[];
   latest_summary?: string;
   error_text?: string;
 };
 
 function isTaskStatus(value: string): value is TaskSnapshot["status"] {
-  return ["pending", "running", "completed", "failed", "cancelled", "abandoned"].includes(value);
+  return ["pending", "running", "completed", "failed", "blocked"].includes(value);
+}
+
+function isTaskStepStatus(value: string): value is TaskPlanStepSnapshot["status"] {
+  return ["pending", "running", "completed", "failed", "blocked"].includes(value);
+}
+
+function normalizeSteps(value: unknown): TaskPlanStepSnapshot[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error("steps must be an array.");
+  }
+  const now = new Date().toISOString();
+  return value.map((step, index) => {
+    if (!step || typeof step !== "object") {
+      throw new Error(`steps[${index}] must be an object.`);
+    }
+    const record = step as Record<string, unknown>;
+    const rawStatus = coerceOptionalString(record.status, `steps[${index}].status`);
+    if (rawStatus && !isTaskStepStatus(rawStatus)) {
+      throw new Error(`steps[${index}].status must be a valid task step status.`);
+    }
+    const acceptanceCriteria = Array.isArray(record.acceptance_criteria)
+      ? record.acceptance_criteria.map((item, itemIndex) =>
+          coerceRequiredString(item, `steps[${index}].acceptance_criteria[${itemIndex}]`)
+        )
+      : [];
+    return {
+      id: coerceOptionalString(record.id, `steps[${index}].id`) ?? `step_${index + 1}`,
+      title: coerceRequiredString(record.title, `steps[${index}].title`),
+      description: coerceOptionalString(record.description, `steps[${index}].description`) ?? null,
+      status: (rawStatus ?? "pending") as TaskPlanStepSnapshot["status"],
+      acceptanceCriteria,
+      notes: coerceOptionalString(record.notes, `steps[${index}].notes`) ?? null,
+      updatedAt: now
+    };
+  });
 }
 
 export const TaskUpdateTool = buildTool({
@@ -39,8 +78,33 @@ export const TaskUpdateTool = buildTool({
       },
       status: {
         type: "string",
-        enum: ["pending", "running", "completed", "failed", "cancelled", "abandoned"],
+        enum: ["pending", "running", "completed", "failed", "blocked"],
         description: "可选；新的 task 状态。"
+      },
+      steps: {
+        type: "array",
+        description: "可选；更新后的完整计划步骤列表。由 agent 显式维护。",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string", description: "步骤 id；更新已有步骤时保持稳定。" },
+            title: { type: "string", description: "步骤标题。" },
+            description: { type: "string", description: "可选；步骤说明。" },
+            status: {
+              type: "string",
+              enum: ["pending", "running", "completed", "failed", "blocked"],
+              description: "步骤状态。"
+            },
+            notes: { type: "string", description: "可选；步骤备注。" },
+            acceptance_criteria: {
+              type: "array",
+              items: { type: "string" },
+              description: "可选；该步骤的验收要点。"
+            }
+          },
+          required: ["title"]
+        }
       },
       latest_summary: {
         type: "string",
@@ -69,6 +133,7 @@ export const TaskUpdateTool = buildTool({
       task_id: coerceRequiredString(input.task_id, "task_id"),
       title: coerceOptionalString(input.title, "title"),
       status: rawStatus && isTaskStatus(rawStatus) ? rawStatus : undefined,
+      steps: normalizeSteps(input.steps),
       latest_summary: coerceOptionalString(input.latest_summary, "latest_summary"),
       error_text: coerceOptionalString(input.error_text, "error_text")
     };
@@ -77,6 +142,7 @@ export const TaskUpdateTool = buildTool({
     if (
       input.title === undefined
       && input.status === undefined
+      && input.steps === undefined
       && input.latest_summary === undefined
       && input.error_text === undefined
     ) {
@@ -104,6 +170,7 @@ export const TaskUpdateTool = buildTool({
       taskId: input.task_id,
       title: input.title,
       status: input.status,
+      plan: input.steps,
       latestSummary: input.latest_summary,
       errorText: input.error_text
     });
@@ -111,8 +178,7 @@ export const TaskUpdateTool = buildTool({
       `Updated task ${task.id}.`,
       `title: ${task.title}`,
       `status: ${task.status}`,
-      `phase: ${task.phase}`,
-      `verification: ${task.verification.status}`,
+      task.plan.length > 0 ? `steps: ${task.plan.length}` : null,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,
       task.errorText ? `error: ${task.errorText}` : null
     ].filter(Boolean).join("\n");

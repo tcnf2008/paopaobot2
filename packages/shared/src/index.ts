@@ -22,7 +22,6 @@ export type ToolName =
   | "TaskList"
   | "TaskRead"
   | "TaskUpdate"
-  | "TaskVerify"
   | "TaskCancel"
   | "SkillList"
   | "SkillLoad"
@@ -51,7 +50,6 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "TaskList",
   "TaskRead",
   "TaskUpdate",
-  "TaskVerify",
   "TaskCancel",
   "SkillList",
   "SkillLoad",
@@ -162,21 +160,16 @@ export type TaskStatus =
   | "running"
   | "completed"
   | "failed"
-  | "cancelled"
-  | "abandoned";
+  | "blocked";
 
 export type TaskKind = "user_request" | "subagent";
 
-export type TaskPlanningMode = "implicit" | "explicit";
-
-export type TaskPhase =
-  | "planning"
-  | "executing"
-  | "verifying"
+export type TaskPlanStepStatus =
+  | "pending"
+  | "running"
   | "completed"
+  | "failed"
   | "blocked";
-
-export type TaskPlanStepStatus = "pending" | "in_progress" | "completed" | "blocked";
 
 export type TaskPlanStepSnapshot = {
   id: string;
@@ -186,27 +179,6 @@ export type TaskPlanStepSnapshot = {
   acceptanceCriteria: string[];
   notes: string | null;
   updatedAt: string;
-};
-
-export type TaskVerificationStatus = "not_run" | "passed" | "failed";
-
-export type TaskVerificationCheckSnapshot = {
-  id: string;
-  label: string;
-  command: string;
-  status: TaskVerificationStatus;
-  exitCode: number | null;
-  summary: string | null;
-  lastRunAt: string | null;
-};
-
-export type TaskVerificationSnapshot = {
-  status: TaskVerificationStatus;
-  strategy: "none" | "manual" | "command";
-  attempts: number;
-  lastRunAt: string | null;
-  summary: string | null;
-  checks: TaskVerificationCheckSnapshot[];
 };
 
 export type SubagentTaskSnapshot = {
@@ -244,10 +216,7 @@ export type TaskSnapshot = {
   kind: TaskKind;
   title: string;
   input: string;
-  planningMode: TaskPlanningMode;
-  phase: TaskPhase;
   plan: TaskPlanStepSnapshot[];
-  verification: TaskVerificationSnapshot;
   latestSummary: string | null;
   status: TaskStatus;
   errorText: string | null;

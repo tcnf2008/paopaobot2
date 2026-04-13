@@ -1,21 +1,13 @@
 import fs from "node:fs";
 import type {
   TaskKind,
-  TaskPhase,
   TaskPlanStepSnapshot,
-  TaskPlanningMode,
   TaskSnapshot,
-  TaskStatus,
-  TaskVerificationSnapshot
+  TaskStatus
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
-import {
-  createInitialTaskPlan,
-  createInitialVerification,
-  getDefaultPlanningMode,
-  getDefaultTaskPhase
-} from "../planning/taskPlan.ts";
+import { createInitialTaskPlan } from "../planning/taskPlan.ts";
 
 type TaskStoreOptions = {
   createId: (prefix: string) => string;
@@ -31,7 +23,7 @@ type CreateTaskInput = {
   kind: TaskKind;
   title: string;
   input: string;
-  planningMode?: TaskPlanningMode;
+  plan?: TaskPlanStepSnapshot[];
 };
 
 type UpdateTaskInput = {
@@ -39,9 +31,7 @@ type UpdateTaskInput = {
   childSessionId?: string | null;
   latestSummary?: string | null;
   status?: TaskStatus;
-  phase?: TaskPhase;
   plan?: TaskPlanStepSnapshot[];
-  verification?: TaskVerificationSnapshot;
   errorText?: string | null;
 };
 
@@ -49,31 +39,16 @@ export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
   private normalizeTask(task: TaskSnapshot): TaskSnapshot {
-    if (task.phase && task.plan && task.verification && task.planningMode) {
-      return task;
-    }
-
-    const planningMode = task.planningMode ?? (
-      Array.isArray(task.plan) && task.plan.length > 0
-        ? "explicit"
-        : getDefaultPlanningMode(task.kind)
-    );
-
+    const rawStatus = (task as { status?: string }).status;
     return {
       ...task,
-      planningMode,
-      phase: task.phase ?? getDefaultTaskPhase({
-        kind: task.kind,
-        planningMode,
-        status: task.status
-      }),
+      status: rawStatus === "cancelled" || rawStatus === "abandoned" ? "blocked" : task.status,
       plan: task.plan ?? createInitialTaskPlan({
         kind: task.kind,
         title: task.title,
         prompt: task.input,
         nowIso: task.updatedAt
-      }),
-      verification: task.verification ?? createInitialVerification()
+      })
     };
   }
 
@@ -86,7 +61,6 @@ export class TaskStore {
 
   createTask(rootPath: string, input: CreateTaskInput): TaskSnapshot {
     const now = this.options.nowIso();
-    const planningMode = input.planningMode ?? getDefaultPlanningMode(input.kind);
     const task: TaskSnapshot = {
       id: this.options.createId("task"),
       workspaceId: input.workspaceId,
@@ -96,19 +70,12 @@ export class TaskStore {
       kind: input.kind,
       title: input.title.trim() || "Task",
       input: input.input.trim(),
-      planningMode,
-      phase: getDefaultTaskPhase({
-        kind: input.kind,
-        planningMode,
-        status: "pending"
-      }),
-      plan: createInitialTaskPlan({
+      plan: input.plan ?? createInitialTaskPlan({
         kind: input.kind,
         title: input.title.trim() || "Task",
         prompt: input.input.trim(),
         nowIso: now
       }),
-      verification: createInitialVerification(),
       latestSummary: null,
       status: "pending",
       errorText: null,
@@ -197,9 +164,7 @@ export class TaskStore {
       latestSummary:
         update.latestSummary === undefined ? current.latestSummary : update.latestSummary,
       status: update.status ?? current.status,
-      phase: update.phase ?? current.phase,
       plan: update.plan ?? current.plan,
-      verification: update.verification ?? current.verification,
       errorText: update.errorText === undefined ? current.errorText : update.errorText,
       updatedAt: this.options.nowIso()
     };

@@ -79,7 +79,7 @@ const INITIAL_STATE: PaopaoState = {
 };
 
 function shouldExposeTask(task: TaskSnapshot): boolean {
-  return task.kind === "subagent" || task.planningMode === "explicit";
+  return true;
 }
 
 function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {

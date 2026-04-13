@@ -17,7 +17,6 @@ import { TaskCreateTool } from "./tools/TaskCreateTool.ts";
 import { TaskListTool } from "./tools/TaskListTool.ts";
 import { TaskReadTool } from "./tools/TaskReadTool.ts";
 import { TaskUpdateTool } from "./tools/TaskUpdateTool.ts";
-import { TaskVerifyTool } from "./tools/TaskVerifyTool.ts";
 import { SkillListTool } from "./tools/SkillListTool.ts";
 import { SkillLoadTool } from "./tools/SkillLoadTool.ts";
 import { SkillRunTool } from "./tools/SkillRunTool.ts";
@@ -56,7 +55,6 @@ const runtimeTools = [
   TaskListTool,
   TaskReadTool,
   TaskUpdateTool,
-  TaskVerifyTool,
   TaskCancelTool,
   SkillListTool,
   SkillLoadTool,

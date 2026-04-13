@@ -27,7 +27,6 @@ import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tool
 import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
-import { updateTaskPlanForPhase } from "../planning/taskPlan.ts";
 import type { ToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
 import { truncatePreview } from "../tooling/common.ts";
 
@@ -159,6 +158,7 @@ type ToolExecutionPipelineOptions = {
     taskId: string;
     title?: string;
     status?: TaskSnapshot["status"];
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
   }) => TaskSnapshot;
@@ -529,25 +529,6 @@ export class ToolExecutionPipeline {
         });
       }
 
-      if (session.taskId && result.contextModifier?.latestSummary) {
-        const currentTask = this.options.taskStore.getTask(workspace.rootPath, session.taskId);
-        if (currentTask) {
-          const phase = execution.plan.toolName === "TaskVerify" ? currentTask.phase : "executing";
-          const task = this.options.taskStore.updateTask(workspace.rootPath, session.taskId, {
-            latestSummary: result.contextModifier.latestSummary,
-            status: currentTask.status === "pending" ? "running" : currentTask.status,
-            phase,
-            plan: updateTaskPlanForPhase({
-              plan: currentTask.plan,
-              phase,
-              nowIso: new Date().toISOString(),
-              note: result.contextModifier.latestSummary
-            })
-          });
-          this.options.onTaskUpdated(workspace.id, task);
-        }
-      }
-
       this.options.logger.info(
         {
           sessionId: session.id,
@@ -600,25 +581,6 @@ export class ToolExecutionPipeline {
         status: "retrying",
         messageCount: errorMessage.sequenceNo
       });
-
-      if (session.taskId) {
-        const task = this.options.taskStore.getTask(workspace.rootPath, session.taskId);
-        if (task && !["cancelled", "abandoned"].includes(task.status)) {
-          const nextTask = this.options.taskStore.updateTask(workspace.rootPath, session.taskId, {
-            status: "failed",
-            phase: "blocked",
-            latestSummary: errorMessage.contentText,
-            errorText: errorMessage.contentText,
-            plan: updateTaskPlanForPhase({
-              plan: task.plan,
-              phase: "blocked",
-              nowIso: new Date().toISOString(),
-              note: errorMessage.contentText
-            })
-          });
-          this.options.onTaskUpdated(workspace.id, nextTask);
-        }
-      }
 
       return "error";
     }

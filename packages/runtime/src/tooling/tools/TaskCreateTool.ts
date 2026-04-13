@@ -1,3 +1,4 @@
+import type { TaskPlanStepSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalString, coerceRequiredString } from "../common.ts";
 
@@ -5,7 +6,40 @@ type TaskCreateInput = {
   title: string;
   input: string;
   parent_task_id?: string;
+  steps?: TaskPlanStepSnapshot[];
 };
+
+function normalizeSteps(value: unknown): TaskPlanStepSnapshot[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error("steps must be an array.");
+  }
+  const now = new Date().toISOString();
+  return value.map((step, index) => {
+    if (!step || typeof step !== "object") {
+      throw new Error(`steps[${index}] must be an object.`);
+    }
+    const record = step as Record<string, unknown>;
+    const title = coerceRequiredString(record.title, `steps[${index}].title`);
+    const acceptanceCriteria = Array.isArray(record.acceptance_criteria)
+      ? record.acceptance_criteria.map((item, itemIndex) =>
+          coerceRequiredString(item, `steps[${index}].acceptance_criteria[${itemIndex}]`)
+        )
+      : [];
+
+    return {
+      id: `step_${index + 1}`,
+      title,
+      description: coerceOptionalString(record.description, `steps[${index}].description`) ?? null,
+      status: "pending",
+      acceptanceCriteria,
+      notes: null,
+      updatedAt: now
+    };
+  });
+}
 
 export const TaskCreateTool = buildTool({
   name: "TaskCreate",
@@ -32,6 +66,32 @@ export const TaskCreateTool = buildTool({
       parent_task_id: {
         type: "string",
         description: "可选；如果这是某个 task 的子任务，填入父 task id。"
+      },
+      steps: {
+        type: "array",
+        description: "可选；显式规划步骤。复杂任务建议创建 task 时一并给出步骤。",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            title: {
+              type: "string",
+              description: "步骤标题。"
+            },
+            description: {
+              type: "string",
+              description: "可选；步骤说明。"
+            },
+            acceptance_criteria: {
+              type: "array",
+              items: {
+                type: "string"
+              },
+              description: "可选；该步骤的验收要点。"
+            }
+          },
+          required: ["title"]
+        }
       }
     },
     required: ["title", "input"]
@@ -47,7 +107,8 @@ export const TaskCreateTool = buildTool({
     return {
       title: coerceRequiredString(input.title, "title"),
       input: coerceRequiredString(input.input, "input"),
-      parent_task_id: coerceOptionalString(input.parent_task_id, "parent_task_id")
+      parent_task_id: coerceOptionalString(input.parent_task_id, "parent_task_id"),
+      steps: normalizeSteps(input.steps)
     };
   },
   getInputSummary(input) {
@@ -67,16 +128,16 @@ export const TaskCreateTool = buildTool({
       sessionId: context.sessionId,
       parentTaskId: input.parent_task_id ?? null,
       title: input.title,
-      input: input.input
+      input: input.input,
+      plan: input.steps
     });
     const rawOutputText = [
       `Created task ${task.id}.`,
       `title: ${task.title}`,
       `status: ${task.status}`,
-      `phase: ${task.phase}`,
-      `planning_mode: ${task.planningMode}`,
       task.parentTaskId ? `parent_task_id: ${task.parentTaskId}` : null,
-      `input: ${task.input}`
+      `input: ${task.input}`,
+      task.plan.length > 0 ? `steps: ${task.plan.length}` : null
     ].filter(Boolean).join("\n");
     return {
       rawOutputText,

@@ -8,45 +8,30 @@ type TaskPanelProps = {
 };
 
 type TaskSection = {
-  key: "running" | "blocked" | "pending" | "completed";
+  key: TaskSnapshot["status"];
   title: string;
   description: string;
   tasks: TaskSnapshot[];
 };
 
 function getTaskGroup(task: TaskSnapshot): TaskSection["key"] {
-  if (task.status === "running") {
-    return "running";
-  }
-
-  if (
-    task.status === "failed"
-    || task.status === "cancelled"
-    || task.status === "abandoned"
-    || task.phase === "blocked"
-  ) {
-    return "blocked";
-  }
-
-  if (task.status === "completed") {
-    return "completed";
-  }
-
-  return "pending";
+  return task.status;
 }
 
 function getTaskGroupRank(group: TaskSection["key"]): number {
   switch (group) {
-    case "running":
-      return 0;
-    case "blocked":
-      return 1;
     case "pending":
-      return 2;
+      return 0;
+    case "running":
+      return 1;
     case "completed":
+      return 2;
+    case "failed":
       return 3;
-    default:
+    case "blocked":
       return 4;
+    default:
+      return 5;
   }
 }
 
@@ -69,29 +54,10 @@ function formatTaskStatus(status: TaskSnapshot["status"]): string {
       return "Completed";
     case "failed":
       return "Failed";
-    case "cancelled":
-      return "Cancelled";
-    case "abandoned":
-      return "Abandoned";
-    default:
-      return "Pending";
-  }
-}
-
-function formatTaskPhase(phase: TaskSnapshot["phase"]): string {
-  switch (phase) {
-    case "planning":
-      return "Planning";
-    case "executing":
-      return "Executing";
-    case "verifying":
-      return "Verifying";
-    case "completed":
-      return "Completed";
     case "blocked":
       return "Blocked";
     default:
-      return phase;
+      return "Pending";
   }
 }
 
@@ -143,17 +109,6 @@ function formatExecutionMode(mode: string | null | undefined): string {
   }
 }
 
-function formatVerificationStatus(status: TaskSnapshot["verification"]["status"]): string {
-  switch (status) {
-    case "passed":
-      return "Verified";
-    case "failed":
-      return "Verify Failed";
-    default:
-      return "Not Verified";
-  }
-}
-
 function getStatusBadgeTone(status: TaskSnapshot["status"]): string {
   switch (status) {
     case "running":
@@ -162,35 +117,8 @@ function getStatusBadgeTone(status: TaskSnapshot["status"]): string {
       return "succeeded";
     case "failed":
       return "failed";
-    case "cancelled":
-    case "abandoned":
-      return "cancelled";
-    default:
-      return "queued";
-  }
-}
-
-function getPhaseBadgeTone(phase: TaskSnapshot["phase"]): string {
-  switch (phase) {
-    case "verifying":
-      return "planned";
-    case "completed":
-      return "succeeded";
     case "blocked":
       return "blocked";
-    case "executing":
-      return "running";
-    default:
-      return "queued";
-  }
-}
-
-function getVerificationBadgeTone(status: TaskSnapshot["verification"]["status"]): string {
-  switch (status) {
-    case "passed":
-      return "succeeded";
-    case "failed":
-      return "failed";
     default:
       return "queued";
   }
@@ -217,27 +145,33 @@ function buildTaskSections(tasks: TaskSnapshot[]): TaskSection[] {
   const sortedTasks = sortTasksForDisplay(tasks);
   const sections: TaskSection[] = [
     {
+      key: "pending",
+      title: "Pending",
+      description: "已创建但尚未开始推进的任务。",
+      tasks: []
+    },
+    {
       key: "running",
       title: "Running",
       description: "正在推进的显式任务和 sidechain。",
       tasks: []
     },
     {
-      key: "blocked",
-      title: "Blocked",
-      description: "失败、取消或已被阻塞的工作项。",
-      tasks: []
-    },
-    {
-      key: "pending",
-      title: "Pending",
-      description: "已显式创建，但尚未进入执行的工作项。",
-      tasks: []
-    },
-    {
       key: "completed",
       title: "Completed",
       description: "已完成并保留给当前会话参考的工作项。",
+      tasks: []
+    },
+    {
+      key: "failed",
+      title: "Failed",
+      description: "执行失败、需要修复后再推进的工作项。",
+      tasks: []
+    },
+    {
+      key: "blocked",
+      title: "Blocked",
+      description: "因依赖、上下文或外部条件被阻塞的工作项。",
       tasks: []
     }
   ];
@@ -269,15 +203,15 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
   const parentTask = selectedTask?.parentTaskId
     ? tasks.find((task) => task.id === selectedTask.parentTaskId) ?? null
     : null;
-  const recentChecks = selectedTask?.verification.checks.slice(-3).reverse() ?? [];
   const selectedSubagent = selectedTask?.subagent ?? null;
   const selectedHandoff = selectedSubagent?.handoff ?? null;
 
   const summary = {
-    running: tasks.filter((task) => getTaskGroup(task) === "running").length,
-    blocked: tasks.filter((task) => getTaskGroup(task) === "blocked").length,
     pending: tasks.filter((task) => getTaskGroup(task) === "pending").length,
-    completed: tasks.filter((task) => getTaskGroup(task) === "completed").length
+    running: tasks.filter((task) => getTaskGroup(task) === "running").length,
+    completed: tasks.filter((task) => getTaskGroup(task) === "completed").length,
+    failed: tasks.filter((task) => getTaskGroup(task) === "failed").length,
+    blocked: tasks.filter((task) => getTaskGroup(task) === "blocked").length
   };
 
   useEffect(() => {
@@ -292,7 +226,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
   }, [displayTasks, selectedTaskId]);
 
   if (collapsed) {
-    const activeCount = summary.running + summary.blocked;
+    const activeCount = summary.pending + summary.running + summary.failed + summary.blocked;
 
     return (
       <section className="panel panel-tasks panel-tasks-collapsed">
@@ -338,20 +272,24 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
       <div className="task-panel-summary">
         <div className="task-summary-card">
-          <span className="section-label">Running</span>
-          <strong>{summary.running}</strong>
-        </div>
-        <div className="task-summary-card">
-          <span className="section-label">Blocked</span>
-          <strong>{summary.blocked}</strong>
-        </div>
-        <div className="task-summary-card">
           <span className="section-label">Pending</span>
           <strong>{summary.pending}</strong>
         </div>
         <div className="task-summary-card">
+          <span className="section-label">Running</span>
+          <strong>{summary.running}</strong>
+        </div>
+        <div className="task-summary-card">
           <span className="section-label">Completed</span>
           <strong>{summary.completed}</strong>
+        </div>
+        <div className="task-summary-card">
+          <span className="section-label">Failed</span>
+          <strong>{summary.failed}</strong>
+        </div>
+        <div className="task-summary-card">
+          <span className="section-label">Blocked</span>
+          <strong>{summary.blocked}</strong>
         </div>
       </div>
 
@@ -399,12 +337,6 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                             {formatExecutionMode(task.subagent.executionMode)}
                           </span>
                         ) : null}
-                        <span className={`badge badge-${getPhaseBadgeTone(task.phase)}`}>
-                          {formatTaskPhase(task.phase)}
-                        </span>
-                        <span className={`badge badge-${getVerificationBadgeTone(task.verification.status)}`}>
-                          {formatVerificationStatus(task.verification.status)}
-                        </span>
                       </div>
 
                       <div className="task-goal">{getTaskPreview(task)}</div>
@@ -437,12 +369,8 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                   <strong>{formatTaskStatus(selectedTask.status)}</strong>
                 </div>
                 <div className="task-metric-card">
-                  <span className="section-label">Phase</span>
-                  <strong>{formatTaskPhase(selectedTask.phase)}</strong>
-                </div>
-                <div className="task-metric-card">
-                  <span className="section-label">Verification</span>
-                  <strong>{formatVerificationStatus(selectedTask.verification.status)}</strong>
+                  <span className="section-label">Steps</span>
+                  <strong>{selectedTask.plan.length}</strong>
                 </div>
               </div>
 
@@ -572,44 +500,31 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                       <li key={step.id}>
                         <div className="detail-row">
                           <span>{step.title}</span>
-                          <span className={`badge badge-${getPhaseBadgeTone(
-                            step.status === "completed"
-                              ? "completed"
-                              : step.status === "in_progress"
-                                ? "executing"
-                                : step.status === "blocked"
-                                  ? "blocked"
-                                  : "planning"
+                          <span className={`badge badge-${getStatusBadgeTone(
+                            step.status === "running"
+                              ? "running"
+                              : step.status === "completed"
+                                ? "completed"
+                                : step.status === "failed"
+                                  ? "failed"
+                                  : step.status === "blocked"
+                                    ? "blocked"
+                                    : "pending"
                           )}`}>{step.status}</span>
                         </div>
                         {step.notes ? <div className="detail-summary">{step.notes}</div> : null}
+                        {step.acceptanceCriteria.length > 0 ? (
+                          <ul className="compact-list">
+                            {step.acceptanceCriteria.map((criterion) => (
+                              <li key={criterion}>{criterion}</li>
+                            ))}
+                          </ul>
+                        ) : null}
                       </li>
                     ))}
                   </ol>
                 </div>
               ) : null}
-
-              <div className="detail-block">
-                <div className="section-label">Verification Evidence</div>
-                {recentChecks.length > 0 ? (
-                  <div className="tool-list">
-                    {recentChecks.map((check) => (
-                      <div key={check.id} className="tool-item">
-                        <div className="detail-row">
-                          <span>{check.label}</span>
-                          <span className={`badge badge-${getVerificationBadgeTone(check.status)}`}>
-                            {check.status}
-                          </span>
-                        </div>
-                        <div className="tool-summary">{check.command}</div>
-                        {check.summary ? <div className="task-summary">{check.summary}</div> : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="empty-inline">还没有记录验证证据。</div>
-                )}
-              </div>
 
               <div className="detail-block">
                 <div className="section-label">Related Work</div>

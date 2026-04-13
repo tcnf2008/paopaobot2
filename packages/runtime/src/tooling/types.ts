@@ -136,6 +136,7 @@ export type ToolExecutionContext = {
     parentTaskId?: string | null;
     title: string;
     input: string;
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
   }) => TaskSnapshot;
   listTasks?: (input: {
     workspaceRoot: string;
@@ -146,6 +147,7 @@ export type ToolExecutionContext = {
     taskId: string;
     title?: string;
     status?: TaskSnapshot["status"];
+    plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
   }) => TaskSnapshot;

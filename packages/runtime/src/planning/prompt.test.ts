@@ -71,10 +71,10 @@ test("buildQueryTurnPrompt includes task management guidance for explicit task t
   });
 
   assert.match(prompt.systemPrompt, /# Task 管理策略/);
-  assert.match(prompt.systemPrompt, /少于 3 个琐碎步骤就能完成的工作，不要为了形式感创建 task/);
+  assert.match(prompt.systemPrompt, /task 就是你的显式计划载体/);
   assert.match(prompt.systemPrompt, /创建 task 前先用 TaskList 查看已有显式 task/);
   assert.match(prompt.systemPrompt, /在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态/);
-  assert.match(prompt.systemPrompt, /TaskVerify 记录的是验收证据，不自动替代 completed 决策/);
+  assert.match(prompt.systemPrompt, /复杂任务应尽量在创建时附上 plan steps/);
 });
 
 test("buildQueryTurnPrompt includes execution workflow and action boundaries", () => {

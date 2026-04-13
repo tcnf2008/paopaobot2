@@ -90,7 +90,6 @@ const VERIFICATION_TOOLS: ToolName[] = [
   "MemorySearch",
   "MemoryRead",
   "TaskRead",
-  "TaskVerify",
   "SkillList",
   "SkillLoad",
   "BrowserOpen",
