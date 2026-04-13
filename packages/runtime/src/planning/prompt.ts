@@ -267,6 +267,19 @@ function buildBrowserAutomationOverlay(toolNames: string[]): string | null {
   ].join("\n");
 }
 
+function buildAttachmentDeliveryOverlay(toolNames: string[]): string | null {
+  if (!toolNames.includes("AttachFile")) {
+    return null;
+  }
+
+  return [
+    "# 文件交付策略",
+    "- 当你创建、导出或更新了一个需要让用户下载的文件时，必须调用 AttachFile，把该文件作为聊天附件真正发布出来。",
+    "- 只有在当前 turn 里已经成功调用 AttachFile，或 transcript 中已经明确存在该附件时，才能说“已附上文件”、“已作为附件提供”或“可以直接下载”。",
+    "- 如果文件已经生成，但你还没有调用 AttachFile，就明确说明文件路径或下一步，不要把附件交付写成口头承诺。"
+  ].join("\n");
+}
+
 function buildSkillRoutingOverlay(toolNames: string[]): string | null {
   const hasSkillList = toolNames.includes("SkillList");
   const hasSkillLoad = toolNames.includes("SkillLoad");
@@ -433,6 +446,7 @@ function buildQuerySystemPrompt(
     }),
     buildFileEditingDisciplineOverlay(toolNames),
     buildLargeWriteSafetyOverlay(toolNames),
+    buildAttachmentDeliveryOverlay(toolNames),
     buildTaskManagementOverlay(toolNames),
     buildSubagentDelegationOverlay(toolNames),
     buildWebResearchOverlay(toolNames),

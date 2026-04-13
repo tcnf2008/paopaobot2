@@ -99,6 +99,27 @@ test("buildQueryTurnPrompt includes execution workflow and action boundaries", (
   assert.match(prompt.systemPrompt, /git push \/ force push/);
 });
 
+test("buildQueryTurnPrompt requires real AttachFile delivery before claiming a download", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Attachment delivery prompt"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /# 文件交付策略/);
+  assert.match(prompt.systemPrompt, /必须调用 AttachFile/);
+  assert.match(prompt.systemPrompt, /只有在当前 turn 里已经成功调用 AttachFile/);
+  assert.match(prompt.systemPrompt, /不要把附件交付写成口头承诺/);
+});
+
 test("buildQueryTurnPrompt includes prompt injection and file editing discipline guidance", () => {
   const prompt = buildQueryTurnPrompt({
     workspaceRoot: "/tmp/workspace",
