@@ -171,3 +171,39 @@ test("WebFetchService uses Playwright fallback for client-rendered shells", asyn
   assert.equal(response.data.final_url, "https://example.com/app/rendered");
   assert.match(response.data.content_markdown, /Rendered from Playwright/);
 });
+
+test("WebFetchService tolerates canvas-heavy HTML and still extracts article content", async () => {
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "Canvas Article",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head><title>Canvas Article</title></head>
+          <body>
+            <canvas id="hero-chart"></canvas>
+            <article>
+              <h1>Runtime WebFetch rollout</h1>
+              <p>The runtime now handles WebFetch directly inside Node.js.</p>
+              <p>This keeps startup simpler while preserving article extraction quality.</p>
+            </article>
+          </body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/canvas-article",
+    extraction_mode: "article"
+  });
+
+  assert.equal(response.data.title, "Canvas Article");
+  assert.match(response.data.content_markdown, /Runtime WebFetch rollout/);
+  assert.doesNotMatch(response.data.content_markdown, /hero-chart/);
+});
