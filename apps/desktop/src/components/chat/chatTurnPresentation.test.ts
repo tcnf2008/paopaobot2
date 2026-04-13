@@ -1,0 +1,110 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { TranscriptMessageSnapshot } from "@paopao/shared";
+import { getDisplayedTurnMessage } from "./chatTurnPresentation";
+
+function createMessage(
+  overrides: Partial<TranscriptMessageSnapshot>
+): TranscriptMessageSnapshot {
+  return {
+    id: overrides.id ?? "msg_test",
+    sessionId: overrides.sessionId ?? "session_test",
+    sequenceNo: overrides.sequenceNo ?? 1,
+    role: overrides.role ?? "assistant",
+    kind: overrides.kind ?? "text",
+    parentMessageId: overrides.parentMessageId ?? null,
+    logicalParentMessageId: overrides.logicalParentMessageId ?? null,
+    isSidechain: overrides.isSidechain ?? false,
+    agentId: overrides.agentId ?? null,
+    taskId: overrides.taskId ?? null,
+    promptId: overrides.promptId ?? null,
+    contentText: overrides.contentText ?? "",
+    contentJson: overrides.contentJson ?? null,
+    attachments: overrides.attachments ?? null,
+    createdAt: overrides.createdAt ?? "2026-04-13T09:00:00.000Z"
+  };
+}
+
+test("getDisplayedTurnMessage reuses attachments from an earlier assistant message in the same turn", () => {
+  const attachment = {
+    assetId: "asset_md",
+    workspaceId: "ws_test",
+    sessionId: "session_test",
+    name: "output.md",
+    originalName: "output.md",
+    attachmentType: "local_file" as const,
+    attachmentUri: "/tmp/output.md",
+    mimeType: "text/markdown",
+    extension: "md",
+    sizeBytes: 42,
+    sha256: "abc",
+    source: "agent_generated" as const,
+    previewKind: "markdown" as const,
+    storagePath: "/tmp/output.md",
+    textPreview: "# output",
+    createdAt: "2026-04-13T09:00:01.000Z"
+  };
+
+  const userMessage = createMessage({
+    id: "msg_user",
+    role: "user",
+    kind: "text",
+    contentText: "convert this file"
+  });
+  const attachmentMessage = createMessage({
+    id: "msg_attachment",
+    sequenceNo: 14,
+    contentText: "已将文件附上",
+    attachments: [attachment]
+  });
+  const finalMessage = createMessage({
+    id: "msg_final",
+    sequenceNo: 15,
+    contentText: "转换完成。",
+    attachments: null
+  });
+
+  const displayed = getDisplayedTurnMessage({
+    userMessage,
+    processMessages: [attachmentMessage],
+    finalMessage
+  });
+
+  assert.equal(displayed.id, "msg_final");
+  assert.equal(displayed.contentText, "转换完成。");
+  assert.deepEqual(displayed.attachments, [attachment]);
+});
+
+test("getDisplayedTurnMessage keeps the final message attachments when they already exist", () => {
+  const finalMessage = createMessage({
+    id: "msg_final_with_attachment",
+    attachments: [
+      {
+        assetId: "asset_md",
+        workspaceId: "ws_test",
+        sessionId: "session_test",
+        name: "output.md",
+        originalName: "output.md",
+        attachmentType: "local_file",
+        attachmentUri: "/tmp/output.md",
+        mimeType: "text/markdown",
+        extension: "md",
+        sizeBytes: 42,
+        sha256: "abc",
+        source: "agent_generated",
+        previewKind: "markdown",
+        storagePath: "/tmp/output.md",
+        textPreview: "# output",
+        createdAt: "2026-04-13T09:00:01.000Z"
+      }
+    ]
+  });
+
+  const displayed = getDisplayedTurnMessage({
+    userMessage: createMessage({ id: "msg_user", role: "user", kind: "text" }),
+    processMessages: [],
+    finalMessage
+  });
+
+  assert.equal(displayed, finalMessage);
+});

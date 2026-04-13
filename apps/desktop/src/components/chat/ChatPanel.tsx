@@ -14,6 +14,7 @@ import {
   usePaopaoActions,
   usePaopaoSelector
 } from "../../state/paopaoStore";
+import { getDisplayedTurnMessage } from "./chatTurnPresentation";
 import { MessageContent } from "./MessageContent";
 import { MessageAttachments } from "./MessageAttachments";
 import { Composer } from "./Composer";
@@ -1323,8 +1324,15 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     }
 
     const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
+    const displayedFinalMessage = item.finalMessage
+      ? getDisplayedTurnMessage({
+          finalMessage: item.finalMessage,
+          processMessages: item.processMessages,
+          userMessage: item.userMessage
+        })
+      : null;
     const lastVisibleMessage =
-      item.finalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
+      displayedFinalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
     const executionLabel = item.isRunning
       ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
       : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
@@ -1432,9 +1440,9 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
           </div>
         ) : null}
 
-        {item.finalMessage ? (
+        {displayedFinalMessage ? (
           <MessageCard
-            message={item.finalMessage}
+            message={displayedFinalMessage}
             onOpenAttachment={(assetId) => {
               if (!workspaceId || !session) {
                 return;
