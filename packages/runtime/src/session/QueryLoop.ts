@@ -38,6 +38,7 @@ import {
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
+import type { AutoDreamPipeline } from "../memory/AutoDreamPipeline.ts";
 import type { MemoryLocation, MemoryTopic } from "../memory/types.ts";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
@@ -74,6 +75,7 @@ type QueryLoopOptions = {
   sessionMemoryStore: SessionMemoryStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
+  autoDreamPipeline: AutoDreamPipeline;
   pythonSidecarClient?: PythonSidecarClientLike;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
@@ -1851,21 +1853,44 @@ export class QueryLoop {
     }
 
     const agentType = this.getSessionAgentType(workspace.rootPath, updatedSession);
-    void this.updateSessionMemory(workspace, updatedSession, finalMessages, false, agentType).catch((error) => {
+    const sessionMemoryUpdate = this.updateSessionMemory(
+      workspace,
+      updatedSession,
+      finalMessages,
+      false,
+      agentType
+    ).catch((error) => {
       this.options.logger.warn(
         { err: error, sessionId: updatedSession.id },
         "Session memory background update failed"
       );
     });
-    if (!linkedTask || !["cancelled", "abandoned"].includes(linkedTask.status)) {
-      void this.options.memoryExtractionPipeline.extractFromSession({
+    const extraction = (!linkedTask || !["cancelled", "abandoned"].includes(linkedTask.status))
+      ? this.options.memoryExtractionPipeline.extractFromSession({
+          workspace,
+          session: updatedSession,
+          messages: finalMessages,
+          agentType: updatedSession.kind === "sidechain"
+            ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+            : null
+        }).catch((error) => {
+          this.options.logger.warn(
+            { err: error, sessionId: updatedSession.id },
+            "Memory extraction background update failed"
+          );
+        })
+      : Promise.resolve();
+    void Promise.all([sessionMemoryUpdate, extraction])
+      .then(() => this.options.autoDreamPipeline.runForSession({
         workspace,
         session: updatedSession,
-        messages: finalMessages,
-        agentType: updatedSession.kind === "sidechain"
-          ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
-          : null
+        agentType
+      }))
+      .catch((error) => {
+        this.options.logger.warn(
+          { err: error, sessionId: updatedSession.id },
+          "Low-frequency memory dream background update failed"
+        );
       });
-    }
   }
 }

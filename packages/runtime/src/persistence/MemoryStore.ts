@@ -602,14 +602,17 @@ export class MemoryStore {
   applyConsolidationProposals(
     rootPath: string,
     proposals: MemoryConsolidationProposal[],
-    location: MemoryLocation = { scope: "project" }
+    location: MemoryLocation = { scope: "project" },
+    input?: { source?: "consolidate" | "dream" }
   ): void {
+    const source = input?.source ?? "consolidate";
     for (const proposal of proposals) {
       if (proposal.action === "keep") {
         this.recordConsolidationEvent(rootPath, location, {
           action: "semantic_keep",
           slug: proposal.slug,
-          reason: proposal.reason ?? null
+          reason: proposal.reason ?? null,
+          source
         });
         continue;
       }
@@ -620,7 +623,8 @@ export class MemoryStore {
           action: "semantic_delete",
           slug: proposal.slug,
           trashPath,
-          reason: proposal.reason ?? null
+          reason: proposal.reason ?? null,
+          source
         });
         continue;
       }
@@ -633,13 +637,14 @@ export class MemoryStore {
           description: proposal.description.trim() || existing?.description || "",
           type: existing?.type ?? "fact",
           content: proposal.content.trim(),
-          source: "consolidate"
+          source
         });
         this.recordConsolidationEvent(rootPath, location, {
           action: "semantic_rewrite",
           slug: rewritten.slug,
           title: rewritten.title,
-          reason: proposal.reason ?? null
+          reason: proposal.reason ?? null,
+          source
         });
         continue;
       }
@@ -656,7 +661,7 @@ export class MemoryStore {
         description: proposal.description.trim() || targetExisting?.description || "",
         type: inferredType,
         content: proposal.content.trim(),
-        source: "consolidate"
+        source
       });
       const trashed = proposal.sourceSlugs
         .map((slug) => normalizeSlug(slug))
@@ -667,7 +672,8 @@ export class MemoryStore {
         targetSlug: merged.slug,
         sourceSlugs: trashed.map((entry) => entry.slug),
         trashed,
-        reason: proposal.reason ?? null
+        reason: proposal.reason ?? null,
+        source
       });
     }
 

@@ -70,6 +70,7 @@ import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts"
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { MemoryConsolidationPipeline } from "./memory/MemoryConsolidationPipeline.ts";
 import { MemoryExtractionCursorStore } from "./memory/MemoryExtractionCursorStore.ts";
+import { AutoDreamPipeline } from "./memory/AutoDreamPipeline.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
 import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
@@ -191,6 +192,8 @@ export class PaopaoRuntime {
   private readonly memoryConsolidationPipeline: MemoryConsolidationPipeline;
 
   private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
+
+  private readonly autoDreamPipeline: AutoDreamPipeline;
 
   private readonly appSettingsStore: AppSettingsStore;
 
@@ -356,6 +359,16 @@ export class PaopaoRuntime {
       storageLayout,
       logger: this.logger.child({ component: "memory-extraction" })
     });
+    this.autoDreamPipeline = new AutoDreamPipeline({
+      modelGateway,
+      memoryStore: this.memoryStore,
+      memoryConsolidationPipeline: this.memoryConsolidationPipeline,
+      sessionStore: this.sessionStore,
+      sessionMemoryStore: this.sessionMemoryStore,
+      subagentStore: this.subagentStore,
+      logger: this.logger.child({ component: "memory-dream" }),
+      nowIso
+    });
     this.queryLoop = new QueryLoop({
       modelGateway,
       transcriptStore: this.transcriptStore,
@@ -363,6 +376,7 @@ export class PaopaoRuntime {
       sessionMemoryStore: this.sessionMemoryStore,
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
+      autoDreamPipeline: this.autoDreamPipeline,
       pythonSidecarClient: this.pythonSidecarClient,
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,

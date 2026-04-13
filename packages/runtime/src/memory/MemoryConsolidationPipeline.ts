@@ -104,7 +104,7 @@ export class MemoryConsolidationPipeline {
     }
   }
 
-  private async refreshManifest(
+  async refreshManifest(
     rootPath: string,
     location: MemoryLocation
   ): Promise<void> {

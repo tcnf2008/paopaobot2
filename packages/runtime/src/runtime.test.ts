@@ -1714,6 +1714,206 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
   assert.match(logText, /"action":"semantic_consolidation_completed"/);
 });
 
+test("runtime runs low-frequency memory dream using recent session memories", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const seenTextPurposes: Array<ModelTextGenerationPurpose | undefined> = [];
+  const gateway = new ScriptedGateway((input) => ({
+    plan: null,
+    turnLabel: "dream-final",
+    finishReason: "stop",
+    assistantText: "Dream trigger session completed.",
+    toolCallId: null,
+    trace: {
+      request: {} as any,
+      response: {
+        finishReason: "stop",
+        assistantText: "Dream trigger session completed.",
+        selectedToolName: null,
+        selectedArgumentsJson: null,
+        streamed: false
+      }
+    }
+  }), {
+    textResponder: (input) => {
+      seenTextPurposes.push(input.purpose);
+      if (input.purpose !== "memory_dream") {
+        return null;
+      }
+
+      const userText = input.messages
+        .filter((message) => message.role === "user" && typeof message.content === "string")
+        .map((message) => message.content)
+        .join("\n");
+      assert.match(userText, /近期 session memories：/);
+      assert.match(userText, /Earlier test workflow cleanup/);
+      assert.match(userText, /Testing Workflow/);
+      assert.match(userText, /Test Command Reference/);
+      return JSON.stringify({
+        proposals: [
+          {
+            action: "merge",
+            sourceSlugs: ["testing-workflow", "test-command-reference"],
+            targetSlug: "repo-testing-workflow",
+            title: "Repo Testing Workflow",
+            description: "Canonical test workflow for the repo.",
+            content: "Use npm test as the default verification command for this repository.",
+            reason: "Recent session memories show these topics should be merged into one durable workflow note."
+          }
+        ]
+      });
+    }
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const memoryDir = path.join(projectDir, "memory");
+  fs.mkdirSync(memoryDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(memoryDir, "testing-workflow.md"),
+    [
+      "---",
+      'title: "Testing Workflow"',
+      'description: "How the repo runs tests."',
+      "type: fact",
+      "updatedAt: 2026-04-10T00:00:00.000Z",
+      "---",
+      "",
+      "Run npm test for the main verification flow.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "test-command-reference.md"),
+    [
+      "---",
+      'title: "Test Command Reference"',
+      'description: "Reference test command."',
+      "type: reference",
+      "updatedAt: 2026-04-11T00:00:00.000Z",
+      "---",
+      "",
+      "Use npm test to run the default suite in this repo.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "MEMORY.md"),
+    [
+      "# Project Memory",
+      "",
+      "## Core",
+      "- Testing Workflow: Run npm test for the main verification flow.",
+      "- Test Command Reference: Use npm test to run the default suite in this repo.",
+      "",
+      "## Memory Map",
+      "- [Testing Workflow](testing-workflow.md) - How the repo runs tests.",
+      "- [Test Command Reference](test-command-reference.md) - Reference test command.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "CONSOLIDATION_LOG.jsonl"),
+    [
+      { action: "create", slug: "testing-workflow", createdAt: "2026-04-10T00:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "testing-workflow", createdAt: "2026-04-10T01:00:00.000Z", scope: "project", agentType: null },
+      { action: "create", slug: "test-command-reference", createdAt: "2026-04-11T00:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "test-command-reference", createdAt: "2026-04-11T01:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "testing-workflow", createdAt: "2026-04-12T00:00:00.000Z", scope: "project", agentType: null }
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+    "utf8"
+  );
+
+  const seededSessionId = "session_seed_dream";
+  const seededSessionDir = path.join(projectDir, seededSessionId, "other");
+  fs.mkdirSync(seededSessionDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(seededSessionDir, "session.json"),
+    JSON.stringify({
+      id: seededSessionId,
+      workspaceId: opened.workspace.id,
+      title: "Earlier test workflow cleanup",
+      titleSource: "auto",
+      kind: "primary",
+      status: "idle",
+      parentSessionId: null,
+      taskId: null,
+      latestUserPrompt: "Please clean up the test workflow memory.",
+      latestPromptId: null,
+      latestToolCallId: null,
+      latestToolName: null,
+      lastMessageAt: "2026-04-12T02:00:00.000Z",
+      messageCount: 12,
+      compactedMessageCount: 0,
+      contextUsage: null,
+      createdAt: "2026-04-12T01:00:00.000Z",
+      updatedAt: "2026-04-12T02:00:00.000Z"
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(seededSessionDir, "session-memory.md"),
+    [
+      "# Session Title",
+      "Earlier test workflow cleanup",
+      "",
+      "# Current State",
+      "- Testing workflow notes still duplicate the same npm test guidance.",
+      "",
+      "# Task Specification",
+      "- Merge overlapping test workflow memories into one durable note.",
+      "",
+      "# Files and Functions",
+      "- MEMORY.md",
+      "",
+      "# Active Skills",
+      "- None yet.",
+      "",
+      "# Workflow",
+      "- Reviewed durable testing notes and compared their overlap.",
+      "",
+      "# Errors and Corrections",
+      "- None yet.",
+      "",
+      "# Open Questions",
+      "- None yet.",
+      "",
+      "# Worklog",
+      "- Both notes point to the same npm test verification command."
+    ].join("\n"),
+    "utf8"
+  );
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Please wrap up."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const mergedPath = path.join(memoryDir, "repo-testing-workflow.md");
+  await waitFor(() => fs.existsSync(mergedPath));
+  assert.match(fs.readFileSync(mergedPath, "utf8"), /default verification command/);
+  assert.equal(fs.existsSync(path.join(memoryDir, "testing-workflow.md")), false);
+  assert.equal(fs.existsSync(path.join(memoryDir, "test-command-reference.md")), false);
+  assert.ok(seenTextPurposes.includes("memory_dream"));
+  const logText = fs.readFileSync(path.join(memoryDir, "CONSOLIDATION_LOG.jsonl"), "utf8");
+  assert.match(logText, /"action":"semantic_merge"/);
+  assert.match(logText, /"source":"dream"/);
+  assert.match(logText, /"action":"dream_completed"/);
+});
+
 test("runtime closes skipped tool calls after an earlier block-native tool failure", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
