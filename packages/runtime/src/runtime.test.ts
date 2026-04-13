@@ -65,14 +65,15 @@ function hasToolCall(messages: QueryProtocolMessage[], toolName: string): boolea
   );
 }
 
-function hasCoreMemoryNotes(messages: QueryProtocolMessage[], agentType: string): boolean {
-  const systemMessages = messages
+function getSystemMessages(messages: QueryProtocolMessage[]): string[] {
+  return messages
     .filter((message) => message.role === "system" && typeof message.content === "string")
     .map((message) => message.content as string);
-  return (
-    systemMessages.some((content) => content.includes("User core memory。请将其视为持久、始终生效的上下文。")) &&
-    systemMessages.some((content) => content.includes(`Agent core memory (${agentType})。请将其视为持久、始终生效的上下文。`)) &&
-    systemMessages.some((content) => content.includes("Global core memory。请将其视为持久、始终生效的上下文。"))
+}
+
+function hasSystemNote(messages: QueryProtocolMessage[], ...fragments: string[]): boolean {
+  return getSystemMessages(messages).some((content) =>
+    fragments.every((fragment) => content.includes(fragment))
   );
 }
 
@@ -739,7 +740,6 @@ test("runtime extracts durable memories and injects them on later turns", async 
   const memoryGenerationCalls: Array<{
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
-    includesCoreMemoryNotes: boolean;
   }> = [];
 
   const gateway = new ScriptedGateway(
@@ -832,24 +832,20 @@ test("runtime extracts durable memories and injects them on later turns", async 
     },
     {
       textResponder: (input) => {
-        if (
-          input.messages.some(
-            (message) =>
-              message.role === "system" &&
-              typeof message.content === "string" &&
-              message.content.includes("你要为软件代理抽取持久 memory")
-          )
-        ) {
+        const systemPrompt = getSystemMessages(input.messages).join("\n");
+        if (systemPrompt.includes("你要为软件代理抽取持久 memory")) {
           memoryGenerationCalls.push({
             sessionId: input.sessionId,
-            purpose: input.purpose,
-            includesCoreMemoryNotes: hasCoreMemoryNotes(input.messages, "primary")
+            purpose: input.purpose
           });
+          if (!systemPrompt.includes("目标 memory 范围：project。")) {
+            return JSON.stringify({ proposals: [] });
+          }
           return JSON.stringify({
             proposals: [
               {
                 action: "create",
-                type: "project",
+                type: "strategy",
                 slug: "durable-memory-policy",
                 title: "Durable Memory Policy",
                 description: "How paopao should store stable project memory.",
@@ -860,53 +856,11 @@ test("runtime extracts durable memories and injects them on later turns", async 
           });
         }
 
-        if (
-          input.messages.some(
-            (message) =>
-              message.role === "system" &&
-              typeof message.content === "string" &&
-              message.content.includes("你要维护软件代理的一份单一、持久的 core memory 文件")
-          )
-        ) {
-          memoryGenerationCalls.push({
-            sessionId: input.sessionId,
-            purpose: input.purpose,
-            includesCoreMemoryNotes: hasCoreMemoryNotes(input.messages, "primary")
-          });
-          return [
-            "# User Core Memory",
-            "",
-            "## Preferences",
-            "- None yet.",
-            "",
-            "## Communication",
-            "- None yet.",
-            "",
-            "## Workflow",
-            "- None yet.",
-            "",
-            "## Constraints",
-            "- None yet.",
-            "",
-            "## Durable Corrections",
-            "- Prefer concise durable memory notes before implementation details.",
-            ""
-          ].join("\n");
-        }
-
-        if (
-          input.messages.some(
-            (message) =>
-              message.role === "system" &&
-              typeof message.content === "string" &&
-              message.content.includes("你要为软件代理重写项目 memory manifest 的 ## Core 部分")
-          )
-        ) {
+        if (systemPrompt.includes("你要为软件代理重写 durable memory manifest 的 ## Core 部分")) {
           sawProjectManifestRewrite = true;
           memoryGenerationCalls.push({
             sessionId: input.sessionId,
-            purpose: input.purpose,
-            includesCoreMemoryNotes: hasCoreMemoryNotes(input.messages, "primary")
+            purpose: input.purpose
           });
           return [
             "- Durable markdown memory is the canonical place for stable project conventions.",
@@ -964,9 +918,8 @@ test("runtime extracts durable memories and injects them on later turns", async 
   );
   assert.deepEqual(
     memoryGenerationCalls.map((call) => call.purpose).sort(),
-    ["core_memory", "project_manifest", "project_memory"]
+    ["memory_extract", "memory_extract", "memory_manifest"]
   );
-  assert.equal(memoryGenerationCalls.every((call) => call.includesCoreMemoryNotes), true);
 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
@@ -990,6 +943,7 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
   let sawAgentMemoryNote = false;
+  let memoryExtractCallCount = 0;
   const gateway = new ScriptedGateway(
     (input) => {
       const isAgentRecallTurn = input.prompt.queryMessages.some(
@@ -999,13 +953,13 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
           message.content.includes("Recall the agent memory workflow")
       );
       if (isAgentRecallTurn) {
-        sawAgentMemoryNote = input.prompt.queryMessages.some(
-          (message) =>
-            message.role === "system" &&
-            typeof message.content === "string" &&
-            message.content.includes("Agent core memory (primary)") &&
-            message.content.includes("Memory tools write and read durable markdown topics")
-        );
+        sawAgentMemoryNote =
+          hasSystemNote(input.prompt.queryMessages, "Agent durable memory manifest (primary)", "Memory Tool Workflow") &&
+          hasSystemNote(
+            input.prompt.queryMessages,
+            "Relevant durable memories",
+            "Memory tools write and read durable markdown topics"
+          );
         return {
           plan: null,
           turnLabel: "agent-memory-recall-final",
@@ -1034,7 +988,7 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
               title: "Memory Tool Workflow",
               description: "Durable memory tools can write markdown topics.",
               content: "Memory tools write and read durable markdown topics.",
-              type: "project",
+              type: "strategy",
               scope: "agent"
             },
             { workspaceRoot }
@@ -1089,7 +1043,7 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
           plan: createToolPlanFromInput(
             "MemoryRead",
             {
-              slug: "core-memory",
+              slug: "memory-tool-workflow",
               scope: "agent"
             },
             { workspaceRoot }
@@ -1130,7 +1084,12 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
       };
     },
     {
-      textResponder: () => null
+      textResponder: (input) => {
+        if (input.purpose === "memory_extract") {
+          memoryExtractCallCount += 1;
+        }
+        return null;
+      }
     }
   );
 
@@ -1157,8 +1116,9 @@ test("runtime exposes durable memory read, search, and write tools", async () =>
     "primary",
     "MEMORY.md"
   );
-  assert.match(fs.readFileSync(memoryPath, "utf8"), /# Agent Core Memory: primary/);
-  assert.match(fs.readFileSync(memoryPath, "utf8"), /Memory tools write and read durable markdown topics/);
+  assert.match(fs.readFileSync(memoryPath, "utf8"), /# Agent Memory: primary/);
+  assert.match(fs.readFileSync(memoryPath, "utf8"), /\[Memory Tool Workflow\]\(memory-tool-workflow\.md\)/);
+  assert.equal(memoryExtractCallCount, 0);
 
   const selected = runtime.selectSession({
     workspaceId: opened.workspace.id,
@@ -1295,44 +1255,36 @@ test("runtime writes structured file change display payloads for file writes", a
   );
 });
 
-test("runtime supports user and global core memory writes and recall", async () => {
+test("runtime supports global durable memory writes and recall", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
-  let sawUserMemoryNote = false;
   let sawGlobalMemoryNote = false;
   const gateway = new ScriptedGateway((input) => {
     const isRecallTurn = input.prompt.queryMessages.some(
       (message) =>
         message.role === "user" &&
         typeof message.content === "string" &&
-        message.content.includes("Recall the concise architecture note preference and the global tool policy")
+        message.content.includes("Recall the global tool policy")
     );
     if (isRecallTurn) {
-      sawUserMemoryNote = input.prompt.queryMessages.some(
-        (message) =>
-          message.role === "system" &&
-          typeof message.content === "string" &&
-          message.content.includes("User core memory") &&
-          message.content.includes("User prefers concise architecture notes")
-      );
-      sawGlobalMemoryNote = input.prompt.queryMessages.some(
-        (message) =>
-          message.role === "system" &&
-          typeof message.content === "string" &&
-          message.content.includes("Global core memory") &&
-          message.content.includes("Prefer durable tools before ad-hoc shell commands")
-      );
+      sawGlobalMemoryNote =
+        hasSystemNote(input.prompt.queryMessages, "Global durable memory manifest", "Global Agent Policy") &&
+        hasSystemNote(
+          input.prompt.queryMessages,
+          "Relevant durable memories",
+          "Prefer durable tools before ad-hoc shell commands"
+        );
       return {
         plan: null,
-        turnLabel: "user-memory-recall-final",
+        turnLabel: "global-memory-recall-final",
         finishReason: "stop",
-        assistantText: "User and global memory recall completed.",
+        assistantText: "Global memory recall completed.",
         toolCallId: null,
         trace: {
           request: {} as any,
           response: {
             finishReason: "stop",
-            assistantText: "User and global memory recall completed.",
+            assistantText: "Global memory recall completed.",
             selectedToolName: null,
             selectedArgumentsJson: null,
             streamed: false
@@ -1346,74 +1298,11 @@ test("runtime supports user and global core memory writes and recall", async () 
         plan: createToolPlanFromInput(
           "MemoryWrite",
           {
-            slug: "concise-architecture-notes",
-            title: "Concise Architecture Notes",
-            description: "User prefers concise architecture notes.",
-            content: "User prefers concise architecture notes before implementation details.",
-            type: "user",
-            scope: "user"
-          },
-          { workspaceRoot }
-        ),
-        turnLabel: "write-user-memory",
-        finishReason: "tool_calls",
-        assistantText: "Writing user memory.",
-        toolCallId: "tool_user_memory_write",
-        trace: {
-          request: {} as any,
-          response: {
-            finishReason: "tool_calls",
-            assistantText: "Writing user memory.",
-            selectedToolName: "MemoryWrite",
-            selectedArgumentsJson: "{}",
-            streamed: false
-          }
-        }
-      };
-    }
-
-    if (!hasToolCall(input.prompt.queryMessages, "MemorySearch")) {
-      return {
-        plan: createToolPlanFromInput(
-          "MemorySearch",
-          {
-            query: "concise architecture notes",
-            scope: "user"
-          },
-          { workspaceRoot }
-        ),
-        turnLabel: "search-user-memory",
-        finishReason: "tool_calls",
-        assistantText: "Searching user memory.",
-        toolCallId: "tool_user_memory_search",
-        trace: {
-          request: {} as any,
-          response: {
-            finishReason: "tool_calls",
-            assistantText: "Searching user memory.",
-            selectedToolName: "MemorySearch",
-            selectedArgumentsJson: "{}",
-            streamed: false
-          }
-        }
-      };
-    }
-
-    const writeCount = input.prompt.queryMessages.filter(
-      (message) =>
-        message.role === "assistant" &&
-        Array.isArray(message.tool_calls) &&
-        message.tool_calls.some((toolCall) => toolCall.function.name === "MemoryWrite")
-    ).length;
-    if (writeCount < 2) {
-      return {
-        plan: createToolPlanFromInput(
-          "MemoryWrite",
-          {
             slug: "global-agent-policy",
             title: "Global Agent Policy",
+            description: "Global runtime tool policy.",
             content: "Prefer durable tools before ad-hoc shell commands.",
-            type: "project",
+            type: "strategy",
             scope: "global"
           },
           { workspaceRoot }
@@ -1435,23 +1324,50 @@ test("runtime supports user and global core memory writes and recall", async () 
       };
     }
 
+    if (!hasToolCall(input.prompt.queryMessages, "MemorySearch")) {
+      return {
+        plan: createToolPlanFromInput(
+          "MemorySearch",
+          {
+            query: "durable tools",
+            scope: "global"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "search-global-memory",
+        finishReason: "tool_calls",
+        assistantText: "Searching global memory.",
+        toolCallId: "tool_global_memory_search",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Searching global memory.",
+            selectedToolName: "MemorySearch",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
       return {
         plan: null,
-        turnLabel: "user-memory-final",
+        turnLabel: "global-memory-final",
         finishReason: "stop",
-        assistantText: "User and global memory tools completed.",
+        assistantText: "Global memory tools completed.",
         toolCallId: null,
         trace: {
           request: {} as any,
           response: {
             finishReason: "stop",
-            assistantText: "User and global memory tools completed.",
+            assistantText: "Global memory tools completed.",
             selectedToolName: null,
             selectedArgumentsJson: null,
             streamed: false
+          }
         }
-      }
-    };
+      };
   });
 
   const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
@@ -1459,7 +1375,7 @@ test("runtime supports user and global core memory writes and recall", async () 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id,
-    content: "Store my memory preference."
+    content: "Store the global tool policy."
   });
 
   await waitFor(async () => {
@@ -1470,21 +1386,17 @@ test("runtime supports user and global core memory writes and recall", async () 
     return selected.session.status === "idle";
   });
 
-  const userMemoryPath = path.join(dataRoot, "memory", "user", "MEMORY.md");
-  assert.match(fs.readFileSync(userMemoryPath, "utf8"), /# User Core Memory/);
-  assert.match(
-    fs.readFileSync(userMemoryPath, "utf8"),
-    /User prefers concise architecture notes/
-  );
-  assert.ok(fs.existsSync(path.join(dataRoot, "memory", "user", "CONSOLIDATION_LOG.jsonl")));
   const globalMemoryPath = path.join(dataRoot, "memory", "global", "MEMORY.md");
-  assert.match(fs.readFileSync(globalMemoryPath, "utf8"), /# Global Core Memory/);
-  assert.match(fs.readFileSync(globalMemoryPath, "utf8"), /Prefer durable tools before ad-hoc shell commands/);
+  const globalMemoryTopicPath = path.join(dataRoot, "memory", "global", "global-agent-policy.md");
+  await waitFor(() => fs.existsSync(globalMemoryTopicPath));
+  assert.match(fs.readFileSync(globalMemoryPath, "utf8"), /# Global Memory/);
+  assert.match(fs.readFileSync(globalMemoryPath, "utf8"), /\[Global Agent Policy\]\(global-agent-policy\.md\)/);
+  assert.match(fs.readFileSync(globalMemoryTopicPath, "utf8"), /Prefer durable tools before ad-hoc shell commands/);
 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id,
-    content: "Recall the concise architecture note preference and the global tool policy."
+    content: "Recall the global tool policy."
   });
   await waitFor(async () => {
     const nextSelected = runtime.selectSession({
@@ -1492,49 +1404,26 @@ test("runtime supports user and global core memory writes and recall", async () 
       sessionId: opened.currentSession.id
     });
     return nextSelected.session.status === "idle" &&
-      /User and global memory recall completed/.test(nextSelected.messages.at(-1)?.contentText ?? "");
+      /Global memory recall completed/.test(nextSelected.messages.at(-1)?.contentText ?? "");
   });
-  assert.equal(sawUserMemoryNote, true);
   assert.equal(sawGlobalMemoryNote, true);
 });
 
-test("runtime migrates legacy user, agent, and global memories into core files and injects them across workspaces", async () => {
+test("runtime injects global and agent durable memories across workspaces", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRootA = createTempDir("paopao-workspace-a-");
   const workspaceRootB = createTempDir("paopao-workspace-b-");
-  const userMemoryDir = path.join(dataRoot, "memory", "user");
-  const legacyAgentMemoryDir = path.join(projectDirFromRoot(dataRoot, workspaceRootB), "agent-memory", "primary");
+  const agentMemoryDir = path.join(dataRoot, "memory", "agent", "primary");
   const globalMemoryDir = path.join(dataRoot, "memory", "global");
-  fs.mkdirSync(userMemoryDir, { recursive: true });
-  fs.mkdirSync(legacyAgentMemoryDir, { recursive: true });
+  fs.mkdirSync(agentMemoryDir, { recursive: true });
   fs.mkdirSync(globalMemoryDir, { recursive: true });
   fs.writeFileSync(
-    path.join(userMemoryDir, "response-style.md"),
-    [
-      "---",
-      'title: "Response Style"',
-      'description: "Long-term user preference."',
-      "type: user",
-      "updatedAt: 2026-04-07T00:00:00.000Z",
-      "---",
-      "",
-      "User prefers concise architecture notes before implementation details.",
-      ""
-    ].join("\n"),
-    "utf8"
-  );
-  fs.writeFileSync(
-    path.join(userMemoryDir, "MEMORY.md"),
-    "# User Memory Index\n\n- [Response Style](response-style.md) - Long-term user preference.\n",
-    "utf8"
-  );
-  fs.writeFileSync(
-    path.join(legacyAgentMemoryDir, "search-style.md"),
+    path.join(agentMemoryDir, "search-style.md"),
     [
       "---",
       'title: "Primary Search Style"',
       'description: "Primary agent search guidance."',
-      "type: project",
+      "type: strategy",
       "updatedAt: 2026-04-07T00:00:00.000Z",
       "---",
       "",
@@ -1544,8 +1433,17 @@ test("runtime migrates legacy user, agent, and global memories into core files a
     "utf8"
   );
   fs.writeFileSync(
-    path.join(legacyAgentMemoryDir, "MEMORY.md"),
-    "# Agent Memory Index: primary\n\n- [Primary Search Style](search-style.md) - Primary agent search guidance.\n",
+    path.join(agentMemoryDir, "MEMORY.md"),
+    [
+      "# Agent Memory: primary",
+      "",
+      "## Core",
+      "- Primary Search Style: Primary agents should inspect durable tools before ad-hoc shell commands.",
+      "",
+      "## Memory Map",
+      "- [Primary Search Style](search-style.md) - Primary agent search guidance.",
+      ""
+    ].join("\n"),
     "utf8"
   );
   fs.writeFileSync(
@@ -1554,7 +1452,7 @@ test("runtime migrates legacy user, agent, and global memories into core files a
       "---",
       'title: "Tool Policy"',
       'description: "Global runtime policy."',
-      "type: reference",
+      "type: strategy",
       "updatedAt: 2026-04-07T00:00:00.000Z",
       "---",
       "",
@@ -1565,13 +1463,24 @@ test("runtime migrates legacy user, agent, and global memories into core files a
   );
   fs.writeFileSync(
     path.join(globalMemoryDir, "MEMORY.md"),
-    "# Global Memory Index\n\n- [Tool Policy](tool-policy.md) - Global runtime policy.\n",
+    [
+      "# Global Memory",
+      "",
+      "## Core",
+      "- Tool Policy: Global policy: prefer durable tools before ad-hoc shell commands.",
+      "",
+      "## Memory Map",
+      "- [Tool Policy](tool-policy.md) - Global runtime policy.",
+      ""
+    ].join("\n"),
     "utf8"
   );
 
   let sawCrossWorkspaceMemories = false;
   const gateway = new ScriptedGateway((input) => {
-    sawCrossWorkspaceMemories = hasCoreMemoryNotes(input.prompt.queryMessages, "primary");
+    sawCrossWorkspaceMemories =
+      hasSystemNote(input.prompt.queryMessages, "Agent durable memory manifest (primary)", "Primary Search Style") &&
+      hasSystemNote(input.prompt.queryMessages, "Global durable memory manifest", "Tool Policy");
 
     return {
       plan: null,
@@ -1598,7 +1507,7 @@ test("runtime migrates legacy user, agent, and global memories into core files a
   await runtime.sendMessage({
     workspaceId: openedB.workspace.id,
     sessionId: openedB.currentSession.id,
-    content: "Apply my response style and the global tool policy."
+    content: "Apply the primary agent search style and the global tool policy."
   });
 
   await waitFor(async () => {
@@ -1611,16 +1520,8 @@ test("runtime migrates legacy user, agent, and global memories into core files a
 
   assert.equal(sawCrossWorkspaceMemories, true);
   assert.match(
-    fs.readFileSync(path.join(dataRoot, "memory", "user", "MEMORY.md"), "utf8"),
-    /# User Core Memory/
-  );
-  assert.match(
-    fs.readFileSync(path.join(dataRoot, "memory", "user", "MEMORY.md"), "utf8"),
-    /Response Style|concise architecture notes/
-  );
-  assert.match(
     fs.readFileSync(path.join(dataRoot, "memory", "global", "MEMORY.md"), "utf8"),
-    /# Global Core Memory/
+    /# Global Memory/
   );
   assert.match(
     fs.readFileSync(path.join(dataRoot, "memory", "global", "MEMORY.md"), "utf8"),
@@ -1628,7 +1529,7 @@ test("runtime migrates legacy user, agent, and global memories into core files a
   );
   assert.match(
     fs.readFileSync(path.join(dataRoot, "memory", "agent", "primary", "MEMORY.md"), "utf8"),
-    /# Agent Core Memory: primary/
+    /# Agent Memory: primary/
   );
   assert.match(
     fs.readFileSync(path.join(dataRoot, "memory", "agent", "primary", "MEMORY.md"), "utf8"),
@@ -1650,7 +1551,7 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
             title: "Testing Workflow",
             description: "How the repo runs tests.",
             content: "Run npm test for the main verification flow.",
-            type: "project",
+            type: "fact",
             scope: "project"
           },
           { workspaceRoot }
@@ -3077,26 +2978,21 @@ test("runtime compacts long transcript context using a model-generated summary",
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
     includesProjectMemoryManifest: boolean;
-    includesCoreMemoryNotes: boolean;
+    includesAgentMemoryManifest: boolean;
+    includesGlobalMemoryManifest: boolean;
   }> = [];
   const memoryDir = path.join(projectDirFromRoot(dataRoot, workspaceRoot), "memory");
   fs.mkdirSync(memoryDir, { recursive: true });
-  fs.mkdirSync(path.join(dataRoot, "memory", "user"), { recursive: true });
   fs.mkdirSync(path.join(dataRoot, "memory", "agent", "primary"), { recursive: true });
   fs.mkdirSync(path.join(dataRoot, "memory", "global"), { recursive: true });
   fs.writeFileSync(
-    path.join(dataRoot, "memory", "user", "MEMORY.md"),
-    "# User Core Memory\n\n## Preferences\n- Prefer concise summaries.\n\n## Communication\n- None yet.\n\n## Workflow\n- None yet.\n\n## Constraints\n- None yet.\n\n## Durable Corrections\n- None yet.\n",
-    "utf8"
-  );
-  fs.writeFileSync(
     path.join(dataRoot, "memory", "agent", "primary", "MEMORY.md"),
-    "# Agent Core Memory: primary\n\n## Role\n- Primary coding agent.\n\n## Effective Strategies\n- Resume interrupted work from durable state.\n\n## Working Defaults\n- None yet.\n\n## Pitfalls\n- None yet.\n\n## Scope Rules\n- None yet.\n",
+    "# Agent Memory: primary\n\n## Core\n- Primary coding agent: Resume interrupted work from durable state.\n\n## Memory Map\n- [Primary Coding Agent](primary-coding-agent.md) - Resume interrupted work from durable state.\n",
     "utf8"
   );
   fs.writeFileSync(
     path.join(dataRoot, "memory", "global", "MEMORY.md"),
-    "# Global Core Memory\n\n## Always Apply\n- Prefer durable memories over transient guesses.\n\n## Cross-Project Defaults\n- None yet.\n\n## Safety Rules\n- None yet.\n\n## Stable Policies\n- None yet.\n",
+    "# Global Memory\n\n## Core\n- Global defaults: Prefer durable memories over transient guesses.\n\n## Memory Map\n- [Global Defaults](global-defaults.md) - Prefer durable memories over transient guesses.\n",
     "utf8"
   );
   fs.writeFileSync(
@@ -3145,7 +3041,16 @@ test("runtime compacts long transcript context using a model-generated summary",
           sessionMemoryCalls.push({
             sessionId: input.sessionId,
             purpose: input.purpose,
-            includesCoreMemoryNotes: hasCoreMemoryNotes(input.messages, "primary"),
+            includesAgentMemoryManifest: hasSystemNote(
+              input.messages,
+              "Agent durable memory manifest (primary)",
+              "# Agent Memory: primary"
+            ),
+            includesGlobalMemoryManifest: hasSystemNote(
+              input.messages,
+              "Global durable memory manifest",
+              "# Global Memory"
+            ),
             includesProjectMemoryManifest: input.messages.some(
               (message) =>
                 message.role === "user" &&
@@ -3228,7 +3133,8 @@ test("runtime compacts long transcript context using a model-generated summary",
       (call) =>
         call.sessionId === sessionId &&
         call.purpose === "session_memory" &&
-        call.includesCoreMemoryNotes &&
+        call.includesAgentMemoryManifest &&
+        call.includesGlobalMemoryManifest &&
         call.includesProjectMemoryManifest
     )
   );
@@ -3414,7 +3320,11 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
         input.prompt.systemPrompt.includes("只读的代码探索 agent") &&
         input.prompt.availableToolNames.includes("Read") &&
         !input.prompt.availableToolNames.includes("Write") &&
-        hasCoreMemoryNotes(input.prompt.queryMessages, "explorer");
+        hasSystemNote(
+          input.prompt.queryMessages,
+          "Agent durable memory manifest (explorer)",
+          "Explorer Search Style"
+        );
 
       if (!hasToolCall(input.prompt.queryMessages, "Write")) {
         return {
@@ -3510,40 +3420,45 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   },
   {
     textResponder: (input) => {
-      const systemPrompt = input.messages
-        .filter((message) => message.role === "system" && typeof message.content === "string")
-        .map((message) => message.content)
-        .join("\n");
-      if (!systemPrompt.includes("目标范围：agent:explorer。")) {
+      const systemPrompt = getSystemMessages(input.messages).join("\n");
+      if (!systemPrompt.includes("目标 memory 范围：agent:explorer。")) {
         return null;
       }
 
-      assert.equal(hasCoreMemoryNotes(input.messages, "explorer"), true);
-      return [
-        "# Agent Core Memory: explorer",
-        "",
-        "## Role",
-        "- Explorer agents inspect code and report findings without writing.",
-        "",
-        "## Effective Strategies",
-        "- Explorer agents should start with Grep before opening broad files in this project.",
-        "",
-        "## Working Defaults",
-        "- None yet.",
-        "",
-        "## Pitfalls",
-        "- None yet.",
-        "",
-        "## Scope Rules",
-        "- Avoid direct writes unless explicitly delegated.",
-        ""
-      ].join("\n");
+      assert.equal(
+        input.messages.some(
+          (message) =>
+            message.role === "user" &&
+            typeof message.content === "string" &&
+            message.content.includes("现有 memory manifest：") &&
+            message.content.includes("请分析下面这段 transcript")
+        ),
+        true
+      );
+      return JSON.stringify({
+        proposals: [
+          {
+            action: "create",
+            type: "strategy",
+            slug: "explorer-scope-rules",
+            title: "Explorer Scope Rules",
+            description: "Explorer agents inspect code and report findings without writing.",
+            content: [
+              "Explorer agents inspect code and report findings without writing.",
+              "",
+              "- Start with Grep before opening broad files when exploring a codebase.",
+              "- Avoid direct writes unless explicitly delegated."
+            ].join("\n"),
+            reason: "Durable guidance for explorer-style subagents."
+          }
+        ]
+      });
     }
   }
   );
 
   const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
-  const explorerMemoryDir = path.join(projectDir, "agent-memory", "explorer");
+  const explorerMemoryDir = path.join(dataRoot, "memory", "agent", "explorer");
   fs.mkdirSync(explorerMemoryDir, { recursive: true });
   fs.writeFileSync(
     path.join(explorerMemoryDir, "search-style.md"),
@@ -3551,7 +3466,7 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
       "---",
       'title: "Explorer Search Style"',
       'description: "Explorer search guidance."',
-      "type: project",
+      "type: strategy",
       "updatedAt: 2026-04-07T00:00:00.000Z",
       "---",
       "",
@@ -3562,7 +3477,16 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   );
   fs.writeFileSync(
     path.join(explorerMemoryDir, "MEMORY.md"),
-    "# Agent Memory Index: explorer\n\n- [Explorer Search Style](search-style.md) - Explorer search guidance.\n",
+    [
+      "# Agent Memory: explorer",
+      "",
+      "## Core",
+      "- Explorer Search Style: Explorer agents prefer grep before broad reads.",
+      "",
+      "## Memory Map",
+      "- [Explorer Search Style](search-style.md) - Explorer search guidance.",
+      ""
+    ].join("\n"),
     "utf8"
   );
 
@@ -3619,11 +3543,18 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   assert.match(toolError?.contentText ?? "", /not available to explorer agents/);
 
   const extractedExplorerMemory = path.join(dataRoot, "memory", "agent", "explorer", "MEMORY.md");
-  await waitFor(() => fs.existsSync(extractedExplorerMemory));
-  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /# Agent Core Memory: explorer/);
-  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /Explorer agents should start with Grep/);
+  const extractedExplorerTopic = path.join(
+    dataRoot,
+    "memory",
+    "agent",
+    "explorer",
+    "explorer-scope-rules.md"
+  );
+  await waitFor(() => fs.existsSync(extractedExplorerTopic));
+  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /# Agent Memory: explorer/);
+  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /Explorer Scope Rules/);
   assert.match(
-    fs.readFileSync(extractedExplorerMemory, "utf8"),
+    fs.readFileSync(extractedExplorerTopic, "utf8"),
     /Explorer agents inspect code and report findings without writing/
   );
 });

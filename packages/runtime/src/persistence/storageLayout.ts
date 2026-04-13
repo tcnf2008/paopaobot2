@@ -170,6 +170,10 @@ export class StorageLayout {
     return path.join(this.getSessionDir(rootPath, sessionId), "other", "session-memory.md");
   }
 
+  getSessionMemoryExtractionCursorPath(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionDir(rootPath, sessionId), "other", "memory-extraction-cursors.json");
+  }
+
   getSessionBrowserStatePath(rootPath: string, sessionId: string): string {
     return path.join(this.getSessionDir(rootPath, sessionId), "other", "browser", "session.json");
   }
@@ -200,30 +204,6 @@ export class StorageLayout {
 
   getAgentMemoryTopicPath(rootPath: string, agentType: string, slug: string): string {
     return path.join(this.getAgentMemoryDir(rootPath, agentType), `${slug}.md`);
-  }
-
-  getLegacyProjectAgentMemoryDir(rootPath: string, agentType: string): string {
-    return path.join(this.getProjectDir(rootPath), "agent-memory", agentType);
-  }
-
-  getLegacyProjectAgentMemoryIndexPath(rootPath: string, agentType: string): string {
-    return path.join(this.getLegacyProjectAgentMemoryDir(rootPath, agentType), "MEMORY.md");
-  }
-
-  getLegacyProjectAgentMemoryTopicPath(rootPath: string, agentType: string, slug: string): string {
-    return path.join(this.getLegacyProjectAgentMemoryDir(rootPath, agentType), `${slug}.md`);
-  }
-
-  getUserMemoryDir(): string {
-    return path.join(this.options.dataRoot, "memory", "user");
-  }
-
-  getUserMemoryIndexPath(): string {
-    return path.join(this.getUserMemoryDir(), "MEMORY.md");
-  }
-
-  getUserMemoryTopicPath(slug: string): string {
-    return path.join(this.getUserMemoryDir(), `${slug}.md`);
   }
 
   getGlobalMemoryDir(): string {

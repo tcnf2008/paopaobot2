@@ -17,7 +17,6 @@ import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
-import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import { getAgentDefinition, getAllowedToolsForAgent } from "../agents/AgentRegistry.ts";
 import type {
   SubagentContextMode,
@@ -72,7 +71,6 @@ type ToolExecutionPipelineOptions = {
   artifactStore: ArtifactStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
-  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   pythonSidecarClient?: PythonSidecarClientLike;
   subagentStore: SubagentStore;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
@@ -420,7 +418,6 @@ export class ToolExecutionPipeline {
         agentType,
         memoryStore: this.options.memoryStore,
         memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
-        coreMemoryRewritePipeline: this.options.coreMemoryRewritePipeline,
         pythonSidecarClient: this.options.pythonSidecarClient,
         taskStore: this.options.taskStore,
         subagentStore: this.options.subagentStore,

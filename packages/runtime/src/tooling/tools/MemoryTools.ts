@@ -1,10 +1,9 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceOptionalInteger, coerceOptionalString, coerceRequiredString, truncatePreview } from "../common.ts";
 import type { MemoryLocation, MemoryType } from "../../memory/types.ts";
-import { isCoreMemoryLocation } from "../../memory/coreMemory.ts";
 import type { MemoryStore } from "../../persistence/MemoryStore.ts";
 
-type MemoryToolScope = "project" | "agent" | "user" | "global";
+type MemoryToolScope = "project" | "agent" | "global";
 
 type MemorySearchInput = {
   query: string;
@@ -39,20 +38,20 @@ function coerceScope(value: unknown): MemoryToolScope | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "project" || value === "agent" || value === "user" || value === "global") {
+  if (value === "project" || value === "agent" || value === "global") {
     return value;
   }
-  throw new Error("scope must be project, agent, user, or global.");
+  throw new Error("scope must be project, agent, or global.");
 }
 
 function coerceMemoryType(value: unknown): MemoryType | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "project" || value === "user" || value === "feedback" || value === "reference") {
+  if (value === "fact" || value === "feedback" || value === "reference" || value === "strategy") {
     return value;
   }
-  throw new Error("type must be project, user, feedback, or reference.");
+  throw new Error("type must be fact, feedback, reference, or strategy.");
 }
 
 function resolveLocation(input: { scope?: MemoryToolScope; agent_type?: string }, contextAgentType?: string | null): MemoryLocation {
@@ -63,7 +62,7 @@ function resolveLocation(input: { scope?: MemoryToolScope; agent_type?: string }
       agentType: input.agent_type ?? contextAgentType ?? "default"
     };
   }
-  if (scope === "user" || scope === "global") {
+  if (scope === "global") {
     return { scope };
   }
   return { scope: "project" };
@@ -78,9 +77,9 @@ function requireMemoryStore(context: { memoryStore?: MemoryStore }): MemoryStore
 
 const scopeProperty = {
   type: "string" as const,
-  enum: ["project", "agent", "user", "global"],
+  enum: ["project", "agent", "global"],
   description:
-    "Memory 范围。project 表示共享项目记忆，agent 表示 agent 类型记忆，user 表示跨项目用户偏好，global 表示应用级记忆。"
+    "Memory 范围。project 表示共享项目记忆，agent 表示 agent 类型记忆，global 表示应用级记忆。"
 };
 
 const agentTypeProperty = {
@@ -93,7 +92,7 @@ export const MemorySearchTool = buildTool({
   description: `搜索当前 workspace 的持久 markdown memory。
 
 用法：
-- 在你对持久的项目约定或用户偏好做假设之前，先使用它。
+- 在你对持久的项目约定、agent 策略或全局规则做假设之前，先使用它。
 - 这是只读搜索，返回匹配 memory topic 的预览。`,
   inputSchema: {
     type: "object",
@@ -216,7 +215,7 @@ export const MemoryWriteTool = buildTool({
   description: `创建或更新一条持久 memory topic。
 
 用法：
-- 只保存稳定的跨 session 知识、用户偏好、重复修正，或持久的项目/引用信息。
+- 只保存稳定的跨 session 知识、重复修正、可复用策略，或持久的项目/agent/global 引用信息。
 - 不要保存 secret、临时任务进展、一次性命令输出，或那些从源文件里已经显而易见的事实。`,
   inputSchema: {
     type: "object",
@@ -228,7 +227,7 @@ export const MemoryWriteTool = buildTool({
       content: { type: "string", description: "markdown 格式的 memory 正文。" },
       type: {
         type: "string",
-        enum: ["project", "user", "feedback", "reference"],
+        enum: ["fact", "feedback", "reference", "strategy"],
         description: "Memory 类型。"
       },
       scope: scopeProperty,
@@ -263,36 +262,6 @@ export const MemoryWriteTool = buildTool({
   async execute(input, context) {
     const memoryStore = requireMemoryStore(context);
     const location = resolveLocation(input, context.agentType);
-    if (isCoreMemoryLocation(location)) {
-      if (!context.coreMemoryRewritePipeline) {
-        throw new Error("Core memory rewrite pipeline is not available in this runtime.");
-      }
-      const content = await context.coreMemoryRewritePipeline.rewriteFromWriteInput({
-        rootPath: context.workspaceRoot,
-        location,
-        sessionId: context.sessionId ?? null,
-        currentAgentType: context.agentType ?? "primary",
-        title: input.title,
-        description: input.description ?? null,
-        content: input.content
-      });
-      const path = memoryStore.getIndexPath(context.workspaceRoot, location);
-      const rawOutputText = `Updated ${location.scope} core memory at ${path}`;
-      return {
-        rawOutputText,
-        preview: rawOutputText,
-        mimeType: "text/plain",
-        artifactKind: "report" as const,
-        llmContent: {
-          slug: "core-memory",
-          title: input.title,
-          path,
-          type: location.scope === "user" ? "user" : "project",
-          content_preview: truncatePreview(content, 1200)
-        }
-      };
-    }
-
     const memory = memoryStore.upsertMemory(
       context.workspaceRoot,
       {
@@ -301,9 +270,10 @@ export const MemoryWriteTool = buildTool({
         title: input.title,
         description: input.description ?? "",
         content: input.content,
-        type: input.type ?? "project",
+        type: input.type ?? "fact",
         scope: input.scope,
-        agentType: input.agent_type
+        agentType: input.agent_type,
+        source: "tool"
       },
       location
     );

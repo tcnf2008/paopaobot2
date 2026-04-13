@@ -69,7 +69,7 @@ import { AppSettingsStore } from "./persistence/AppSettingsStore.ts";
 import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { MemoryConsolidationPipeline } from "./memory/MemoryConsolidationPipeline.ts";
-import { CoreMemoryRewritePipeline } from "./memory/CoreMemoryRewritePipeline.ts";
+import { MemoryExtractionCursorStore } from "./memory/MemoryExtractionCursorStore.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
 import { buildSubagentHandoff } from "./agents/SubagentHandoff.ts";
@@ -184,13 +184,13 @@ export class PaopaoRuntime {
 
   private readonly memoryStore: MemoryStore;
 
+  private readonly memoryExtractionCursorStore: MemoryExtractionCursorStore;
+
   private readonly pythonSidecarClient: PythonSidecarClientLike;
 
   private readonly memoryConsolidationPipeline: MemoryConsolidationPipeline;
 
   private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
-
-  private readonly coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
 
   private readonly appSettingsStore: AppSettingsStore;
 
@@ -340,22 +340,19 @@ export class PaopaoRuntime {
       nowIso,
       storageLayout
     });
-    this.coreMemoryRewritePipeline = new CoreMemoryRewritePipeline({
-      modelGateway,
-      memoryStore: this.memoryStore,
-      logger: this.logger.child({ component: "core-memory-rewrite" })
+    this.memoryExtractionCursorStore = new MemoryExtractionCursorStore({
+      storageLayout
     });
     this.memoryConsolidationPipeline = new MemoryConsolidationPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
-      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       logger: this.logger.child({ component: "memory-consolidation" })
     });
     this.memoryExtractionPipeline = new MemoryExtractionPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
+      memoryExtractionCursorStore: this.memoryExtractionCursorStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
-      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       storageLayout,
       logger: this.logger.child({ component: "memory-extraction" })
     });
@@ -366,7 +363,6 @@ export class PaopaoRuntime {
       sessionMemoryStore: this.sessionMemoryStore,
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
-      coreMemoryRewritePipeline: this.coreMemoryRewritePipeline,
       pythonSidecarClient: this.pythonSidecarClient,
       memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,

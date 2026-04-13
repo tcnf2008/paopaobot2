@@ -4,14 +4,13 @@ import type { MemoryProposal } from "../memory/types.ts";
 type MemoryExtractionTarget =
   | { scope: "project" }
   | { scope: "agent"; agentType: string; whenToUse?: string }
-  | { scope: "user" }
   | { scope: "global" };
 
 function buildMemoryExtractionSystemPrompt(target: MemoryExtractionTarget): string {
   const base = [
     "你要为软件代理抽取持久 memory。",
     "只返回符合要求 schema 的 JSON。",
-    "不要保存临时任务进展、一次性的命令输出、短期错误、secret、凭据，或那些从源文件里已经显而易见的信息。"
+    "不要保存临时任务进展、一次性的命令输出、短期错误、secret、凭据、时间敏感外部状态，或那些从源文件里已经显而易见的信息。"
   ];
 
   if (target.scope === "agent") {
@@ -24,28 +23,19 @@ function buildMemoryExtractionSystemPrompt(target: MemoryExtractionTarget): stri
     ].filter(Boolean).join(" ");
   }
 
-  if (target.scope === "user") {
-    return [
-      ...base,
-      "目标 memory 范围：user。",
-      "只保存持久的用户偏好、沟通风格、关于 assistant 行为的重复反馈，或稳定的用户工作习惯。",
-      "不要保存任务细节、推断出来的个人属性，或只适用于当前请求的一次性指令。"
-    ].join(" ");
-  }
-
   if (target.scope === "global") {
     return [
       ...base,
       "目标 memory 范围：global。",
-      "只保存应跨项目、跨用户生效的高稳定性应用级规则。",
-      "谨慎使用这个范围；除非 transcript 明确提供了全局策略，否则优先返回空的 proposals 数组。"
+      "只保存应跨项目、跨 agent 生效的高稳定性应用级规则。",
+      "谨慎使用这个范围；除非 transcript 明确提供了真正的全局策略，否则优先返回空的 proposals 数组。"
     ].join(" ");
   }
 
   return [
     ...base,
     "目标 memory 范围：project。",
-    "只保存跨 session 仍稳定的信息：项目约定、用户偏好、重复反馈或持久引用信息。",
+    "只保存跨 session 仍稳定的信息：项目约定、重复反馈、可复用策略或持久引用信息。",
     "持久引用信息可以包含项目反复依赖的权威外部文档、规范或 URL，但前提是它们在未来 session 里仍很可能有用。"
   ].join(" ");
 }
@@ -72,7 +62,7 @@ export function buildMemoryExtractionPrompt(input: {
           ? `只为 agent memory 编写 proposals：agent:${target.agentType}。`
           : `只为 ${target.scope} memory 编写 proposals。`,
         "严格返回下面这个 JSON 结构：",
-        '{"proposals":[{"action":"create|update|skip","type":"project|user|feedback|reference","slug":"short-kebab-slug","title":"short title","description":"one-line hook","content":"markdown memory body","reason":"why this is durable"}]}',
+        '{"proposals":[{"action":"create|update|skip","type":"fact|feedback|reference|strategy","slug":"short-kebab-slug","title":"short title","description":"one-line hook","content":"markdown memory body","reason":"why this is durable"}]}',
         "如果没有任何内容值得保存，就返回空的 proposals 数组。"
       ].join("\n")
     },
@@ -106,12 +96,12 @@ export function parseMemoryProposals(raw: string | null): MemoryProposal[] {
       const action: MemoryProposal["action"] =
         entry.action === "update" || entry.action === "skip" ? entry.action : "create";
       const type: MemoryProposal["type"] =
-        entry.type === "user" ||
         entry.type === "feedback" ||
         entry.type === "reference" ||
-        entry.type === "project"
+        entry.type === "strategy" ||
+        entry.type === "fact"
           ? entry.type
-          : "project";
+          : "fact";
       return {
         action,
         type,

@@ -1,6 +1,6 @@
-export type MemoryType = "project" | "user" | "feedback" | "reference";
+export type MemoryType = "fact" | "feedback" | "reference" | "strategy";
 
-export type MemoryScope = "project" | "agent" | "user" | "global";
+export type MemoryScope = "project" | "agent" | "global";
 
 export type MemoryLocation = {
   scope: MemoryScope;
@@ -29,6 +29,7 @@ export type MemoryProposal = {
   reason?: string;
   scope?: MemoryScope;
   agentType?: string;
+  source?: "tool" | "extract" | "consolidate" | "dream";
 };
 
 export type MemoryConsolidationProposal =

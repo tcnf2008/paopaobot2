@@ -38,8 +38,7 @@ import {
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
-import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
-import type { MemoryTopic } from "../memory/types.ts";
+import type { MemoryLocation, MemoryTopic } from "../memory/types.ts";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { SubagentStore } from "../persistence/SubagentStore.ts";
@@ -75,7 +74,6 @@ type QueryLoopOptions = {
   sessionMemoryStore: SessionMemoryStore;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
-  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   pythonSidecarClient?: PythonSidecarClientLike;
   memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
@@ -263,7 +261,6 @@ export class QueryLoop {
       artifactStore: options.artifactStore,
       memoryStore: options.memoryStore,
       memoryConsolidationPipeline: options.memoryConsolidationPipeline,
-      coreMemoryRewritePipeline: options.coreMemoryRewritePipeline,
       pythonSidecarClient: options.pythonSidecarClient,
       subagentStore: options.subagentStore,
       onSessionUpdated: options.onSessionUpdated,
@@ -407,16 +404,14 @@ export class QueryLoop {
           refreshedSession,
           agentDefinition
         );
-        const projectMemoryManifest = this.options.memoryStore.readIndex(input.workspace.rootPath, {
-          scope: "project"
-        });
-        const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
+        const manifestNotes = this.getDurableMemoryManifestNotes(
           input.workspace.rootPath,
           agentType
         );
-        const relevantMemories = this.getRelevantProjectMemories(
+        const relevantMemories = this.getRelevantDurableMemories(
           input.workspace.rootPath,
-          input.initialUserPrompt
+          input.initialUserPrompt,
+          agentType
         );
         const appSettings = this.options.getAppSettings();
         const prompt = buildQueryTurnPrompt({
@@ -433,8 +428,7 @@ export class QueryLoop {
             activeTask,
             normalizedTranscript,
             visibleRepair.hadTrailingUserMessage,
-            coreMemoryNotes,
-            projectMemoryManifest,
+            manifestNotes,
             relevantMemories,
             this.buildSkillDiscoveryDigest(
               input.workspace.rootPath,
@@ -833,15 +827,12 @@ export class QueryLoop {
     });
 
     try {
-      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
-        workspaceRoot,
-        agentType
-      );
+      const manifestNotes = this.getDurableMemoryManifestNotes(workspaceRoot, agentType);
       const generatedSummary = await this.options.modelGateway.generateText({
         workspaceRoot,
         sessionId,
         messages: [
-          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
+          ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
           ...buildCompactSummaryPrompt({
             messages: normalized.messages,
             structuredSummary,
@@ -899,23 +890,17 @@ export class QueryLoop {
     });
 
     let content: string | null = null;
-    const projectMemoryIndexPath = this.options.memoryStore.getIndexPath(workspace.rootPath, {
+    const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.rootPath, {
       scope: "project"
     });
-    const projectMemoryManifest = fs.existsSync(projectMemoryIndexPath)
-      ? fs.readFileSync(projectMemoryIndexPath, "utf8")
-      : null;
     try {
-      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
-        workspace.rootPath,
-        agentType
-      );
+      const manifestNotes = this.getDurableMemoryManifestNotes(workspace.rootPath, agentType);
       content = await this.options.modelGateway.generateText({
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
         purpose: "session_memory",
         messages: [
-          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
+          ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
           ...buildSessionMemoryUpdatePrompt({
             session,
             existingMemory,
@@ -1246,15 +1231,14 @@ export class QueryLoop {
     activeTask: TaskSnapshot | null,
     normalization: ReturnType<typeof normalizeTranscriptForModel>,
     hadTrailingUserMessage: boolean,
-    coreMemoryNotes: string[],
-    projectMemoryManifest: string | null,
+    manifestNotes: string[],
     relevantMemories: MemoryTopic[] = [],
     skillDiscoveryNotes: string[] = [],
     activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
     browserSession: BrowserSessionSnapshot | null = null
   ): string[] {
-    const notes: string[] = [...coreMemoryNotes];
+    const notes: string[] = [...manifestNotes];
 
     if (activeTask) {
       notes.push(
@@ -1285,10 +1269,6 @@ export class QueryLoop {
       notes.push(
         "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
       );
-    }
-
-    if (projectMemoryManifest) {
-      notes.push(this.buildProjectMemoryManifestNote(projectMemoryManifest));
     }
 
     if (relevantMemories.length > 0) {
@@ -1639,22 +1619,65 @@ export class QueryLoop {
     ].join("\n");
   }
 
-  private buildProjectMemoryManifestNote(projectMemoryManifest: string): string {
+  private getDurableMemoryLocations(agentType: string): MemoryLocation[] {
     return [
-      "Project durable memory manifest. Treat this as the default compact project memory and stable project context.",
-      projectMemoryManifest
+      { scope: "project" },
+      { scope: "agent", agentType },
+      { scope: "global" }
+    ];
+  }
+
+  private getDurableMemoryManifestNotes(
+    workspaceRoot: string,
+    agentType: string
+  ): string[] {
+    return this.getDurableMemoryLocations(agentType)
+      .map((location) => {
+        const manifest = this.options.memoryStore.readIndex(workspaceRoot, location);
+        if (!manifest) {
+          return null;
+        }
+        return this.buildMemoryManifestNote(location, manifest);
+      })
+      .filter((note): note is string => Boolean(note));
+  }
+
+  private buildMemoryManifestNote(location: MemoryLocation, manifest: string): string {
+    const scopeLabel = location.scope === "agent"
+      ? `Agent durable memory manifest (${location.agentType ?? "unknown"})`
+      : location.scope === "global"
+        ? "Global durable memory manifest"
+        : "Project durable memory manifest";
+    return [
+      `${scopeLabel}. Treat this as stable but revisable long-term context; newer transcript facts or tool results win on conflict.`,
+      manifest
     ].join("\n\n");
   }
 
-  private getRelevantProjectMemories(
+  private getRelevantDurableMemories(
     workspaceRoot: string,
-    query: string
+    query: string,
+    agentType: string
   ): MemoryTopic[] {
-    const projectMemories = this.options.memoryStore.searchMemories(workspaceRoot, query, {
-      scope: "project",
-      limit: 5
-    });
-    return projectMemories.slice(0, 5);
+    if (!query.trim()) {
+      return [];
+    }
+
+    const seen = new Set<string>();
+    const merged = this.getDurableMemoryLocations(agentType)
+      .flatMap((location) => this.options.memoryStore.searchMemories(workspaceRoot, query, {
+        ...location,
+        limit: 3
+      }))
+      .filter((memory) => {
+        if (seen.has(memory.filePath)) {
+          return false;
+        }
+        seen.add(memory.filePath);
+        return true;
+      })
+      .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""));
+    return merged.slice(0, 5);
   }
 
   private getSessionAgentDefinition(
@@ -1699,7 +1722,7 @@ export class QueryLoop {
     });
 
     return [
-      "Relevant durable memories. Treat these as user-editable long-term context, not as fresh tool output.",
+      "Relevant durable memories. Treat these as long-term context, not as fresh tool output.",
       ...sections
     ].join("\n\n");
   }

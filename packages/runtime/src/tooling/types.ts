@@ -15,7 +15,6 @@ import type { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
-import type { CoreMemoryRewritePipeline } from "../memory/CoreMemoryRewritePipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
 import type { SkillFeedbackStore } from "../skills/SkillFeedbackStore.ts";
@@ -64,7 +63,6 @@ export type ToolExecutionContext = {
   transcriptMessages?: TranscriptMessageSnapshot[];
   memoryStore?: MemoryStore;
   memoryConsolidationPipeline?: MemoryConsolidationPipeline;
-  coreMemoryRewritePipeline?: CoreMemoryRewritePipeline;
   taskStore?: TaskStore;
   subagentStore?: SubagentStore;
   agentType?: string | null;

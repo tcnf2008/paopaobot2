@@ -26,10 +26,11 @@ export type ModelGatewayOptions = {
 
 export type ModelTextGenerationPurpose =
   | "session_memory"
-  | "project_memory"
-  | "user_memory"
-  | "project_manifest"
-  | "core_memory";
+  | "memory_extract"
+  | "memory_consolidation"
+  | "memory_manifest"
+  | "memory_recall"
+  | "memory_dream";
 
 export class ModelGateway {
   constructor(options: ModelGatewayOptions = {}) {

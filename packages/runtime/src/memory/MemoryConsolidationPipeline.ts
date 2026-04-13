@@ -3,21 +3,18 @@ import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { MemoryLocation } from "./types.ts";
-import type { CoreMemoryRewritePipeline } from "./CoreMemoryRewritePipeline.ts";
 import {
   buildMemoryConsolidationPrompt,
   parseMemoryConsolidationProposals
 } from "../planning/memoryConsolidationPrompt.ts";
 import {
-  buildProjectManifestRewritePrompt,
-  parseProjectManifestCore
-} from "../planning/projectManifestPrompt.ts";
-import { isCoreMemoryLocation } from "./coreMemory.ts";
+  buildMemoryManifestRewritePrompt,
+  parseMemoryManifestCore
+} from "../planning/memoryManifestPrompt.ts";
 
 type MemoryConsolidationPipelineOptions = {
   modelGateway: ModelGateway;
   memoryStore: MemoryStore;
-  coreMemoryRewritePipeline: CoreMemoryRewritePipeline;
   logger: Logger;
 };
 
@@ -37,14 +34,9 @@ export class MemoryConsolidationPipeline {
     location: MemoryLocation,
     input?: { force?: boolean }
   ): Promise<{
-    status: "skipped" | "noop" | "consolidated";
-    proposalCount: number;
-  }> {
-    if (isCoreMemoryLocation(location)) {
-      this.options.memoryStore.consolidateIndex(rootPath, location);
-      return { status: "noop", proposalCount: 0 };
-    }
-
+      status: "skipped" | "noop" | "consolidated";
+      proposalCount: number;
+    }> {
     const key = getLocationKey(rootPath, location);
     if (this.inFlight.has(key)) {
       return { status: "skipped", proposalCount: 0 };
@@ -63,14 +55,10 @@ export class MemoryConsolidationPipeline {
         const existingManifest = fs.existsSync(manifestPath)
           ? fs.readFileSync(manifestPath, "utf8")
           : "";
-        const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
-          rootPath,
-          location.scope === "agent" ? location.agentType ?? "general-purpose" : "primary"
-        );
         const raw = await this.options.modelGateway.generateText({
           workspaceRoot: rootPath,
+          purpose: "memory_consolidation",
           messages: [
-            ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
             ...buildMemoryConsolidationPrompt({
               location,
               existingManifest,
@@ -99,7 +87,7 @@ export class MemoryConsolidationPipeline {
         }
       }
 
-      await this.refreshProjectManifest(rootPath, location);
+      await this.refreshManifest(rootPath, location);
       return result;
     } catch (error) {
       this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
@@ -116,59 +104,51 @@ export class MemoryConsolidationPipeline {
     }
   }
 
-  private async refreshProjectManifest(
+  private async refreshManifest(
     rootPath: string,
     location: MemoryLocation
   ): Promise<void> {
-    if (location.scope !== "project") {
-      return;
-    }
-
     const existingManifest = this.options.memoryStore.readIndex(rootPath, location) ?? "";
     const memories = this.options.memoryStore.listMemories(rootPath, location);
     if (memories.length === 0) {
-      this.options.memoryStore.rewriteProjectManifest(rootPath, {
-        action: "refresh_project_manifest_fallback"
+      this.options.memoryStore.rewriteManifest(rootPath, location, {
+        action: "refresh_manifest_fallback"
       });
       return;
     }
 
     try {
-      const coreMemoryNotes = await this.options.coreMemoryRewritePipeline.getContextNotes(
-        rootPath,
-        "primary"
-      );
       const raw = await this.options.modelGateway.generateText({
         workspaceRoot: rootPath,
-        purpose: "project_manifest",
+        purpose: "memory_manifest",
         messages: [
-          ...coreMemoryNotes.map((note) => ({ role: "system" as const, content: note })),
-          ...buildProjectManifestRewritePrompt({
+          ...buildMemoryManifestRewritePrompt({
+            location,
             existingManifest,
             memories
           })
         ],
         maxOutputTokens: 2_048
       });
-      const coreBody = parseProjectManifestCore(raw);
+      const coreBody = parseMemoryManifestCore(raw);
       if (!coreBody) {
-        this.options.memoryStore.rewriteProjectManifest(rootPath, {
-          action: "refresh_project_manifest_fallback"
+        this.options.memoryStore.rewriteManifest(rootPath, location, {
+          action: "refresh_manifest_fallback"
         });
         return;
       }
-      this.options.memoryStore.rewriteProjectManifest(rootPath, {
+      this.options.memoryStore.rewriteManifest(rootPath, location, {
         coreBody,
-        action: "rewrite_project_manifest_core"
+        action: "rewrite_manifest_core"
       });
     } catch (error) {
       this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
-        action: "rewrite_project_manifest_failed",
+        action: "rewrite_manifest_failed",
         error: error instanceof Error ? error.message : "unknown error"
       });
       this.options.logger.warn(
         { err: error, rootPath },
-        "Project manifest rewrite failed"
+        "Durable memory manifest rewrite failed"
       );
     }
   }
@@ -177,10 +157,6 @@ export class MemoryConsolidationPipeline {
     rootPath: string,
     location: MemoryLocation
   ): boolean {
-    if (location.scope === "global") {
-      return false;
-    }
-
     const events = this.options.memoryStore.readConsolidationEvents(rootPath, location);
     let lastSemanticIndex = -1;
     for (let index = events.length - 1; index >= 0; index -= 1) {
