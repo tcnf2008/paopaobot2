@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="176" y1="120" x2="824" y2="896" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB36B"/>
+      <stop offset="0.52" stop-color="#FF8B63"/>
+      <stop offset="1" stop-color="#F45D6E"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(356 280) rotate(38.4) scale(465.608 520.499)">
+      <stop stop-color="#FFF4D5" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#FFF4D5" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="132" y="108" width="760" height="808" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feFlood flood-opacity="0" result="BackgroundImageFix"/>
+      <feColorMatrix in="SourceAlpha" result="hardAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/>
+      <feOffset dy="28"/>
+      <feGaussianBlur stdDeviation="26"/>
+      <feColorMatrix values="0 0 0 0 0.562745 0 0 0 0 0.152941 0 0 0 0 0.164706 0 0 0 0.16 0"/>
+      <feBlend in2="BackgroundImageFix" result="effect1_dropShadow_1_2"/>
+      <feBlend in="SourceGraphic" in2="effect1_dropShadow_1_2" result="shape"/>
+    </filter>
+  </defs>
+  <rect x="72" y="72" width="880" height="880" rx="232" fill="url(#bg)"/>
+  <rect x="72" y="72" width="880" height="880" rx="232" fill="url(#glow)"/>
+  <circle cx="796" cy="238" r="66" fill="#FFF1DC" fill-opacity="0.82"/>
+  <circle cx="860" cy="348" r="34" fill="#FFE0CD" fill-opacity="0.78"/>
+  <circle cx="214" cy="812" r="42" fill="#FFF1DC" fill-opacity="0.72"/>
+  <g filter="url(#shadow)">
+    <path d="M320 392C320 256.073 430.073 146 566 146C701.927 146 812 256.073 812 392V564C812 705.385 697.385 820 556 820H440C298.615 820 184 705.385 184 564V440C184 279.964 313.964 150 474 150C562.366 150 644.687 188.896 701.365 256.209L740 302L664.026 342.109C628.324 360.961 585.734 359.16 551.725 337.356L512 311.887L471.326 337.921C438.651 358.839 397.92 362.462 361.992 347.593L320 330.211V392Z" fill="#FFF5EA"/>
+    <path d="M298 318.864L298.022 332.909L340.226 350.376C383.059 368.103 431.612 363.786 470.637 338.807L512 312.337L552.416 338.225C593.002 364.239 643.845 366.388 686.498 343.861L726 323.005L725.977 309.024C669.714 224.263 573.352 174 466 174C370.305 174 307.254 247.661 298 318.864Z" fill="#FFE2CF"/>
+    <path d="M320 304L430 148L472 346L320 304Z" fill="#FFF5EA"/>
+    <path d="M704 304L594 148L552 346L704 304Z" fill="#FFF5EA"/>
+    <path d="M374 286L424 198L448 320L374 286Z" fill="#FFB8B2"/>
+    <path d="M650 286L600 198L576 320L650 286Z" fill="#FFB8B2"/>
+    <ellipse cx="418" cy="496" rx="34" ry="44" fill="#2F2432"/>
+    <ellipse cx="606" cy="496" rx="34" ry="44" fill="#2F2432"/>
+    <ellipse cx="406" cy="482" rx="10" ry="14" fill="#FFF3EC"/>
+    <ellipse cx="594" cy="482" rx="10" ry="14" fill="#FFF3EC"/>
+    <path d="M512 524C548.451 524 578 549.072 578 580C578 610.928 548.451 636 512 636C475.549 636 446 610.928 446 580C446 549.072 475.549 524 512 524Z" fill="#FFF0E6"/>
+    <path d="M512 548C527.464 548 540 559.64 540 574C540 588.36 527.464 600 512 600C496.536 600 484 588.36 484 574C484 559.64 496.536 548 512 548Z" fill="#FF8B87"/>
+    <path d="M512 598V646" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M512 646C500.863 670.667 478.197 683 444 683" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M512 646C523.137 670.667 545.803 683 580 683" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M430 586L318 566" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M432 622L310 626" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M594 586L706 566" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <path d="M592 622L714 626" stroke="#A83C49" stroke-linecap="round" stroke-width="16"/>
+    <ellipse cx="366" cy="586" rx="44" ry="24" fill="#FFC2B9" fill-opacity="0.72"/>
+    <ellipse cx="658" cy="586" rx="44" ry="24" fill="#FFC2B9" fill-opacity="0.72"/>
+  </g>
+</svg>

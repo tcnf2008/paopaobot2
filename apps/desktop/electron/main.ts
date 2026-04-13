@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from "electron";
 import { createPaopaoRuntime } from "@paopao/runtime";
 import {
   createAppLogger,
@@ -9,6 +9,7 @@ import {
   resolveLogFilePath,
   setupProcessLogging
 } from "../../../packages/runtime/src/logging/logger";
+import { APP_BUNDLE_ID, APP_DESCRIPTION, APP_DISPLAY_NAME } from "../src/appMetadata";
 import type {
   AppSettings,
   CancelSessionInput,
@@ -51,6 +52,34 @@ protocol.registerSchemesAsPrivileged([
 const runtime = createPaopaoRuntime({ repoRoot });
 
 let mainWindow: BrowserWindow | null = null;
+
+function resolveDesktopAssetPath(...relativePath: string[]): string | null {
+  const candidates = [
+    path.join(app.getAppPath(), ...relativePath),
+    path.join(app.getAppPath(), "dist", ...relativePath),
+    path.join(process.resourcesPath, "app.asar.unpacked", "dist", ...relativePath),
+    path.join(process.resourcesPath, "dist", ...relativePath),
+    path.join(repoRoot, "apps/desktop/public", ...relativePath)
+  ];
+
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+function loadAppIcon(): Electron.NativeImage | null {
+  const iconPath = resolveDesktopAssetPath("icon.png");
+  if (!iconPath) {
+    logger.warn("App icon was not found on disk");
+    return null;
+  }
+
+  const icon = nativeImage.createFromPath(iconPath);
+  if (icon.isEmpty()) {
+    logger.warn({ iconPath }, "App icon was found but could not be decoded");
+    return null;
+  }
+
+  return icon;
+}
 
 function registerWindowLogging(window: BrowserWindow): void {
   window.webContents.on("render-process-gone", (_event, details) => {
@@ -103,12 +132,16 @@ function broadcastRuntimeEvent(): void {
 }
 
 async function createMainWindow(): Promise<void> {
+  const appIcon = loadAppIcon();
+
   mainWindow = new BrowserWindow({
+    title: APP_DISPLAY_NAME,
     width: 1440,
     height: 920,
     minWidth: 900,
     minHeight: 640,
     backgroundColor: "#0c111d",
+    icon: appIcon ?? undefined,
     webPreferences: {
       preload: path.join(app.getAppPath(), "dist-electron/preload.js"),
       contextIsolation: true,
@@ -131,7 +164,25 @@ async function createMainWindow(): Promise<void> {
   }
 }
 
+app.setName(APP_DISPLAY_NAME);
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_BUNDLE_ID);
+}
+
 app.whenReady().then(async () => {
+  const appIcon = loadAppIcon();
+
+  app.setAboutPanelOptions({
+    applicationName: APP_DISPLAY_NAME,
+    applicationVersion: app.getVersion(),
+    version: app.getVersion(),
+    copyright: `${new Date().getFullYear()} ${APP_DISPLAY_NAME}`,
+    credits: APP_DESCRIPTION
+  });
+  if (process.platform === "darwin" && app.dock && appIcon) {
+    app.dock.setIcon(appIcon);
+  }
+
   logger.info(
     {
       logFile: resolveLogFilePath(),
@@ -139,7 +190,7 @@ app.whenReady().then(async () => {
       runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
       maxToolIterationsEnv: process.env.PAOPAO_MAX_TOOL_ITERATIONS ?? null
     },
-    "Electron app ready"
+    `${APP_DISPLAY_NAME} app ready`
   );
   broadcastRuntimeEvent();
 

@@ -75,7 +75,7 @@ async function main() {
     console.log("Note: .env was not found. LLM features may be unavailable until it is created.");
   }
 
-  console.log(`Starting paopaobot desktop app from ${repoRoot}`);
+  console.log(`Starting 泡泡Bot desktop app from ${repoRoot}`);
   await run(corepackRunner.command, [...corepackRunner.prefixArgs, "pnpm", "dev"]);
 }
 
