@@ -95,11 +95,6 @@ export function App() {
           return;
         }
 
-        if (isSettingsOpen) {
-          setIsSettingsOpen(false);
-          return;
-        }
-
         if (isSkillsLibraryOpen) {
           setIsSkillsLibraryOpen(false);
         }
@@ -108,7 +103,7 @@ export function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [actions, isCommandPaletteOpen, isSettingsOpen, isSkillsLibraryOpen, workspaceId]);
+  }, [actions, isCommandPaletteOpen, isSkillsLibraryOpen, workspaceId]);
 
   return (
     <>

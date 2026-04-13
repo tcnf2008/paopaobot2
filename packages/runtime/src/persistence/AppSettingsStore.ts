@@ -82,7 +82,11 @@ export class AppSettingsStore {
       ...current,
       ...input,
       accessPermission:
-        input.accessPermission === "full_disk_access" ? "full_disk_access" : "workspace_only",
+        input.accessPermission === "full_disk_access"
+          ? "full_disk_access"
+          : input.accessPermission === "workspace_only"
+            ? "workspace_only"
+            : current.accessPermission,
       llmBaseUrl: coerceNonEmptyString(input.llmBaseUrl, current.llmBaseUrl),
       llmApiKey: coerceNonEmptyString(input.llmApiKey, current.llmApiKey),
       llmModel: coerceNonEmptyString(input.llmModel, current.llmModel),

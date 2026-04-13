@@ -1401,15 +1401,21 @@ textarea {
 
 .settings-actions {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   margin-top: 16px;
 }
 
 .settings-hint {
   color: #8fa3c7;
   font-size: 12px;
+}
+
+.settings-error {
+  color: #fca5a5;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .settings-option-card {

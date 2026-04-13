@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AppAccessPermission, AppSettings } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
@@ -7,6 +7,7 @@ type SettingsPanelProps = {
 };
 
 type SettingsDraft = {
+  accessPermission: AppAccessPermission;
   llmBaseUrl: string;
   llmApiKey: string;
   modelChoice: string;
@@ -50,6 +51,7 @@ function buildDraft(settings: AppSettings): SettingsDraft {
   const modelChoice = isKnownModel(settings.llmModel) ? settings.llmModel : "custom";
 
   return {
+    accessPermission: settings.accessPermission,
     llmBaseUrl: settings.llmBaseUrl,
     llmApiKey: settings.llmApiKey,
     modelChoice,
@@ -64,73 +66,163 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const actions = usePaopaoActions();
   const [draft, setDraft] = useState<SettingsDraft>(() => buildDraft(settings));
   const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saveChainRef = useRef(Promise.resolve(true));
+  const saveTimerRef = useRef<number | null>(null);
+  const saveActionRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
+  const closeActionRef = useRef<() => Promise<void>>(() => Promise.resolve());
 
-  useEffect(() => {
-    setDraft(buildDraft(settings));
-  }, [
-    settings.llmBaseUrl,
-    settings.llmApiKey,
-    settings.llmModel,
-    settings.llmContextWindowTokens,
-    settings.llmMaxOutputTokens
-  ]);
-
+  const trimmedBaseUrl = draft.llmBaseUrl.trim();
+  const trimmedApiKey = draft.llmApiKey.trim();
   const resolvedModel = draft.modelChoice === "custom" ? draft.customModel.trim() : draft.modelChoice;
   const parsedContextWindowTokens = parsePositiveInt(draft.llmContextWindowTokens);
   const parsedMaxOutputTokens = parsePositiveInt(draft.llmMaxOutputTokens);
   const isModelValid = resolvedModel.length > 0;
-  const isReadyToSave =
-    !isSaving &&
-    draft.llmBaseUrl.trim().length > 0 &&
-    draft.llmApiKey.trim().length > 0 &&
+  const hasUnsavedChanges =
+    draft.accessPermission !== settings.accessPermission ||
+    trimmedBaseUrl !== settings.llmBaseUrl.trim() ||
+    trimmedApiKey !== settings.llmApiKey.trim() ||
+    resolvedModel !== settings.llmModel ||
+    draft.llmContextWindowTokens !== String(settings.llmContextWindowTokens) ||
+    draft.llmMaxOutputTokens !== String(settings.llmMaxOutputTokens);
+  const canSaveDraft =
+    hasUnsavedChanges &&
+    trimmedBaseUrl.length > 0 &&
+    trimmedApiKey.length > 0 &&
     isModelValid &&
     parsedContextWindowTokens !== null &&
     parsedMaxOutputTokens !== null;
-  const isDirty =
-    draft.llmBaseUrl.trim() !== settings.llmBaseUrl.trim() ||
-    draft.llmApiKey.trim() !== settings.llmApiKey.trim() ||
-    resolvedModel !== settings.llmModel ||
-    (parsedContextWindowTokens !== null &&
-      parsedMaxOutputTokens !== null &&
-      (parsedContextWindowTokens !== settings.llmContextWindowTokens ||
-        parsedMaxOutputTokens !== settings.llmMaxOutputTokens));
+  const saveSignature = [
+    draft.accessPermission,
+    trimmedBaseUrl,
+    trimmedApiKey,
+    draft.modelChoice,
+    draft.customModel.trim(),
+    draft.llmContextWindowTokens,
+    draft.llmMaxOutputTokens,
+    settings.accessPermission,
+    settings.llmBaseUrl.trim(),
+    settings.llmApiKey.trim(),
+    settings.llmModel,
+    String(settings.llmContextWindowTokens),
+    String(settings.llmMaxOutputTokens),
+    settings.websearchKey,
+    String(settings.isTaskPanelCollapsed)
+  ].join("\u0000");
 
-  async function handleAccessPermissionChange(value: AppAccessPermission): Promise<void> {
-    if (value === settings.accessPermission || isSaving) {
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
+
+  function buildSavePayload(): Partial<AppSettings> | null {
+    if (!canSaveDraft || parsedContextWindowTokens === null || parsedMaxOutputTokens === null) {
+      return null;
+    }
+
+    return {
+      accessPermission: draft.accessPermission,
+      llmBaseUrl: trimmedBaseUrl,
+      llmApiKey: trimmedApiKey,
+      llmModel: resolvedModel,
+      llmContextWindowTokens: parsedContextWindowTokens,
+      llmMaxOutputTokens: parsedMaxOutputTokens,
+      websearchKey: settings.websearchKey,
+      isTaskPanelCollapsed: settings.isTaskPanelCollapsed
+    };
+  }
+
+  saveActionRef.current = async () => {
+    const nextSave = saveChainRef.current.then(async () => {
+      const payload = buildSavePayload();
+      if (!payload) {
+        setSaveError("请先完成 LLM config");
+        return false;
+      }
+
+      setIsSaving(true);
+      setSaveError(null);
+
+      try {
+        await actions.updateAppSettings(payload);
+        return true;
+      } catch {
+        setSaveError("设置保存失败了");
+        return false;
+      } finally {
+        setIsSaving(false);
+      }
+    });
+
+    saveChainRef.current = nextSave.catch(() => false);
+    return nextSave;
+  };
+
+  closeActionRef.current = async () => {
+    if (!hasUnsavedChanges) {
+      onClose();
       return;
     }
 
-    setIsSaving(true);
-    try {
-      await actions.updateAppSettings({
-        accessPermission: value
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  async function handleSaveModelSettings(): Promise<void> {
-    if (!isReadyToSave) {
+    if (!canSaveDraft) {
+      setSaveError("请先完成 LLM config");
       return;
     }
 
-    setIsSaving(true);
-    try {
-      await actions.updateAppSettings({
-        llmBaseUrl: draft.llmBaseUrl.trim(),
-        llmApiKey: draft.llmApiKey.trim(),
-        llmModel: resolvedModel,
-        llmContextWindowTokens: parsedContextWindowTokens,
-        llmMaxOutputTokens: parsedMaxOutputTokens
-      });
-    } finally {
-      setIsSaving(false);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
-  }
+
+    const saved = await saveActionRef.current();
+    if (saved) {
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void closeActionRef.current();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!canSaveDraft) {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveActionRef.current();
+    }, 1_000);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [canSaveDraft, saveSignature]);
 
   return (
-    <div className="settings-backdrop" role="presentation" onClick={onClose}>
+    <div className="settings-backdrop" role="presentation" onClick={() => void closeActionRef.current()}>
       <section
         className="settings-panel"
         role="dialog"
@@ -147,7 +239,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
               <code>C:\\Users\\whp\\.paopao\\app-settings.json</code>.
             </p>
           </div>
-          <button className="icon-button" type="button" aria-label="Close settings" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="Close settings" onClick={() => void closeActionRef.current()}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -161,8 +253,8 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
               <div className="section-label">Active</div>
               <h3>Access permission</h3>
             </div>
-            <span className={`settings-badge ${settings.accessPermission === "full_disk_access" ? "danger" : "active"}`}>
-              {settings.accessPermission === "full_disk_access" ? "High risk" : "Default"}
+            <span className={`settings-badge ${draft.accessPermission === "full_disk_access" ? "danger" : "active"}`}>
+              {draft.accessPermission === "full_disk_access" ? "High risk" : "Default"}
             </span>
           </div>
           <p className="settings-section-copy">
@@ -170,7 +262,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
           </p>
           <div className="settings-option-list">
             {accessPermissionOptions.map((option) => {
-              const checked = settings.accessPermission === option.value;
+              const checked = draft.accessPermission === option.value;
 
               return (
                 <label
@@ -185,7 +277,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                     value={option.value}
                     checked={checked}
                     disabled={isSaving}
-                    onChange={() => void handleAccessPermissionChange(option.value)}
+                    onChange={() => {
+                      setSaveError(null);
+                      setDraft((current) => ({ ...current, accessPermission: option.value }));
+                    }}
                   />
                   <div className="settings-option-body">
                     <div className="settings-option-title-row">
@@ -224,7 +319,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 type="text"
                 placeholder="https://api.openai.com/v1"
                 value={draft.llmBaseUrl}
-                onChange={(event) => setDraft((current) => ({ ...current, llmBaseUrl: event.target.value }))}
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((current) => ({ ...current, llmBaseUrl: event.target.value }));
+                }}
                 disabled={isSaving}
               />
             </label>
@@ -236,7 +334,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 type="password"
                 placeholder="sk-..."
                 value={draft.llmApiKey}
-                onChange={(event) => setDraft((current) => ({ ...current, llmApiKey: event.target.value }))}
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((current) => ({ ...current, llmApiKey: event.target.value }));
+                }}
                 disabled={isSaving}
                 autoComplete="off"
               />
@@ -247,13 +348,14 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
               <select
                 className="settings-input settings-select"
                 value={draft.modelChoice}
-                onChange={(event) =>
+                onChange={(event) => {
+                  setSaveError(null);
                   setDraft((current) => ({
                     ...current,
                     modelChoice: event.target.value,
                     customModel: event.target.value === "custom" ? current.customModel : ""
-                  }))
-                }
+                  }));
+                }}
                 disabled={isSaving}
               >
                 {MODEL_PRESETS.map((model) => (
@@ -273,9 +375,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                   type="text"
                   placeholder="your-model-name"
                   value={draft.customModel}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, customModel: event.target.value }))
-                  }
+                  onChange={(event) => {
+                    setSaveError(null);
+                    setDraft((current) => ({ ...current, customModel: event.target.value }));
+                  }}
                   disabled={isSaving}
                 />
               </label>
@@ -289,9 +392,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 min={1024}
                 step={1024}
                 value={draft.llmContextWindowTokens}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, llmContextWindowTokens: event.target.value }))
-                }
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((current) => ({ ...current, llmContextWindowTokens: event.target.value }));
+                }}
                 disabled={isSaving}
               />
             </label>
@@ -304,9 +408,10 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 min={128}
                 step={128}
                 value={draft.llmMaxOutputTokens}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, llmMaxOutputTokens: event.target.value }))
-                }
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((current) => ({ ...current, llmMaxOutputTokens: event.target.value }));
+                }}
                 disabled={isSaving}
               />
             </label>
@@ -314,16 +419,19 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
 
           <div className="settings-actions">
             <div className="settings-hint">
-              {isDirty ? "You have unsaved changes." : "The form matches the saved settings."}
+              {isSaving
+                ? "Saving settings..."
+                : hasUnsavedChanges
+                  ? canSaveDraft
+                    ? "Changes will save automatically in 1 second."
+                    : "Complete the LLM config to save."
+                  : "All settings are saved."}
             </div>
-            <button
-              className="primary-button"
-              type="button"
-              onClick={() => void handleSaveModelSettings()}
-              disabled={!isReadyToSave}
-            >
-              {isSaving ? "Saving..." : "Save LLM config"}
-            </button>
+            {saveError ? (
+              <div className="settings-error" role="alert">
+                {saveError}
+              </div>
+            ) : null}
           </div>
         </div>
       </section>

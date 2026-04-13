@@ -66,6 +66,35 @@ test("AppSettingsStore persists full_disk_access", () => {
   });
 });
 
+test("AppSettingsStore preserves access permission on partial writes", () => {
+  const tempDir = createTempDir("paopao-app-settings-");
+  const store = new AppSettingsStore({
+    path: path.join(tempDir, "app-settings.json")
+  });
+
+  store.write({
+    accessPermission: "full_disk_access",
+    llmBaseUrl: "https://example.com/v1",
+    llmApiKey: "api-key",
+    llmModel: "astron-code-latest",
+    llmContextWindowTokens: 256_000,
+    llmMaxOutputTokens: 16_384,
+    websearchKey: "search-key",
+    isTaskPanelCollapsed: true
+  });
+
+  const saved = store.write({
+    llmBaseUrl: "https://example.com/v1",
+    llmApiKey: "new-api-key",
+    llmModel: "gpt-5",
+    llmContextWindowTokens: 128_000,
+    llmMaxOutputTokens: 4_096
+  });
+
+  assert.equal(saved.accessPermission, "full_disk_access");
+  assert.equal(store.read().accessPermission, "full_disk_access");
+});
+
 test("AppSettingsStore falls back to workspace_only for invalid content", () => {
   const tempDir = createTempDir("paopao-app-settings-");
   const targetPath = path.join(tempDir, "app-settings.json");
