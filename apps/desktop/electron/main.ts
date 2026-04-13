@@ -27,8 +27,7 @@ import type {
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
-  SendMessageInput,
-  SubmitSkillFeedbackInput
+  SendMessageInput
 } from "@paopao/shared";
 
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -335,10 +334,6 @@ app.whenReady().then(async () => {
       ...input,
       destinationPath
     });
-  });
-
-  handleIpc("paopao:skills-feedback", (input: SubmitSkillFeedbackInput) => {
-    return runtime.submitSkillFeedbackForApp(input);
   });
 
   protocol.handle("paopao-attachment", async (request) => {

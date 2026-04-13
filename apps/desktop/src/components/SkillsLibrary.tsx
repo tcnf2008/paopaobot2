@@ -6,11 +6,10 @@ type SkillsLibraryProps = {
   onClose: () => void;
 };
 
-type SkillFilter = "all" | "active" | SkillScope;
+type SkillFilter = "all" | SkillScope;
 
 const FILTER_OPTIONS: Array<{ id: SkillFilter; label: string }> = [
   { id: "all", label: "All" },
-  { id: "active", label: "Active" },
   { id: "user", label: "Global" },
   { id: "builtin", label: "Builtin" }
 ];
@@ -67,7 +66,6 @@ function matchesQuery(skill: SkillSnapshot, query: string): boolean {
 
 export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
   const workspace = usePaopaoSelector((state) => state.workspace);
-  const session = usePaopaoSelector((state) => state.session);
   const busyLabel = usePaopaoSelector((state) => state.busyLabel);
   const skillLibrary = usePaopaoSelector((state) => state.skillLibrary);
   const actions = usePaopaoActions();
@@ -75,17 +73,9 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
   const [query, setQuery] = useState("");
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
 
-  const activeSkillIds = useMemo(
-    () => new Set(skillLibrary.activeSkills.map((skill) => skill.skillId)),
-    [skillLibrary.activeSkills]
-  );
-
   const filteredSkills = useMemo(() => {
     return skillLibrary.skills
       .filter((skill) => {
-        if (filter === "active") {
-          return activeSkillIds.has(skill.id);
-        }
         if (filter !== "all") {
           return skill.scope === filter;
         }
@@ -93,17 +83,9 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
       })
       .filter((skill) => matchesQuery(skill, query))
       .sort((left, right) => {
-        const activeDelta = Number(activeSkillIds.has(right.id)) - Number(activeSkillIds.has(left.id));
-        if (activeDelta !== 0) {
-          return activeDelta;
-        }
-        return (
-          right.qualityScore - left.qualityScore ||
-          (right.lastUsedAt ?? "").localeCompare(left.lastUsedAt ?? "") ||
-          left.title.localeCompare(right.title)
-        );
+        return (right.lastUsedAt ?? "").localeCompare(left.lastUsedAt ?? "") || left.title.localeCompare(right.title);
       });
-  }, [activeSkillIds, filter, query, skillLibrary.skills]);
+  }, [filter, query, skillLibrary.skills]);
 
   useEffect(() => {
     if (filteredSkills.length === 0) {
@@ -120,9 +102,6 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
     filteredSkills.find((skill) => skill.id === selectedSkillId) ??
     skillLibrary.skills.find((skill) => skill.id === selectedSkillId) ??
     null;
-  const selectedActiveSkill = selectedSkill
-    ? skillLibrary.activeSkills.find((skill) => skill.skillId === selectedSkill.id) ?? null
-    : null;
 
   return (
     <div className="skills-library-backdrop" role="presentation" onClick={onClose}>
@@ -138,7 +117,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
             <div className="eyebrow">Skill Catalog</div>
             <h2 id="skills-library-title">Skills Library</h2>
             <p className="skills-library-copy">
-              查看全局 skills、builtin skills，以及当前会话已激活的技能。
+              查看全局 skills 和 builtin skills。
             </p>
           </div>
           <button className="icon-button" type="button" aria-label="Close skills library" onClick={onClose}>
@@ -203,7 +182,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
             </button>
           ))}
           <div className="skills-summary">
-            {skillLibrary.skills.length} skills · {skillLibrary.activeSkills.length} active
+            {skillLibrary.skills.length} skills
           </div>
         </div>
 
@@ -213,8 +192,6 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               <div className="empty-inline">没有匹配的 skill。</div>
             ) : (
               filteredSkills.map((skill) => {
-                const isActive = activeSkillIds.has(skill.id);
-                const activeSkill = skillLibrary.activeSkills.find((item) => item.skillId === skill.id) ?? null;
                 return (
                   <button
                     key={skill.id}
@@ -226,12 +203,10 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                       <div>
                         <div className="skill-list-item-title-row">
                           <span className="skill-list-item-title">{skill.title}</span>
-                          {isActive ? <span className="settings-badge active">Active</span> : null}
                         </div>
                         <div className="skill-list-item-meta">
                           <span>{skill.scope}</span>
                           <span>{skill.status}</span>
-                          <span>Q {skill.qualityScore.toFixed(2)}</span>
                         </div>
                       </div>
                       <span className={`skill-status-dot ${skill.status}`} />
@@ -239,9 +214,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                     <p>{skill.description}</p>
                     <div className="skill-list-item-footer">
                       <span>{skill.tags.slice(0, 3).join(" · ") || "无 tags"}</span>
-                      <span>
-                        {activeSkill ? `loaded ${activeSkill.loadLevel}` : formatRelativeDate(skill.lastUsedAt)}
-                      </span>
+                      <span>{formatRelativeDate(skill.lastUsedAt)}</span>
                     </div>
                   </button>
                 );
@@ -345,49 +318,22 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                   <section className="skills-detail-card">
                     <div className="section-label">Usage</div>
                     <div className="detail-list-item">
-                      helpful: {selectedSkill.helpfulCount} · unhelpful: {selectedSkill.unhelpfulCount}
-                    </div>
-                    <div className="detail-list-item">
                       indexed: {formatRelativeDate(selectedSkill.lastIndexedAt)}
                     </div>
                     <div className="detail-list-item">entry: {selectedSkill.entryPath}</div>
                     <div className="detail-list-item">root: {selectedSkill.rootDir}</div>
                   </section>
-
-                  {selectedActiveSkill ? (
-                    <section className="skills-detail-card">
-                      <div className="section-label">Active In Session</div>
-                      <div className="detail-list-item">trigger: {selectedActiveSkill.triggerMode}</div>
-                      <div className="detail-list-item">load: {selectedActiveSkill.loadLevel}</div>
-                      <div className="detail-list-item">
-                        sections: {selectedActiveSkill.loadedSections.join(", ") || "none"}
-                      </div>
-                      <div className="detail-list-item">
-                        resources: {selectedActiveSkill.loadedResourcePaths.join(", ") || "none"}
-                      </div>
-                      <div className="detail-list-item">
-                        reasons: {selectedActiveSkill.selectionReasons.join(" | ") || "none"}
-                      </div>
-                    </section>
-                  ) : null}
                 </div>
               </>
             ) : (
               <div className="empty-state premium-empty">
                 <div className="sparkle-icon">§</div>
                 <h3>选择一个 Skill</h3>
-                <p>左侧列表会展示全局可用的 skill，详情区展示它的使用时机、资源和活跃状态。</p>
+                <p>左侧列表会展示全局可用的 skill，详情区展示它的使用时机和附加资源。</p>
               </div>
             )}
           </div>
         </div>
-
-        {session ? (
-          <div className="skills-library-footer">
-            当前会话：{session.title} · Active Skills:{" "}
-            {skillLibrary.activeSkills.map((skill) => skill.skillId).join(", ") || "none"}
-          </div>
-        ) : null}
       </section>
     </div>
   );

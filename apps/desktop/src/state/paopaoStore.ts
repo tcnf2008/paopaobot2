@@ -67,8 +67,7 @@ const INITIAL_STATE: PaopaoState = {
   tasks: [],
   messages: [],
   skillLibrary: {
-    skills: [],
-    activeSkills: []
+    skills: []
   },
   browserSession: null,
   streamingText: "",
@@ -439,23 +438,6 @@ class PaopaoStore {
         };
       }
 
-      if (event.eventType === "session.skills.updated") {
-        if (
-          event.workspaceId !== current.workspace?.id ||
-          event.payload.sessionId !== current.session?.id
-        ) {
-          return current;
-        }
-
-        return {
-          ...current,
-          skillLibrary: {
-            ...current.skillLibrary,
-            activeSkills: event.payload.activeSkills
-          }
-        };
-      }
-
       if (event.eventType === "browser.session.updated") {
         if (
           event.workspaceId !== current.workspace?.id ||
@@ -784,23 +766,6 @@ class PaopaoStore {
           busyLabel: null,
           errorText: error instanceof Error ? error.message : "Failed to export skill."
         }));
-      }
-    },
-    submitSkillFeedback: async (input: {
-      workspaceId: string;
-      sessionId: string;
-      skillId: string;
-      rating: "helpful" | "unhelpful";
-      note?: string;
-    }): Promise<void> => {
-      this.setError(null);
-
-      try {
-        const snapshot = await window.paopao.submitSkillFeedback(input);
-        this.hydrateAppState(snapshot);
-      } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to submit skill feedback.");
-        throw error;
       }
     }
   };

@@ -1,12 +1,11 @@
 import type {
   AppStateSnapshot,
   AppSettings,
+  DesktopApi,
   ExportSkillInput,
   ImportSkillInput,
   ReloadSkillsInput,
-  SubmitSkillFeedbackInput,
   RuntimeEvent,
-  DesktopApi,
   WorkspaceSnapshot,
   SidebarSnapshot
 } from "@paopao/shared";
@@ -40,8 +39,7 @@ const mockAppState: AppStateSnapshot = {
   tasks: [],
   messages: [],
   skillLibrary: {
-    skills: [],
-    activeSkills: []
+    skills: []
   },
   browserSession: null
 };
@@ -87,7 +85,6 @@ export const createMockApi = (): DesktopApi => {
     reloadSkills: async (_input: ReloadSkillsInput = {}) => mockAppState,
     importSkill: async (_input: ImportSkillInput) => mockAppState,
     exportSkill: async (_input: ExportSkillInput) => mockAppState,
-    submitSkillFeedback: async (_input: SubmitSkillFeedbackInput) => mockAppState,
     onRuntimeEvent: (listener) => {
       listeners.push(listener);
       return () => {

@@ -11,7 +11,6 @@ import type {
   RuntimeEvent,
   SaveAttachmentInput,
   SelectSessionInput,
-  SubmitSkillFeedbackInput,
   SendMessageInput
 } from "@paopao/shared";
 
@@ -78,9 +77,6 @@ const api: DesktopApi = {
   },
   exportSkill(input: ExportSkillInput) {
     return ipcRenderer.invoke("paopao:skills-export", input);
-  },
-  submitSkillFeedback(input: SubmitSkillFeedbackInput) {
-    return ipcRenderer.invoke("paopao:skills-feedback", input);
   },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {

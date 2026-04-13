@@ -3203,9 +3203,7 @@ textarea {
 .skills-filter-row,
 .tag-cluster,
 .skill-detail-badges,
-.skill-detail-metadata,
-.active-skills-list,
-.active-skill-feedback {
+.skill-detail-metadata {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -3215,9 +3213,7 @@ textarea {
 .skills-summary,
 .skill-list-item-meta,
 .skill-list-item-footer,
-.active-skill-chip-meta,
-.detail-list-muted,
-.skills-library-footer {
+.detail-list-muted {
   color: var(--text-secondary);
   font-size: 12px;
 }
@@ -3278,9 +3274,7 @@ textarea {
 .skill-list-item-title-row,
 .skill-list-item-footer,
 .skill-detail-header,
-.detail-list-item,
-.active-skills-row,
-.active-skill-chip {
+.detail-list-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3323,8 +3317,7 @@ textarea {
 }
 
 .detail-chip,
-.tag-pill,
-.active-skill-chip {
+.tag-pill {
   border: 1px solid rgba(148, 163, 184, 0.14);
   background: rgba(255, 255, 255, 0.04);
   border-radius: 999px;
@@ -3358,36 +3351,6 @@ textarea {
 
 .detail-list-item:last-child {
   border-bottom: none;
-}
-
-.active-skills-row {
-  margin-top: 14px;
-  align-items: flex-start;
-}
-
-.active-skills-list {
-  justify-content: flex-end;
-}
-
-.active-skill-chip {
-  background: rgba(56, 189, 248, 0.08);
-}
-
-.active-skill-chip-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.active-skill-chip-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #e5f4ff;
-}
-
-.active-skill-feedback .icon-button {
-  width: 24px;
-  height: 24px;
 }
 
 @media (max-width: 1180px) {

@@ -26,13 +26,10 @@ export class SkillSelector {
 
   private readonly recentUseBoost: number;
 
-  private readonly qualityScoreWeight: number;
-
   constructor(options: SkillSelectorOptions = {}) {
     this.defaultMaxCandidates = options.defaultMaxCandidates ?? 5;
     this.explicitMentionBoost = options.explicitMentionBoost ?? 8;
     this.recentUseBoost = options.recentUseBoost ?? 2;
-    this.qualityScoreWeight = options.qualityScoreWeight ?? 2;
   }
 
   selectCandidates(
@@ -81,11 +78,6 @@ export class SkillSelector {
         if (recentlyUsed) {
           score += this.recentUseBoost;
           reasons.push("Skill was used recently in this workspace.");
-        }
-
-        if (skill.qualityScore !== 0) {
-          score += skill.qualityScore * this.qualityScoreWeight;
-          reasons.push(`Skill quality score contributes ${skill.qualityScore.toFixed(2)}.`);
         }
 
         if (preferredAgentMatched && context.agentType) {

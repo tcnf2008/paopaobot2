@@ -17,7 +17,6 @@ import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { TaskSnapshot } from "@paopao/shared";
 import type { PythonSidecarClientLike } from "../integrations/pythonSidecar/types.ts";
-import type { SkillFeedbackStore } from "../skills/SkillFeedbackStore.ts";
 import type { SkillUsageStore } from "../skills/SkillUsageStore.ts";
 
 export type JsonSchema =
@@ -68,7 +67,6 @@ export type ToolExecutionContext = {
   agentType?: string | null;
   pythonSidecarClient?: PythonSidecarClientLike;
   skillUsageStore?: SkillUsageStore;
-  skillFeedbackStore?: SkillFeedbackStore;
   listSkills?: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
   loadSkill?: (workspaceRoot: string, input: SkillLoadInput) => SkillContentSnapshot | null;
   runSkillScript?: (input: {

@@ -69,10 +69,6 @@ export class StorageLayout {
     return this.options.skillsRoot ?? path.join(this.options.dataRoot, "skills");
   }
 
-  getSkillFeedbackPath(): string {
-    return path.join(this.getSkillsDir(), "feedback.json");
-  }
-
   getSkillIndexPath(): string {
     return path.join(this.getSkillsDir(), "skill-index.json");
   }

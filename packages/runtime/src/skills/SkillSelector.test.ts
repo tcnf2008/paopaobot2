@@ -27,9 +27,6 @@ function createSkill(input: Partial<SkillSnapshot> & Pick<SkillSnapshot, "id" | 
     updatedAt: null,
     lastIndexedAt: null,
     lastUsedAt: null,
-    helpfulCount: 0,
-    unhelpfulCount: 0,
-    qualityScore: 0,
     conditional: false,
     ...input
   };

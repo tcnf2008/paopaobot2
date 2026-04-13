@@ -8,7 +8,6 @@ import { promisify } from "node:util";
 import { config as loadDotenv } from "dotenv";
 import type {
   AttachmentAssetSnapshot,
-  ActiveSkillSnapshot,
   AppSettings,
   AppStateSnapshot,
   AutomationRunSnapshot,
@@ -35,7 +34,6 @@ import type {
   SessionSnapshot,
   SelectSessionResult,
   SkillLibrarySnapshot,
-  SubmitSkillFeedbackInput,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
   SendMessageInput,
@@ -80,7 +78,6 @@ import type { PythonSidecarClientLike } from "./integrations/pythonSidecar/types
 import type { Logger } from "pino";
 import {
   SkillCatalogService,
-  SkillFeedbackStore,
   SkillLoader,
   SkillSelector,
   SkillUsageStore
@@ -209,8 +206,6 @@ export class PaopaoRuntime {
 
   private readonly skillUsageStore: SkillUsageStore;
 
-  private readonly skillFeedbackStore: SkillFeedbackStore;
-
   private readonly browserSessionManager: BrowserSessionManager;
 
   private readonly workspaceRoots = new Map<string, string>();
@@ -277,10 +272,6 @@ export class PaopaoRuntime {
       nowIso,
       storageLayout
     });
-    this.skillFeedbackStore = new SkillFeedbackStore({
-      storageLayout,
-      nowIso
-    });
     this.skillUsageStore = new SkillUsageStore({
       storageLayout,
       nowIso
@@ -297,7 +288,6 @@ export class PaopaoRuntime {
       legacyUserRoots: legacySkillRoots,
       storageLayout,
       nowIso,
-      readFeedbackSummary: (skillId) => this.skillFeedbackStore.readSummary(skillId),
       readLastUsedAt: (skillId) => {
         const activeWorkspaceId = this.workspaceRegistryStore.read().lastActiveWorkspaceId;
         const activeWorkspaceRoot = activeWorkspaceId ? this.resolveWorkspaceRoot(activeWorkspaceId) : null;
@@ -486,7 +476,6 @@ export class PaopaoRuntime {
         this.skillUsageStore.listActiveForSession(workspaceRoot, sessionId),
       activateSkill: (input) => {
         const activeSkill = this.skillUsageStore.activate(input);
-        this.emitActiveSkillsUpdated(input.workspaceId, input.rootPath, input.sessionId);
         this.skillCatalogService.reload(input.rootPath);
         this.emitSkillLibraryUpdated(input.rootPath, input.workspaceId);
         return activeSkill;
@@ -494,7 +483,6 @@ export class PaopaoRuntime {
       recordSkillLoad: (input) => {
         const activeSkill = this.skillUsageStore.recordLoad(input);
         if (activeSkill) {
-          this.emitActiveSkillsUpdated(activeSkill.workspaceId, input.rootPath, input.sessionId);
           this.skillCatalogService.reload(input.rootPath);
           this.emitSkillLibraryUpdated(input.rootPath, activeSkill.workspaceId);
         }
@@ -654,7 +642,7 @@ export class PaopaoRuntime {
           payload: {
             session: updatedChildSession,
             sessions: this.sessionStore.listSessions(workspace.rootPath),
-            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, childSession.id),
+            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
             browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, childSession.id)
           }
         });
@@ -836,7 +824,7 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions: this.ensureWorkspaceCacheById(input.workspaceId).sessions,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot),
         browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
@@ -1023,20 +1011,6 @@ export class PaopaoRuntime {
     return this.buildAppStateSnapshot();
   }
 
-  submitSkillFeedbackForApp(input: SubmitSkillFeedbackInput): AppStateSnapshot {
-    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
-    this.skillFeedbackStore.submit({
-      skillId: input.skillId,
-      rating: input.rating,
-      note: input.note,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId
-    });
-    this.skillCatalogService.reload(workspaceRoot);
-    this.emitSkillLibraryUpdated(workspaceRoot, input.workspaceId);
-    return this.buildAppStateSnapshot();
-  }
-
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
@@ -1057,7 +1031,7 @@ export class PaopaoRuntime {
         currentSession,
         sessions,
         tasks,
-        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath, currentSession.id),
+        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
         browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, currentSession.id)
       }
     });
@@ -1104,7 +1078,7 @@ export class PaopaoRuntime {
       payload: {
         session,
         sessions,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot),
         browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
@@ -1116,7 +1090,7 @@ export class PaopaoRuntime {
         session,
         sessions,
         messages: [],
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, session.id),
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot),
         browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
@@ -1142,7 +1116,7 @@ export class PaopaoRuntime {
         session,
         sessions,
         messages,
-        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot, input.sessionId),
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot),
         browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, input.sessionId)
       }
     });
@@ -1676,25 +1650,10 @@ export class PaopaoRuntime {
     this.workspaceRoots.delete(workspaceId);
   }
 
-  private getActiveSkillsSnapshot(
-    workspaceRoot: string | null,
-    sessionId: string | null
-  ): ActiveSkillSnapshot[] {
-    if (!workspaceRoot || !sessionId) {
-      return [];
-    }
-
-    return this.skillUsageStore.listActiveForSession(workspaceRoot, sessionId);
-  }
-
   private getSkillLibrarySnapshot(
-    workspaceRoot: string | null,
-    sessionId: string | null
+    workspaceRoot: string | null
   ): SkillLibrarySnapshot {
-    return this.skillCatalogService.readLibrarySnapshot(
-      workspaceRoot,
-      this.getActiveSkillsSnapshot(workspaceRoot, sessionId)
-    );
+    return this.skillCatalogService.readLibrarySnapshot(workspaceRoot);
   }
 
   private emitSkillLibraryUpdated(
@@ -1705,27 +1664,7 @@ export class PaopaoRuntime {
       eventType: "skill.library.updated",
       workspaceId,
       payload: {
-        skillLibrary: this.getSkillLibrarySnapshot(
-          workspaceRoot,
-          workspaceId && workspaceRoot
-            ? this.sessionStore.getCurrentSessionId(workspaceRoot)
-            : null
-        )
-      }
-    });
-  }
-
-  private emitActiveSkillsUpdated(
-    workspaceId: string,
-    workspaceRoot: string,
-    sessionId: string
-  ): void {
-    this.emitEvent({
-      eventType: "session.skills.updated",
-      workspaceId,
-      payload: {
-        sessionId,
-        activeSkills: this.getActiveSkillsSnapshot(workspaceRoot, sessionId)
+        skillLibrary: this.getSkillLibrarySnapshot(workspaceRoot)
       }
     });
   }
@@ -1819,7 +1758,7 @@ export class PaopaoRuntime {
           (candidate) => candidate.id === resolvedActiveSessionId
         ) ?? activeGroup.sessions[0] ?? null
       : null;
-    const skillLibrary = this.getSkillLibrarySnapshot(workspace?.rootPath ?? null, session?.id ?? null);
+    const skillLibrary = this.getSkillLibrarySnapshot(workspace?.rootPath ?? null);
     const browserSession = this.getBrowserSessionSnapshot(
       workspace?.rootPath ?? null,
       workspace?.id ?? null,

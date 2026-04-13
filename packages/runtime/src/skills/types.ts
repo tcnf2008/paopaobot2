@@ -1,7 +1,6 @@
 import type {
   ActiveSkillSnapshot,
   SkillContentSnapshot,
-  SkillFeedbackRating,
   SkillLibrarySnapshot,
   SkillListFilterInput,
   SkillLoadInput,
@@ -78,23 +77,6 @@ export type SkillUsageRecord = ActiveSkillSnapshot & {
   deactivatedAt: string | null;
 };
 
-export type SkillFeedbackEntry = {
-  skillId: string;
-  rating: SkillFeedbackRating;
-  note: string | null;
-  workspaceId: string | null;
-  sessionId: string | null;
-  createdAt: string;
-};
-
-export type SkillFeedbackSummary = {
-  helpfulCount: number;
-  unhelpfulCount: number;
-  qualityScore: number;
-  latestRating: SkillFeedbackRating | null;
-  latestCreatedAt: string | null;
-};
-
 export interface SkillCatalogReader {
   listSkills(workspaceRoot: string | null, input?: SkillListFilterInput): SkillSnapshot[];
   getSkill(workspaceRoot: string | null, skillId: string): SkillSnapshot | null;
@@ -113,7 +95,6 @@ export type SkillCatalogServiceOptions = {
   userRoot?: string | null;
   legacyUserRoots?: string[];
   storageLayout?: StorageLayout;
-  readFeedbackSummary?: (skillId: string) => SkillFeedbackSummary;
   readLastUsedAt?: (skillId: string) => string | null;
   nowIso?: () => string;
 };
@@ -132,12 +113,6 @@ export type SkillSelectorOptions = {
   defaultMaxCandidates?: number;
   explicitMentionBoost?: number;
   recentUseBoost?: number;
-  qualityScoreWeight?: number;
-};
-
-export type SkillFeedbackStoreOptions = {
-  nowIso?: () => string;
-  storageLayout: StorageLayout;
 };
 
 export function buildSkillId(scope: SkillScope, name: string): string {
@@ -177,7 +152,6 @@ export function isSkillOverviewLoadLevel(
 
 export function createEmptySkillLibrarySnapshot(): SkillLibrarySnapshot {
   return {
-    skills: [],
-    activeSkills: []
+    skills: []
   };
 }

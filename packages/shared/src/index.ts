@@ -1,10 +1,8 @@
 import type {
-  ActiveSkillSnapshot,
   ExportSkillInput,
   ImportSkillInput,
   ReloadSkillsInput,
-  SkillLibrarySnapshot,
-  SubmitSkillFeedbackInput
+  SkillLibrarySnapshot
 } from "./skills.ts";
 import type { BrowserSessionSnapshot } from "./browser.ts";
 
@@ -674,16 +672,6 @@ export type RuntimeEvent =
     }
   | {
       eventId: string;
-      eventType: "session.skills.updated";
-      workspaceId: string;
-      occurredAt: string;
-      payload: {
-        sessionId: string;
-        activeSkills: ActiveSkillSnapshot[];
-      };
-    }
-  | {
-      eventId: string;
       eventType: "browser.session.updated";
       workspaceId: string;
       occurredAt: string;
@@ -715,7 +703,6 @@ export interface DesktopApi {
   reloadSkills(input?: ReloadSkillsInput): Promise<AppStateSnapshot>;
   importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
   exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;
-  submitSkillFeedback(input: SubmitSkillFeedbackInput): Promise<AppStateSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

@@ -72,9 +72,6 @@ export type SkillSnapshot = {
   updatedAt: string | null;
   lastIndexedAt: string | null;
   lastUsedAt: string | null;
-  helpfulCount: number;
-  unhelpfulCount: number;
-  qualityScore: number;
   conditional: boolean;
 };
 
@@ -116,7 +113,6 @@ export type ActiveSkillSnapshot = {
 
 export type SkillLibrarySnapshot = {
   skills: SkillSnapshot[];
-  activeSkills: ActiveSkillSnapshot[];
 };
 
 export type SkillListFilterInput = {
@@ -130,16 +126,6 @@ export type SkillLoadInput = {
   skillId: string;
   mode: SkillLoadLevel;
   resourcePath?: string;
-};
-
-export type SkillFeedbackRating = "helpful" | "unhelpful";
-
-export type SubmitSkillFeedbackInput = {
-  workspaceId: string;
-  sessionId: string;
-  skillId: string;
-  rating: SkillFeedbackRating;
-  note?: string;
 };
 
 export type ReloadSkillsInput = {

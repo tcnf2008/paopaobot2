@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {
-  ActiveSkillSnapshot,
   SkillContentSnapshot,
   SkillDocumentSectionSnapshot,
   SkillLibrarySnapshot,
@@ -20,7 +19,6 @@ import {
   sanitizeSkillName,
   type SkillCatalogRoot,
   type SkillCatalogServiceOptions,
-  type SkillFeedbackSummary,
   type SkillParsedDocument
 } from "./types.ts";
 
@@ -356,7 +354,6 @@ export class SkillCatalogService {
     scope: SkillScope;
     skillDir: string;
     document: SkillParsedDocument;
-    feedbackSummary: SkillFeedbackSummary;
     lastUsedAt: string | null;
   }): SkillSnapshot {
     const skillPath = path.join(input.skillDir, "SKILL.md");
@@ -392,9 +389,6 @@ export class SkillCatalogService {
       updatedAt: stats?.mtime.toISOString?.() ?? null,
       lastIndexedAt: this.nowIso(),
       lastUsedAt: input.lastUsedAt,
-      helpfulCount: input.feedbackSummary.helpfulCount,
-      unhelpfulCount: input.feedbackSummary.unhelpfulCount,
-      qualityScore: input.feedbackSummary.qualityScore,
       conditional: input.document.frontmatter.filePatterns.length > 0
     };
   }
@@ -502,19 +496,11 @@ export class SkillCatalogService {
         try {
           const document = this.parseSkillDocument(skillDir);
           const skillId = buildSkillId(root.scope, document.frontmatter.name);
-          const feedbackSummary = this.options.readFeedbackSummary?.(skillId) ?? {
-            helpfulCount: 0,
-            unhelpfulCount: 0,
-            qualityScore: 0,
-            latestRating: null,
-            latestCreatedAt: null
-          };
           const lastUsedAt = this.options.readLastUsedAt?.(skillId) ?? null;
           const skill = this.buildSkillSnapshot({
             scope: root.scope,
             skillDir,
             document,
-            feedbackSummary,
             lastUsedAt
           });
           const content: SkillContentSnapshot = {
@@ -726,15 +712,14 @@ export class SkillCatalogService {
     };
   }
 
-  readLibrarySnapshot(workspaceRoot: string | null, activeSkills: ActiveSkillSnapshot[] = []): SkillLibrarySnapshot {
+  readLibrarySnapshot(workspaceRoot: string | null): SkillLibrarySnapshot {
     const skills = this.listSkills(workspaceRoot);
-    if (skills.length === 0 && activeSkills.length === 0) {
+    if (skills.length === 0) {
       return createEmptySkillLibrarySnapshot();
     }
 
     return {
-      skills,
-      activeSkills
+      skills
     };
   }
 
