@@ -1,5 +1,8 @@
 日志："～\.paopao\logs\app.log"
-cc 代码地址：/Users/wanghaipeng/github_projects/claude_code_whp/src
+cc 代码地址：
+    /Users/wanghaipeng/github_projects/claude_code_whp/src
+    或
+    D:\githubProjects\claude-code-sourcemap\restored-src\src
 
 新session，能自动设置相关名称，支持右键重命名。
 能通过UI配置：LLM相关配置（增加上下文窗口大小、输出token上限、模型选择）、websearchKey配置。配置改成存储到："C:\Users\whp\.paopao\app-settings.json"
@@ -18,4 +21,4 @@ websearchtool 目前基于阿里云搜索api，后续这个接口不通了，或
 
 session上的数字，改成按一次LLM请求算1
 
-
+todo: session 处理逻辑都改成 CC一直

@@ -268,6 +268,6 @@ test("memory extraction prompt allows durable external references", () => {
 
   assert.match(
     messages[0]?.role === "system" ? messages[0].content : "",
-    /权威外部文档、规范或 URL/
+    /External references, URLs, and standards are fine only if they will keep mattering later\./
   );
 });

@@ -277,9 +277,6 @@ export const MemoryWriteTool = buildTool({
       },
       location
     );
-    if (context.memoryConsolidationPipeline) {
-      void context.memoryConsolidationPipeline.consolidateLocation(context.workspaceRoot, location);
-    }
     const rawOutputText = memory
       ? `Wrote memory ${memory.slug} at ${memory.filePath}`
       : "No memory was written.";

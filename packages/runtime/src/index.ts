@@ -330,10 +330,10 @@ export class PaopaoRuntime {
       logger: this.logger.child({ component: "memory-consolidation" })
     });
     this.memoryExtractionPipeline = new MemoryExtractionPipeline({
-      modelGateway,
       memoryStore: this.memoryStore,
       memoryExtractionCursorStore: this.memoryExtractionCursorStore,
-      memoryConsolidationPipeline: this.memoryConsolidationPipeline,
+      taskStore: this.taskStore,
+      subagentStore: this.subagentStore,
       storageLayout,
       logger: this.logger.child({ component: "memory-extraction" })
     });
@@ -536,7 +536,8 @@ export class PaopaoRuntime {
         executionMode,
         reason,
         expectedOutput,
-        acceptanceCriteria
+        acceptanceCriteria,
+        metadata
       }) => {
         const agentDefinition = getAgentDefinition(agentType);
         const startedAt = nowIso();
@@ -569,7 +570,8 @@ export class PaopaoRuntime {
           allowedTools: agentDefinition.tools,
           startedAt,
           contextMode,
-          executionMode
+          executionMode,
+          memoryExtraction: metadata?.memoryExtraction
         });
 
         const linkedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
@@ -1353,7 +1355,7 @@ export class PaopaoRuntime {
   }
 
   private shouldExposeTask(task: TaskSnapshot): boolean {
-    return true;
+    return task.kind !== "subagent" || task.subagent?.agentType !== "memory-extractor";
   }
 
   private buildSubagentTaskSnapshot(metadata: SubagentMetadata | null): SubagentTaskSnapshot | null {
@@ -2160,6 +2162,7 @@ export class PaopaoRuntime {
       input.parentSessionId,
       input.childSessionId
     );
+    const memoryExtraction = metadata?.memoryExtraction ?? null;
     const cancelled = task?.status === "blocked" || metadata?.status === "killed";
     const failed = !cancelled && completedChildSession?.status === "error";
     const requiresAction = !cancelled && (
@@ -2233,6 +2236,14 @@ export class PaopaoRuntime {
       status: failed ? "failed" : "completed",
       handoff
     });
+    if (memoryExtraction && !failed) {
+      this.memoryExtractionCursorStore.setCursor(
+        input.workspace.rootPath,
+        memoryExtraction.sourceSessionId,
+        memoryExtraction.location,
+        memoryExtraction.latestSequenceNo
+      );
+    }
     return {
       childSessionId: input.childSessionId,
       taskId: input.taskId,

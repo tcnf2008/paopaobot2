@@ -7,17 +7,9 @@ import {
   type TranscriptNormalizationIssue
 } from "./transcriptProtocol.ts";
 
-const DEFAULT_TOOL_RESULT_CHAR_BUDGET = 1_200;
-const DEFAULT_TOOL_RESULT_PREVIEW_CHARS = 320;
-const DEFAULT_RECENT_TOOL_RESULT_COUNT = 4;
-const MICROCOMPACT_TOOL_NAMES = new Set([
-  "Read",
-  "Bash",
-  "Grep",
-  "Glob",
-  "WebFetch",
-  "WebSearch"
-]);
+const DEFAULT_TOOL_RESULT_CHAR_BUDGET = 10_000;
+const DEFAULT_TOOL_RESULT_PREVIEW_CHARS = 1_000;
+const DEFAULT_RECENT_TOOL_RESULT_COUNT = 8;
 
 export type TranscriptProtocolNormalization = {
   messages: QueryProtocolMessage[];
@@ -140,21 +132,11 @@ function buildTargetHint(metadata: ToolUseMetadata): string | null {
 
 function shouldMicrocompactToolResult(
   message: TranscriptMessageSnapshot,
-  metadata: ToolUseMetadata,
   recentToolResultIds: Set<string>,
   charBudget: number
 ): boolean {
   if (recentToolResultIds.has(message.id) || message.contentJson?.skipped === true) {
     return false;
-  }
-
-  const toolName = getToolName(message) ?? metadata.toolName;
-  if (toolName && MICROCOMPACT_TOOL_NAMES.has(toolName)) {
-    return true;
-  }
-
-  if (readArtifactPath(message)) {
-    return true;
   }
 
   return message.contentText.length > charBudget;
@@ -251,7 +233,6 @@ export function normalizeTranscriptForModel(
       pendingToolUses.delete(toolCallId);
       const shouldCompact = shouldMicrocompactToolResult(
         message,
-        pendingToolUse,
         recentToolResultIds,
         options?.toolResultCharBudget ?? DEFAULT_TOOL_RESULT_CHAR_BUDGET
       );

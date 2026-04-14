@@ -6,6 +6,7 @@ import type {
 
 export type AgentType =
   | "general-purpose"
+  | "memory-extractor"
   | "explorer"
   | "worker"
   | "planner"
@@ -39,6 +40,14 @@ const READ_ONLY_TOOLS: ToolName[] = [
   "BrowserOpen",
   "BrowserInspect",
   "BrowserScreenshot"
+];
+
+const MEMORY_EXTRACTION_TOOLS: ToolName[] = [
+  "Read",
+  "Grep",
+  "Glob",
+  "Write",
+  "Edit"
 ];
 
 const EDITING_TOOLS: ToolName[] = [
@@ -120,6 +129,32 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
       "关键发现或行为变化",
       "变更文件与验证结果",
       "剩余风险、未确认点或阻塞"
+    ]
+  },
+  "memory-extractor": {
+    agentType: "memory-extractor",
+    whenToUse:
+      "适合在会话结束后抽取 project / agent 级 durable memory。它只负责把可复用的长期信息写入 memory，不负责普通功能实现。",
+    systemPrompt: [
+      "你是一个后台 memory extractor。",
+      "你的任务是把刚刚结束的会话里，真正值得长期保留的内容写成 durable memory topic 文件。",
+      "只保存跨 session 仍然有价值的事实、反馈、引用和策略；不要保存临时进展、一次性命令输出、短期错误、secret 或显而易见的源码事实。",
+      "优先检查现有 memory，再决定是 create、update 还是不写。",
+      "使用 Read / Grep / Glob 先检查现有 memory，再使用 Write / Edit 写入 memory 目录里的 topic 文件和 MEMORY.md 索引。",
+      "不要调用 MemoryWrite 或 MemoryConsolidate。",
+      "输出要简短，重点是确认你写了哪些 topic，或者明确说明 no-op。"
+    ].join("\n"),
+    tools: MEMORY_EXTRACTION_TOOLS,
+    memoryScope: "project",
+    defaultContextMode: "none",
+    defaultExecutionMode: "background",
+    readOnly: false,
+    maxTurns: 5,
+    handoffStyle: "summary",
+    outputContract: [
+      "写入了哪些 durable memory topic",
+      "哪些内容被判定为不值得保存",
+      "如果没有写入，说明 no-op 原因"
     ]
   },
   explorer: {

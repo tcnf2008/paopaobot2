@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type { ToolName } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
+import type { MemoryLocation } from "../memory/types.ts";
 import type {
   SubagentContextMode,
   SubagentExecutionMode,
@@ -35,6 +36,12 @@ export type SubagentMetadata = {
   contextMode?: SubagentContextMode;
   executionMode?: SubagentExecutionMode;
   handoff?: SubagentHandoff;
+  memoryExtraction?: {
+    sourceSessionId: string;
+    location: MemoryLocation;
+    latestSequenceNo: number;
+    memoryRoot: string;
+  };
 };
 
 type SubagentStoreOptions = {

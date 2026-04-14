@@ -131,3 +131,67 @@ test("normalizeTranscriptForModel clears simulated tool-use narration content", 
     }
   ]);
 });
+
+test("normalizeTranscriptForModel microcompacts only older long tool results", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+
+  messages.push(
+    makeMessage({
+      sequenceNo: 1,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "Running a large bash command",
+      contentJson: {
+        toolCallId: "tool_1",
+        toolName: "Bash",
+        input: { command: "node -e \"process.stdout.write('step-1:' + 'x'.repeat(12050))\"" }
+      }
+    })
+  );
+  messages.push(
+    makeMessage({
+      sequenceNo: 2,
+      role: "tool",
+      kind: "tool_result",
+      contentText: "x".repeat(12050),
+      contentJson: { toolCallId: "tool_1", toolName: "Bash" }
+    })
+  );
+
+  for (let index = 2; index <= 9; index += 1) {
+    const toolCallId = `tool_${index}`;
+    messages.push(
+      makeMessage({
+        sequenceNo: index * 2 - 1,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: `Running step ${index}`,
+        contentJson: {
+          toolCallId,
+          toolName: "Bash",
+          input: { command: `echo step-${index}` }
+        }
+      })
+    );
+    messages.push(
+      makeMessage({
+        sequenceNo: index * 2,
+        role: "tool",
+        kind: "tool_result",
+        contentText: `step-${index}`,
+        contentJson: { toolCallId, toolName: "Bash" }
+      })
+    );
+  }
+
+  const normalized = normalizeTranscriptForModel(messages);
+  const toolContents = normalized.messages
+    .filter((message) => message.role === "tool")
+    .map((message) => message.content);
+
+  assert.equal(normalized.compactedToolResults, 1);
+  assert.match(toolContents[0] ?? "", /compact/);
+  assert.match(toolContents[0] ?? "", /step-1/);
+  assert.equal(toolContents.at(-1), "step-9");
+  assert.ok((toolContents[0] ?? "").length < 2_000);
+});

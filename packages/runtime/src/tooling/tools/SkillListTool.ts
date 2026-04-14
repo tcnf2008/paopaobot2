@@ -81,7 +81,8 @@ export const SkillListTool = buildTool({
             `conditional: ${skill.conditional ? "yes" : "no"}`,
             `description: ${skill.description}`,
             skill.tags.length > 0 ? `tags: ${skill.tags.join(", ")}` : null,
-            skill.lastUsedAt ? `last_used_at: ${skill.lastUsedAt}` : null
+            skill.lastUsedAt ? `last_used_at: ${skill.lastUsedAt}` : null,
+            `rootPath: ${skill.rootDir}`
           ].filter(Boolean).join("\n"))
           .join("\n\n---\n\n");
 
@@ -99,7 +100,8 @@ export const SkillListTool = buildTool({
           scope: skill.scope,
           status: skill.status,
           conditional: skill.conditional,
-          tags: skill.tags
+          tags: skill.tags,
+          rootPath: skill.rootDir
         }))
       }
     };

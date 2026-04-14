@@ -97,7 +97,7 @@ export const SkillLoadTool = buildTool({
 
     return {
       rawOutputText,
-      preview: rawOutputText.slice(0, 2_000),
+      preview: rawOutputText.slice(0, 50_000),
       mimeType: "text/markdown",
       artifactKind: "report" as const,
       llmContent: {

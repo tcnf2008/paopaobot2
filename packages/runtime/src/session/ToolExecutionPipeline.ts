@@ -181,6 +181,14 @@ type ToolExecutionPipelineOptions = {
     reason?: string;
     expectedOutput?: string;
     acceptanceCriteria?: string[];
+    metadata?: {
+      memoryExtraction?: {
+        sourceSessionId: string;
+        location: import("../memory/types.ts").MemoryLocation;
+        latestSequenceNo: number;
+        memoryRoot: string;
+      };
+    };
   }) => Promise<{
     childSessionId: string;
     taskId: string;
@@ -392,6 +400,7 @@ export class ToolExecutionPipeline {
     try {
       signal?.throwIfAborted();
       const agentType = this.resolveSessionAgentType(workspace, session);
+      const toolWorkspaceRoot = this.resolveToolWorkspaceRoot(workspace, session, agentType);
       if (session.kind === "sidechain") {
         const allowedTools = getAllowedToolsForAgent(agentType);
         if (!allowedTools.has(execution.plan.toolName)) {
@@ -409,7 +418,7 @@ export class ToolExecutionPipeline {
       }
 
       const executionContext = {
-        workspaceRoot: workspace.rootPath,
+        workspaceRoot: toolWorkspaceRoot,
         workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
         appSettings: this.options.getAppSettings(),
@@ -735,6 +744,21 @@ export class ToolExecutionPipeline {
       ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
       : null;
     return getAgentDefinition(metadata?.agentType).agentType;
+  }
+
+  private resolveToolWorkspaceRoot(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    agentType: string
+  ): string {
+    if (session.kind !== "sidechain" || agentType !== "memory-extractor") {
+      return workspace.rootPath;
+    }
+
+    const metadata = session.parentSessionId
+      ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
+      : null;
+    return metadata?.memoryExtraction?.memoryRoot ?? workspace.rootPath;
   }
 
   private appendMessage(

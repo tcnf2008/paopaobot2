@@ -223,6 +223,14 @@ type QueryLoopOptions = {
     reason?: string;
     expectedOutput?: string;
     acceptanceCriteria?: string[];
+    metadata?: {
+      memoryExtraction?: {
+        sourceSessionId: string;
+        location: import("../memory/types.ts").MemoryLocation;
+        latestSequenceNo: number;
+        memoryRoot: string;
+      };
+    };
   }) => Promise<{
     childSessionId: string;
     taskId: string;
@@ -938,9 +946,7 @@ export class QueryLoop {
       messages
     });
     const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
-      issues: repaired.issues,
-      recentToolResultCount: 2,
-      toolResultCharBudget: 800
+      issues: repaired.issues
     });
 
     let content: string | null = null;
@@ -1910,19 +1916,23 @@ export class QueryLoop {
         "Session memory background update failed"
       );
     });
-    const extraction = this.options.memoryExtractionPipeline.extractFromSession({
-      workspace,
-      session: updatedSession,
-      messages: finalMessages,
-      agentType: updatedSession.kind === "sidechain"
-        ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
-        : null
-    }).catch((error) => {
-      this.options.logger.warn(
-        { err: error, sessionId: updatedSession.id },
-        "Memory extraction background update failed"
-      );
-    });
+    const shouldRunMemoryExtraction = agentType !== "memory-extractor";
+    const extraction = shouldRunMemoryExtraction
+      ? this.options.memoryExtractionPipeline.extractFromSession({
+          workspace,
+          session: updatedSession,
+          messages: finalMessages,
+          agentType: updatedSession.kind === "sidechain"
+            ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+            : null,
+          spawnSubagent: this.options.spawnSubagent
+        }).catch((error) => {
+          this.options.logger.warn(
+            { err: error, sessionId: updatedSession.id },
+            "Memory extraction background update failed"
+          );
+        })
+      : Promise.resolve();
     void Promise.all([sessionMemoryUpdate, extraction])
       .then(() => this.options.autoDreamPipeline.runForSession({
         workspace,

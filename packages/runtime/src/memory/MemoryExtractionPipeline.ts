@@ -1,26 +1,80 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { Logger } from "pino";
 import type { SessionSnapshot, TranscriptMessageSnapshot, WorkspaceSnapshot } from "@paopao/shared";
-import { ModelGateway } from "../model/gateway.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
+import { MemoryExtractionCursorStore } from "./MemoryExtractionCursorStore.ts";
+import { buildMemoryExtractionTaskPrompt } from "../planning/memoryExtractionPrompt.ts";
 import { normalizeTranscriptForModel } from "../session/messageProtocol.ts";
 import { repairTranscriptForRuntime } from "../session/transcriptProtocol.ts";
-import { buildMemoryExtractionPrompt, parseMemoryProposals } from "../planning/memoryExtractionPrompt.ts";
-import { StorageLayout } from "../persistence/storageLayout.ts";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
-import type { MemoryConsolidationPipeline } from "./MemoryConsolidationPipeline.ts";
 import type { MemoryLocation } from "./types.ts";
-import type { ModelTextGenerationPurpose } from "../model/gateway.ts";
-import { MemoryExtractionCursorStore } from "./MemoryExtractionCursorStore.ts";
+import type { TaskStore } from "../persistence/TaskStore.ts";
+import type { SubagentStore } from "../persistence/SubagentStore.ts";
+import type { StorageLayout } from "../persistence/storageLayout.ts";
+
+type SpawnSubagentInput = {
+  workspace: WorkspaceSnapshot;
+  parentSession: SessionSnapshot;
+  delegationPrompt: string;
+  taskPrompt: string;
+  title?: string;
+  agentType: string;
+  contextMode: "none" | "summary" | "recent" | "fork";
+  executionMode: "sync" | "background";
+  reason?: string;
+  expectedOutput?: string;
+  acceptanceCriteria?: string[];
+  metadata?: {
+    memoryExtraction?: {
+      sourceSessionId: string;
+      location: MemoryLocation;
+      latestSequenceNo: number;
+      memoryRoot: string;
+    };
+  };
+};
+
+type SpawnSubagentResult = {
+  childSessionId: string;
+  taskId: string;
+  summary: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+};
 
 type MemoryExtractionPipelineOptions = {
-  modelGateway: ModelGateway;
   memoryStore: MemoryStore;
   memoryExtractionCursorStore: MemoryExtractionCursorStore;
-  memoryConsolidationPipeline: MemoryConsolidationPipeline;
+  taskStore: TaskStore;
+  subagentStore: SubagentStore;
   storageLayout: StorageLayout;
   logger: Logger;
 };
+
+function getLocationKey(rootPath: string, location: MemoryLocation): string {
+  return `${rootPath}::${location.scope}::${location.agentType ?? ""}`;
+}
+
+function renderTargetLabel(location: MemoryLocation): string {
+  if (location.scope === "agent") {
+    return `agent:${location.agentType ?? "unknown"}`;
+  }
+  return location.scope;
+}
+
+function resolveMemoryRoot(
+  storageLayout: StorageLayout,
+  workspaceRoot: string,
+  location: MemoryLocation
+): string {
+  if (location.scope === "agent") {
+    return storageLayout.getAgentMemoryDir(workspaceRoot, location.agentType ?? "default");
+  }
+  if (location.scope === "global") {
+    return storageLayout.getGlobalMemoryDir();
+  }
+  return storageLayout.getMemoryDir(workspaceRoot);
+}
 
 export class MemoryExtractionPipeline {
   constructor(private readonly options: MemoryExtractionPipelineOptions) {}
@@ -30,24 +84,29 @@ export class MemoryExtractionPipeline {
     session: SessionSnapshot;
     messages: TranscriptMessageSnapshot[];
     agentType?: string | null;
+    spawnSubagent: (input: SpawnSubagentInput) => Promise<SpawnSubagentResult>;
   }): Promise<void> {
     const minMessages = input.session.kind === "sidechain" ? 2 : 4;
     const locations = this.resolveLocations(input.session, input.agentType);
     for (const location of locations) {
+      const memoryRoot = resolveMemoryRoot(this.options.storageLayout, input.workspace.rootPath, location);
+      fs.mkdirSync(memoryRoot, { recursive: true });
       const cursor = this.options.memoryExtractionCursorStore.getCursor(
         input.workspace.rootPath,
         input.session.id,
         location
       );
       const messagesSinceCursor = input.messages.filter((message) => message.sequenceNo > cursor);
-      if (messagesSinceCursor.length < minMessages) {
+      if (messagesSinceCursor.length === 0) {
         continue;
       }
+
       const latestSequenceNo = messagesSinceCursor.at(-1)?.sequenceNo ?? 0;
       if (latestSequenceNo <= cursor) {
         continue;
       }
-      if (this.containsExplicitMemoryWrite(messagesSinceCursor)) {
+
+      if (this.containsExplicitMemoryWrite(messagesSinceCursor, memoryRoot)) {
         this.options.memoryExtractionCursorStore.setCursor(
           input.workspace.rootPath,
           input.session.id,
@@ -66,80 +125,123 @@ export class MemoryExtractionPipeline {
         recentToolResultCount: 2,
         toolResultCharBudget: 800
       });
-      const extracted = await this.extractToLocation(
-        input.workspace,
-        input.session,
-        normalized.messages,
-        location
+
+      if (normalized.messages.length < minMessages) {
+        continue;
+      }
+
+      if (this.hasRunningExtraction(input.workspace.rootPath, input.session.id, location)) {
+        continue;
+      }
+
+      const existingManifest = this.options.memoryStore.readIndex(input.workspace.rootPath, location) ?? "";
+      const existingMemories = this.options.memoryStore.listMemories(input.workspace.rootPath, location);
+      const agentDefinition = location.scope === "agent" && location.agentType
+        ? getAgentDefinition(location.agentType)
+        : null;
+
+      const taskPrompt = buildMemoryExtractionTaskPrompt({
+        sessionId: input.session.id,
+        latestSequenceNo,
+        memoryRoot,
+        existingManifest,
+        existingMemories,
+        messages: normalized.messages,
+        target: location.scope === "agent"
+          ? {
+              scope: "agent",
+              agentType: agentDefinition?.agentType ?? location.agentType ?? "unknown",
+              whenToUse: agentDefinition?.whenToUse
+            }
+          : location
+      });
+
+      this.options.memoryExtractionCursorStore.setCursor(
+        input.workspace.rootPath,
+        input.session.id,
+        location,
+        latestSequenceNo
       );
-      if (extracted) {
-        this.options.memoryExtractionCursorStore.setCursor(
-          input.workspace.rootPath,
-          input.session.id,
-          location,
-          latestSequenceNo
+
+      try {
+        const result = await input.spawnSubagent({
+          workspace: input.workspace,
+          parentSession: input.session,
+          delegationPrompt: `Extract durable ${renderTargetLabel(location)} memory.`,
+          taskPrompt,
+          title: location.scope === "agent"
+            ? `Memory extraction: ${renderTargetLabel(location)}`
+            : "Memory extraction: project",
+          agentType: "memory-extractor",
+          contextMode: "none",
+          executionMode: "background",
+          reason: "Background durable memory extraction after the session finished.",
+          expectedOutput: "Write or update only durable memory topic files and MEMORY.md, or no-op if nothing is durable.",
+          acceptanceCriteria: [
+            "Use Read, Grep, Glob, Write, and Edit against the memory directory only.",
+            "Write durable memory as topic files and keep MEMORY.md as the index.",
+            "Do not write temporary progress, one-off command output, or short-lived errors.",
+            "Do not call MemoryConsolidate."
+          ],
+          metadata: {
+            memoryExtraction: {
+              sourceSessionId: input.session.id,
+              location,
+              latestSequenceNo,
+              memoryRoot
+            }
+          }
+        });
+        this.options.logger.info(
+          {
+            sessionId: input.session.id,
+            workspaceId: input.workspace.id,
+            childSessionId: result.childSessionId,
+            taskId: result.taskId,
+            scope: location.scope,
+            agentType: location.agentType ?? null,
+            status: result.status
+          },
+          "Memory extraction subagent spawned"
+        );
+      } catch (error) {
+        this.options.logger.warn(
+          {
+            err: error,
+            sessionId: input.session.id,
+            workspaceId: input.workspace.id,
+            scope: location.scope,
+            agentType: location.agentType ?? null
+          },
+          "Memory extraction subagent failed to start"
         );
       }
     }
   }
 
-  private async extractToLocation(
-    workspace: WorkspaceSnapshot,
-    session: SessionSnapshot,
-    messages: ReturnType<typeof normalizeTranscriptForModel>["messages"],
+  private hasRunningExtraction(
+    rootPath: string,
+    sourceSessionId: string,
     location: MemoryLocation
-  ): Promise<boolean> {
-    const targetAgentType = location.scope === "agent" ? location.agentType : null;
-    if (location.scope === "agent" && !targetAgentType) {
-      return true;
-    }
-
-    const manifestPath = this.getManifestPath(workspace.rootPath, location, targetAgentType);
-    const existingManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf8") : "";
-
-    try {
-      const agentDefinition = targetAgentType
-        ? getAgentDefinition(targetAgentType)
-        : null;
-      const raw = await this.options.modelGateway.generateText({
-        workspaceRoot: workspace.rootPath,
-        sessionId: session.id,
-        purpose: this.getGenerationPurpose(location),
-        messages: [
-          ...buildMemoryExtractionPrompt({
-            messages,
-            existingManifest,
-            target: targetAgentType
-              ? {
-                  scope: "agent",
-                  agentType: agentDefinition?.agentType ?? targetAgentType,
-                  whenToUse: agentDefinition?.whenToUse
-                }
-              : this.getNonAgentTarget(location)
-          })
-        ],
-        maxOutputTokens: 2_048
-      });
-      const proposals = parseMemoryProposals(raw);
-      if (proposals.length === 0) {
-        return true;
+  ): boolean {
+    return this.options.taskStore.listTasks(rootPath).some((task) => {
+      if (task.kind !== "subagent" || task.status !== "running" || task.sessionId !== sourceSessionId) {
+        return false;
       }
-      this.options.memoryStore.applyProposals(workspace.rootPath, proposals, location);
-      this.options.memoryStore.consolidateIndex(workspace.rootPath, location);
-      await this.options.memoryConsolidationPipeline.consolidateLocation(workspace.rootPath, location);
-      return true;
-    } catch (error) {
-      this.options.logger.warn(
-        { err: error, sessionId: session.id, memoryScope: location.scope },
-        "Memory extraction failed"
-      );
-      return false;
-    }
-  }
-
-  private getGenerationPurpose(location: MemoryLocation): ModelTextGenerationPurpose | undefined {
-    void location;
-    return "memory_extract";
+      if (!task.childSessionId) {
+        return false;
+      }
+      const metadata = this.options.subagentStore.readMetadata(rootPath, task.sessionId, task.childSessionId);
+      const extraction = metadata?.memoryExtraction;
+      if (!extraction) {
+        return false;
+      }
+      if (extraction.sourceSessionId !== sourceSessionId) {
+        return false;
+      }
+      return extraction.location.scope === location.scope &&
+        (extraction.location.agentType ?? null) === (location.agentType ?? null);
+    });
   }
 
   private resolveLocations(
@@ -159,35 +261,40 @@ export class MemoryExtractionPipeline {
     }];
   }
 
-  private getManifestPath(
-    rootPath: string,
-    location: MemoryLocation,
-    targetAgentType: string | undefined | null
-  ): string {
-    if (targetAgentType) {
-      return this.options.storageLayout.getAgentMemoryIndexPath(rootPath, targetAgentType);
-    }
-    if (location.scope === "global") {
-      return this.options.storageLayout.getGlobalMemoryIndexPath();
-    }
-    return this.options.storageLayout.getMemoryIndexPath(rootPath);
+  private containsExplicitMemoryWrite(messages: TranscriptMessageSnapshot[], memoryRoot: string): boolean {
+    return messages.some((message) => {
+      const toolName = typeof message.contentJson?.toolName === "string"
+        ? message.contentJson.toolName
+        : null;
+      if (toolName === "MemoryWrite") {
+        return true;
+      }
+      if (message.role !== "assistant" || message.kind !== "tool_use") {
+        return false;
+      }
+      if (toolName !== "Write" && toolName !== "Edit") {
+        return false;
+      }
+
+      const input = message.contentJson?.input;
+      if (!input || typeof input !== "object") {
+        return false;
+      }
+      const filePath = (input as Record<string, unknown>).file_path;
+      if (typeof filePath !== "string" || !filePath.trim()) {
+        return false;
+      }
+
+      return this.isPathWithinMemoryRoot(filePath, memoryRoot);
+    });
   }
 
-  private getNonAgentTarget(location: MemoryLocation):
-    | { scope: "project" }
-    | { scope: "global" } {
-    if (location.scope === "global") {
-      return { scope: "global" };
-    }
-    return { scope: "project" };
-  }
-
-  private containsExplicitMemoryWrite(messages: TranscriptMessageSnapshot[]): boolean {
-    return messages.some(
-      (message) =>
-        message.role === "tool" &&
-        message.kind === "tool_result" &&
-        message.contentJson?.toolName === "MemoryWrite"
-    );
+  private isPathWithinMemoryRoot(filePath: string, memoryRoot: string): boolean {
+    const resolvedMemoryRoot = path.resolve(memoryRoot);
+    const resolvedFilePath = path.isAbsolute(filePath)
+      ? path.resolve(filePath)
+      : path.resolve(resolvedMemoryRoot, filePath);
+    const relative = path.relative(resolvedMemoryRoot, resolvedFilePath);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
   }
 }
