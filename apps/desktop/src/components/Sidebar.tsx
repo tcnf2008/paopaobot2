@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   closestCenter,
   DndContext,
@@ -20,6 +20,11 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { WorkspaceSidebarGroup } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
+import {
+  buildSidebarSessionTree,
+  collectSidebarAncestorSessionIds,
+  type SidebarSessionTreeNode
+} from "./sidebarSessionTree";
 
 type SidebarProps = {
   onOpenSettings: () => void;
@@ -53,6 +58,7 @@ type WorkspaceGroupItemProps = {
 };
 
 const VISIBLE_SESSION_COUNT = 10;
+const CHILD_SESSION_INDENT_PX = 18;
 
 function formatRelativeTime(value: string): string {
   const target = new Date(value).getTime();
@@ -115,6 +121,7 @@ function WorkspaceGroupItem({
   setPendingDeleteKey,
   setSessionMenuKey
 }: WorkspaceGroupItemProps) {
+  const [collapsedSessionIds, setCollapsedSessionIds] = useState<Record<string, boolean>>({});
   const {
     attributes,
     listeners,
@@ -127,10 +134,180 @@ function WorkspaceGroupItem({
   });
   const isActiveWorkspace = group.workspace.id === activeWorkspaceId;
   const isMenuOpen = menuWorkspaceId === group.workspace.id;
-  const visibleSessions = group.isOverflowExpanded
-    ? group.sessions
-    : group.sessions.slice(0, VISIBLE_SESSION_COUNT);
-  const hiddenCount = Math.max(0, group.sessions.length - visibleSessions.length);
+  const sessionTree = useMemo(() => buildSidebarSessionTree(group.sessions), [group.sessions]);
+  const visibleSessionNodes = group.isOverflowExpanded
+    ? sessionTree
+    : sessionTree.slice(0, VISIBLE_SESSION_COUNT);
+  const hiddenCount = Math.max(0, sessionTree.length - visibleSessionNodes.length);
+
+  useEffect(() => {
+    const ancestorIds = collectSidebarAncestorSessionIds(group.sessions, isActiveWorkspace ? activeSessionId : null);
+    if (ancestorIds.length === 0) {
+      return;
+    }
+
+    setCollapsedSessionIds((current) => {
+      let changed = false;
+      const nextState = { ...current };
+      for (const sessionId of ancestorIds) {
+        if (nextState[sessionId]) {
+          nextState[sessionId] = false;
+          changed = true;
+        }
+      }
+      return changed ? nextState : current;
+    });
+  }, [activeSessionId, group.sessions, isActiveWorkspace]);
+
+  function renderSessionNode(node: SidebarSessionTreeNode, depth = 0): React.ReactNode {
+    const item = node.session;
+    const deleteKey = `${group.workspace.id}:${item.id}`;
+    const sessionMenuKeyValue = `${group.workspace.id}:${item.id}`;
+    const isPendingDelete = pendingDeleteKey === deleteKey;
+    const isActiveSession = item.id === activeSessionId && group.workspace.id === activeWorkspaceId;
+    const isEditing = editingSessionKey === sessionMenuKeyValue;
+    const isSessionMenuOpen = sessionMenuKey === sessionMenuKeyValue;
+    const hasChildren = node.children.length > 0;
+    const isCollapsed = hasChildren ? collapsedSessionIds[item.id] !== false : false;
+    const hasActiveDescendant = hasChildren
+      ? node.children.some((child) => {
+          const stack = [child];
+          while (stack.length > 0) {
+            const current = stack.pop();
+            if (!current) {
+              continue;
+            }
+            if (current.session.id === activeSessionId) {
+              return true;
+            }
+            stack.push(...current.children);
+          }
+          return false;
+        })
+      : false;
+
+    return (
+      <React.Fragment key={item.id}>
+        <div
+          className={`session-row ${isActiveSession ? "active" : ""} ${hasActiveDescendant ? "branch-active" : ""} ${depth > 0 ? "child" : "root"}`}
+          style={{
+            marginLeft: `${depth * CHILD_SESSION_INDENT_PX}px`
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenuWorkspaceId(null);
+            setPendingDeleteKey(null);
+            setSessionMenuKey(isSessionMenuOpen ? null : sessionMenuKeyValue);
+          }}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              className={`session-tree-toggle ${isCollapsed ? "collapsed" : ""}`}
+              title={isCollapsed ? "展开子会话" : "收起子会话"}
+              aria-label={isCollapsed ? `展开 ${item.title} 的子会话` : `收起 ${item.title} 的子会话`}
+              onClick={() => {
+                setCollapsedSessionIds((current) => ({
+                  ...current,
+                  [item.id]: !isCollapsed
+                }));
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          ) : (
+            <span className="session-tree-spacer" aria-hidden="true" />
+          )}
+
+          {isEditing ? (
+            <div className="session-rename-form">
+              <div className="session-item-icon">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+              <input
+                autoFocus
+                className="session-rename-input"
+                value={editingTitle}
+                onChange={(event) => onRenameTitleChange(event.target.value)}
+                onBlur={() => {
+                  void onCommitRename(group.workspace.id, item.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void onCommitRename(group.workspace.id, item.id);
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    onCancelRename();
+                  }
+                }}
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="session-main-button"
+              onClick={() => onSelectSession(group.workspace.id, item.id)}
+            >
+              <div className="session-item-icon">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+              <div className="session-item-title">{item.title}</div>
+              {hasChildren ? <div className="session-child-count">{node.children.length}</div> : null}
+              {item.messageCount > 0 ? (
+                <div className="session-item-badge">{item.messageCount}</div>
+              ) : null}
+            </button>
+          )}
+
+          <div className="session-actions">
+            <span className={`session-time ${isPendingDelete ? "hidden" : ""}`}>
+              {formatRelativeTime(item.updatedAt)}
+            </span>
+            {isSessionMenuOpen ? (
+              <div className="session-menu" ref={menuRef}>
+                <button
+                  type="button"
+                  className="workspace-menu-item"
+                  onClick={() => {
+                    setSessionMenuKey(null);
+                    onBeginRename(group.workspace.id, item.id, item.title);
+                  }}
+                >
+                  重命名
+                </button>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
+              title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
+              onClick={async () => {
+                setSessionMenuKey(null);
+                if (!isPendingDelete) {
+                  setPendingDeleteKey(deleteKey);
+                  return;
+                }
+                setPendingDeleteKey(null);
+                await onDeleteSession(group.workspace.id, item.id);
+              }}
+            >
+              {isPendingDelete ? "确认" : "删"}
+            </button>
+          </div>
+        </div>
+
+        {hasChildren && !isCollapsed ? node.children.map((child) => renderSessionNode(child, depth + 1)) : null}
+      </React.Fragment>
+    );
+  }
 
   return (
     <section
@@ -245,108 +422,7 @@ function WorkspaceGroupItem({
 
       {!group.isCollapsed ? (
         <div className="workspace-session-list">
-          {visibleSessions.map((item) => {
-            const deleteKey = `${group.workspace.id}:${item.id}`;
-            const sessionMenuKeyValue = `${group.workspace.id}:${item.id}`;
-            const isPendingDelete = pendingDeleteKey === deleteKey;
-            const isActiveSession = item.id === activeSessionId && group.workspace.id === activeWorkspaceId;
-            const isEditing = editingSessionKey === sessionMenuKeyValue;
-            const isSessionMenuOpen = sessionMenuKey === sessionMenuKeyValue;
-
-            return (
-              <div
-                key={item.id}
-                className={`session-row ${isActiveSession ? "active" : ""}`}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setMenuWorkspaceId(null);
-                  setPendingDeleteKey(null);
-                  setSessionMenuKey(isSessionMenuOpen ? null : sessionMenuKeyValue);
-                }}
-              >
-                {isEditing ? (
-                  <div className="session-rename-form">
-                    <div className="session-item-icon">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                      </svg>
-                    </div>
-                    <input
-                      autoFocus
-                      className="session-rename-input"
-                      value={editingTitle}
-                      onChange={(event) => onRenameTitleChange(event.target.value)}
-                      onBlur={() => {
-                        void onCommitRename(group.workspace.id, item.id);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void onCommitRename(group.workspace.id, item.id);
-                        }
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          onCancelRename();
-                        }
-                      }}
-                    />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="session-main-button"
-                    onClick={() => onSelectSession(group.workspace.id, item.id)}
-                  >
-                    <div className="session-item-icon">
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                      </svg>
-                    </div>
-                    <div className="session-item-title">{item.title}</div>
-                    {item.messageCount > 0 ? (
-                      <div className="session-item-badge">{item.messageCount}</div>
-                    ) : null}
-                  </button>
-                )}
-
-                <div className="session-actions">
-                  <span className={`session-time ${isPendingDelete ? "hidden" : ""}`}>
-                    {formatRelativeTime(item.updatedAt)}
-                  </span>
-                  {isSessionMenuOpen ? (
-                    <div className="session-menu" ref={menuRef}>
-                      <button
-                        type="button"
-                        className="workspace-menu-item"
-                        onClick={() => {
-                          setSessionMenuKey(null);
-                          onBeginRename(group.workspace.id, item.id, item.title);
-                        }}
-                      >
-                        重命名
-                      </button>
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className={`session-delete-button ${isPendingDelete ? "confirm" : ""}`}
-                    title={isPendingDelete ? "再次点击确认删除" : "删除会话"}
-                    onClick={async () => {
-                      setSessionMenuKey(null);
-                      if (!isPendingDelete) {
-                        setPendingDeleteKey(deleteKey);
-                        return;
-                      }
-                      setPendingDeleteKey(null);
-                      await onDeleteSession(group.workspace.id, item.id);
-                    }}
-                  >
-                    {isPendingDelete ? "确认" : "删"}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+          {visibleSessionNodes.map((node) => renderSessionNode(node))}
 
           {hiddenCount > 0 ? (
             <button

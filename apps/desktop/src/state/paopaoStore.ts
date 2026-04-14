@@ -572,8 +572,7 @@ class PaopaoStore {
 
       try {
         const result = await window.paopao.createSession({
-          workspaceId: targetWorkspaceId,
-          parentSessionId: targetWorkspaceId === this.state.workspace?.id ? this.state.session?.id ?? null : null
+          workspaceId: targetWorkspaceId
         });
         this.hydrateAppState(result);
       } catch (error) {

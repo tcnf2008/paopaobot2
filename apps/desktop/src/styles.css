@@ -1028,6 +1028,46 @@ textarea {
   box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
+.session-row.branch-active:not(.active) {
+  background: rgba(39, 94, 155, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(88, 166, 255, 0.18);
+}
+
+.session-row.child::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: rgba(100, 116, 139, 0.28);
+}
+
+.session-tree-toggle,
+.session-tree-spacer {
+  flex-shrink: 0;
+  width: 18px;
+}
+
+.session-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.session-tree-toggle:hover {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text-secondary);
+}
+
+.session-tree-toggle:not(.collapsed) svg {
+  transform: rotate(90deg);
+}
+
 .session-main-button {
   display: flex;
   align-items: center;
@@ -1068,6 +1108,7 @@ textarea {
   align-items: center;
   justify-content: flex-end;
   margin-right: 4px;
+  gap: 4px;
 }
 
 .session-time {
@@ -1123,6 +1164,20 @@ textarea {
 
 .session-overflow-button:hover {
   background: rgba(68, 199, 245, 0.12);
+}
+
+.session-child-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(71, 85, 105, 0.36);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1;
 }
 
 .settings-backdrop {
