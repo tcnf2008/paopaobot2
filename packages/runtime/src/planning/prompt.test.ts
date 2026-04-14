@@ -52,6 +52,7 @@ test("buildQueryTurnPrompt includes browser automation guidance when browser too
   });
 
   assert.match(prompt.systemPrompt, /# 浏览器自动化策略/);
+  assert.match(prompt.systemPrompt, /当用户只是要读取公开网页内容、首页摘要、正文或链接列表时/);
   assert.match(prompt.systemPrompt, /先用 BrowserInspect 理解当前页面，再做 BrowserAction/);
 });
 

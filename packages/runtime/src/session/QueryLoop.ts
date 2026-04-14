@@ -49,7 +49,8 @@ import type {
   SubagentExecutionMode,
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
-import { planToolPrompt } from "../tooling/registry.ts";
+import { createToolPlanFromInput, planToolPrompt } from "../tooling/registry.ts";
+import type { ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
@@ -240,6 +241,54 @@ type RunInput = {
   resumeReason?: QueryLoopResumeReason;
   signal?: AbortSignal;
 };
+
+const CONTENT_FETCH_VERB_RE = /拉取|抓取|获取|读取|提取|总结|概括|整理|查看/u;
+const CONTENT_FETCH_TARGET_RE = /网页|网站|页面|首页|主页|内容|正文|文章|文档/u;
+const BROWSER_INTERACTION_INTENT_RE =
+  /打开|点击|登录|输入|填写|提交|滚动|截图|浏览器|操作|交互|表单|按键|选择/u;
+const HOMEPAGE_HINT_RE = /首页|主页|官网/u;
+
+export function inferWebFetchExtractionMode(
+  url: string,
+  prompt: string
+): "article" | "portal" {
+  if (HOMEPAGE_HINT_RE.test(prompt)) {
+    return "portal";
+  }
+
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname.trim();
+    if (!pathname || pathname === "/") {
+      return "portal";
+    }
+  } catch {
+    // Ignore malformed URLs here and let tool normalization surface the real error.
+  }
+
+  return "article";
+}
+
+export function shouldRewriteBrowserOpenToWebFetch(plan: ToolCallPlan, prompt: string): boolean {
+  if (plan.toolName !== "BrowserOpen") {
+    return false;
+  }
+
+  const url = typeof plan.input.url === "string" ? plan.input.url : null;
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return false;
+  }
+
+  const normalizedPrompt = prompt.replace(/\s+/g, "");
+  if (BROWSER_INTERACTION_INTENT_RE.test(normalizedPrompt)) {
+    return false;
+  }
+
+  return (
+    CONTENT_FETCH_VERB_RE.test(normalizedPrompt) &&
+    CONTENT_FETCH_TARGET_RE.test(normalizedPrompt)
+  );
+}
 
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
@@ -519,7 +568,9 @@ export class QueryLoop {
               })
               : null,
           lastUserPrompt: input.initialUserPrompt,
-          iterationNo: iteration
+          iterationNo: iteration,
+          workspaceRoot: input.workspace.rootPath,
+          accessPermission: appSettings.accessPermission
         });
 
         if (evaluation.transition === "continue_with_tool") {
@@ -1050,10 +1101,12 @@ export class QueryLoop {
           continue;
         }
 
+        const rewrittenPlan = this.rewriteToolPlanIfNeeded(plan, input);
+
         operations.push({
           type: "tool_execution",
           execution: {
-            plan,
+            plan: rewrittenPlan,
             toolCallId:
               block.toolCallId ??
               decision.toolCalls?.[block.toolCallIndex]?.id ??
@@ -1111,7 +1164,7 @@ export class QueryLoop {
     const operations: QueryLoopTurnOperation[] = plannedToolCalls.map((plannedToolCall, index) => ({
       type: "tool_execution",
       execution: {
-        plan: plannedToolCall.plan,
+        plan: this.rewriteToolPlanIfNeeded(plannedToolCall.plan, input),
         toolCallId:
           toolCalls[plannedToolCall.toolCallIndex]?.id ??
           (plannedToolCall.toolCallIndex === 0 && decision.toolCallId ? decision.toolCallId : null) ??
@@ -1132,6 +1185,32 @@ export class QueryLoop {
     }
 
     return operations;
+  }
+
+  private rewriteToolPlanIfNeeded(
+    plan: ToolCallPlan,
+    input: Pick<EvaluateTurnInput, "lastUserPrompt" | "workspaceRoot" | "accessPermission">
+  ): ToolCallPlan {
+    if (!shouldRewriteBrowserOpenToWebFetch(plan, input.lastUserPrompt)) {
+      return plan;
+    }
+
+    const url = typeof plan.input.url === "string" ? plan.input.url : null;
+    if (!url) {
+      return plan;
+    }
+
+    return createToolPlanFromInput(
+      "WebFetch",
+      {
+        url,
+        extraction_mode: inferWebFetchExtractionMode(url, input.lastUserPrompt)
+      },
+      {
+        workspaceRoot: input.workspaceRoot,
+        accessPermission: input.accessPermission
+      }
+    );
   }
 
   private buildAssistantResponseText(input: EvaluateTurnInput): string {

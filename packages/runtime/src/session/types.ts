@@ -80,4 +80,6 @@ export type EvaluateTurnInput = {
   fallbackPlan: ToolCallPlan | null;
   lastUserPrompt: string;
   iterationNo: number;
+  workspaceRoot: string;
+  accessPermission: import("@paopao/shared").AppAccessPermission;
 };

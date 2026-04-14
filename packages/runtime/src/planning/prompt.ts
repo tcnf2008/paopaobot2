@@ -260,6 +260,7 @@ function buildBrowserAutomationOverlay(toolNames: string[]): string | null {
   return [
     "# 浏览器自动化策略",
     "- 只有当任务需要真实页面交互、登录态、动态页面、表单提交、点击或截图时，才使用 Browser tools。",
+    "- 当用户只是要读取公开网页内容、首页摘要、正文或链接列表时，不要先开浏览器；优先使用 WebFetch，首页/门户页优先 portal。",
     "- 一旦打开了 browser session，优先复用当前 live page，而不是每轮重新打开页面。",
     "- 先用 BrowserInspect 理解当前页面，再做 BrowserAction。",
     "- 对高风险外部副作用操作保持克制，例如真正提交表单、发消息、创建记录或删除内容。",
