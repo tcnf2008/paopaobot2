@@ -218,3 +218,23 @@ export function ensureExistingDirectory(absolutePath: string): void {
     throw new Error(`Path is not a directory: ${absolutePath}`);
   }
 }
+
+export function ensureExistingFileOrDirectory(
+  absolutePath: string
+): "file" | "directory" {
+  const stats = fs.statSync(absolutePath, { throwIfNoEntry: false });
+
+  if (!stats) {
+    throw new Error(`Path not found: ${absolutePath}`);
+  }
+
+  if (stats.isFile()) {
+    return "file";
+  }
+
+  if (stats.isDirectory()) {
+    return "directory";
+  }
+
+  throw new Error(`Path is neither a file nor a directory: ${absolutePath}`);
+}

@@ -8,7 +8,7 @@ import {
   coerceOptionalInteger,
   coerceOptionalString,
   coerceRequiredString,
-  ensureExistingDirectory,
+  ensureExistingFileOrDirectory,
   ensurePathInsideWorkspace,
   parseOptionalInt,
   tokenizeArgs,
@@ -84,9 +84,13 @@ function buildSearchRegExp(pattern: string, ignoreCase: boolean, multiline: bool
 
 async function grepWithFallback(
   input: GrepToolInput,
-  searchRoot: string
+  searchTarget: string,
+  searchTargetKind: "file" | "directory"
 ): Promise<string> {
-  const candidateFiles = (await listFilesRecursively(searchRoot)).filter((filePath) => {
+  const allCandidateFiles = searchTargetKind === "file"
+    ? [searchTarget]
+    : await listFilesRecursively(searchTarget);
+  const candidateFiles = allCandidateFiles.filter((filePath) => {
     if (!matchesTypeFilter(filePath, input.type)) {
       return false;
     }
@@ -95,7 +99,9 @@ async function grepWithFallback(
       return true;
     }
 
-    const relativePath = path.relative(searchRoot, filePath);
+    const relativePath = searchTargetKind === "file"
+      ? path.basename(filePath)
+      : path.relative(searchTarget, filePath);
     return matchesGlobPattern(relativePath, input.glob);
   });
 
@@ -391,7 +397,7 @@ export const GrepTool = buildTool({
     }
 
     if (input.path) {
-      ensureExistingDirectory(input.path);
+      ensureExistingFileOrDirectory(input.path);
     }
 
     return input;
@@ -449,10 +455,13 @@ export const GrepTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
-    const searchRoot = input.path ?? context.workspaceRoot;
-    ensureExistingDirectory(searchRoot);
+    const searchTarget = input.path ?? context.workspaceRoot;
+    const searchTargetKind = ensureExistingFileOrDirectory(searchTarget);
 
     const args: string[] = ["--color", "never"];
+    if (searchTargetKind === "file") {
+      args.push("--with-filename");
+    }
     if (input.output_mode === "files_with_matches") {
       args.push("--files-with-matches");
     } else if (input.output_mode === "count") {
@@ -483,7 +492,7 @@ export const GrepTool = buildTool({
     if (input.multiline) {
       args.push("--multiline");
     }
-    args.push(input.pattern, searchRoot);
+    args.push(input.pattern, searchTarget);
 
     let stdout = "";
 
@@ -498,7 +507,7 @@ export const GrepTool = buildTool({
       if (failure.code === 1) {
         stdout = failure.stdout ?? "";
       } else {
-        stdout = await grepWithFallback(input, searchRoot);
+        stdout = await grepWithFallback(input, searchTarget, searchTargetKind);
       }
     }
 
