@@ -186,6 +186,10 @@ export class StorageLayout {
     return path.join(this.getMemoryDir(rootPath), "MEMORY.md");
   }
 
+  getProjectMemorySchemaPath(rootPath: string): string {
+    return path.join(this.getMemoryDir(rootPath), ".memory-schema.json");
+  }
+
   getMemoryTopicPath(rootPath: string, slug: string): string {
     return path.join(this.getMemoryDir(rootPath), `${slug}.md`);
   }

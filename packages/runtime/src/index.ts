@@ -1004,6 +1004,17 @@ export class PaopaoRuntime {
 
   openWorkspace(rootPath: string): OpenWorkspaceResult {
     const normalizedRootPath = path.resolve(rootPath);
+    const memoryMigration = this.memoryStore.migrateProjectMemoryToV2(normalizedRootPath);
+    if (memoryMigration.migrated) {
+      this.logger.info(
+        {
+          rootPath: normalizedRootPath,
+          migratedTopicCount: memoryMigration.migratedTopicCount,
+          schemaVersion: memoryMigration.schemaVersion
+        },
+        "Workspace project memory migrated to v2"
+      );
+    }
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
     const workspaceCache = this.ensureWorkspaceCache(normalizedRootPath);
     const currentSession =

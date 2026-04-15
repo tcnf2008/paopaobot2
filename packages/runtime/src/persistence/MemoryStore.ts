@@ -11,17 +11,32 @@ import type {
 import { assertMemoryDurable } from "../memory/MemoryDurabilityGuard.ts";
 
 const INDEX_NAME = "MEMORY.md";
-const MEMORY_TYPES = new Set<MemoryType>(["fact", "feedback", "reference", "strategy"]);
+const MEMORY_TYPES = new Set<MemoryType>([
+  "fact",
+  "feedback",
+  "reference",
+  "strategy",
+  "user",
+  "project"
+]);
 const MAX_TOPIC_CONTENT_CHARS = 24_000;
 const MAX_INDEX_CHARS = 25_000;
 const MAX_CORE_CHARS = 2_000;
 const MAX_MEMORY_MAP_CHARS = 1_200;
+const MAX_PROJECT_INDEX_LINE_CHARS = 150;
 const MEMORY_MAP_ITEM_LIMIT = 8;
 const CORE_ITEM_LIMIT = 6;
+const PROJECT_MEMORY_SCHEMA_VERSION = 2;
 
 type MemoryStoreOptions = {
   nowIso: () => string;
   storageLayout: StorageLayout;
+};
+
+type ProjectMemorySchemaMarker = {
+  scope: "project";
+  version: number;
+  updatedAt: string;
 };
 
 function normalizeSlug(value: string): string {
@@ -190,6 +205,12 @@ function getManifestHeader(location: MemoryLocation): string {
 }
 
 function getMemoryUsageHint(memory: MemoryTopic): string {
+  if (memory.type === "user") {
+    return "Read when adapting collaboration style or explanation depth for this user.";
+  }
+  if (memory.type === "project") {
+    return "Read when making workspace-level decisions that depend on durable project context.";
+  }
   if (memory.type === "reference") {
     return "Read when implementing against this reference again.";
   }
@@ -200,6 +221,50 @@ function getMemoryUsageHint(memory: MemoryTopic): string {
     return "Read when choosing an execution strategy for similar work.";
   }
   return "Read when touching this convention or stable fact again.";
+}
+
+function getDefaultMemoryType(location: MemoryLocation): MemoryType {
+  return location.scope === "project" ? "project" : "fact";
+}
+
+function inferProjectV2Type(topic: Pick<MemoryTopic, "type" | "title" | "description" | "content">): MemoryType {
+  if (
+    topic.type === "user" ||
+    topic.type === "feedback" ||
+    topic.type === "project" ||
+    topic.type === "reference"
+  ) {
+    return topic.type;
+  }
+
+  if (topic.type === "fact") {
+    return "project";
+  }
+
+  if (topic.type === "strategy") {
+    const text = [topic.title, topic.description, topic.content].join("\n").toLowerCase();
+    const feedbackSignals = [
+      /\bprefer\b/,
+      /\bavoid\b/,
+      /\bshould\b/,
+      /\bdo not\b/,
+      /\bdon't\b/,
+      /\balways\b/,
+      /\bnever\b/,
+      /\bhow to apply\b/,
+      /\bwhy:\b/,
+      /\bworkflow\b/,
+      /\bpolicy\b/,
+      /\btesting\b/,
+      /用户/,
+      /偏好/,
+      /避免/,
+      /规则/
+    ];
+    return feedbackSignals.some((pattern) => pattern.test(text)) ? "feedback" : "project";
+  }
+
+  return "project";
 }
 
 function buildDerivedCoreLines(memories: MemoryTopic[]): string[] {
@@ -238,12 +303,34 @@ function buildMemoryMapLines(memories: MemoryTopic[]): string[] {
     });
 }
 
+function buildProjectIndexLines(memories: MemoryTopic[]): string[] {
+  return sortMemoriesForManifest(memories).map((memory) => {
+    const hook = normalizeInlineText(
+      memory.description || getFirstMeaningfulLine(memory.content) || memory.type,
+      96
+    );
+    return truncateWithEllipsis(
+      `- [${memory.title}](${memory.slug}.md) - ${hook || memory.type}`,
+      MAX_PROJECT_INDEX_LINE_CHARS
+    );
+  });
+}
+
 function buildManifest(
   existingManifest: string,
   memories: MemoryTopic[],
   location: MemoryLocation,
   input?: { coreBody?: string | null }
 ): string {
+  if (location.scope === "project") {
+    return [
+      getManifestHeader(location),
+      "",
+      fitLines(buildProjectIndexLines(memories), MAX_INDEX_CHARS - 32, "- None yet."),
+      ""
+    ].join("\n").slice(0, MAX_INDEX_CHARS);
+  }
+
   const preservedCore = extractMarkdownSection(existingManifest, "Core");
   const explicitCore = input?.coreBody?.trim() || null;
   const coreLines = explicitCore
@@ -300,6 +387,10 @@ export class MemoryStore {
       return this.options.storageLayout.getGlobalMemoryIndexPath();
     }
     return this.options.storageLayout.getMemoryIndexPath(rootPath);
+  }
+
+  getProjectSchemaPath(rootPath: string): string {
+    return this.options.storageLayout.getProjectMemorySchemaPath(rootPath);
   }
 
   private getTopicPath(
@@ -408,7 +499,9 @@ export class MemoryStore {
   private readTopicFile(filePath: string, location: MemoryLocation): MemoryTopic {
     const { metadata, content } = parseFrontmatter(fs.readFileSync(filePath, "utf8"));
     const slug = path.basename(filePath, ".md");
-    const type = MEMORY_TYPES.has(metadata.type as MemoryType) ? (metadata.type as MemoryType) : "fact";
+    const type = MEMORY_TYPES.has(metadata.type as MemoryType)
+      ? (metadata.type as MemoryType)
+      : getDefaultMemoryType(location);
     return {
       slug,
       title: metadata.title || slug,
@@ -420,6 +513,39 @@ export class MemoryStore {
       scope: location.scope,
       agentType: location.scope === "agent" ? validateAgentType(location.agentType) : null
     };
+  }
+
+  private readProjectSchemaMarker(rootPath: string): ProjectMemorySchemaMarker | null {
+    const schemaPath = this.getProjectSchemaPath(rootPath);
+    if (!fs.existsSync(schemaPath)) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as Partial<ProjectMemorySchemaMarker>;
+      if (parsed.scope !== "project" || typeof parsed.version !== "number") {
+        return null;
+      }
+      return {
+        scope: "project",
+        version: parsed.version,
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : this.options.nowIso()
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeProjectSchemaMarker(rootPath: string, version = PROJECT_MEMORY_SCHEMA_VERSION): void {
+    const schemaPath = this.getProjectSchemaPath(rootPath);
+    this.options.storageLayout.ensureDir(schemaPath);
+    const marker: ProjectMemorySchemaMarker = {
+      scope: "project",
+      version,
+      updatedAt: this.options.nowIso()
+    };
+    fs.writeFileSync(`${schemaPath}.tmp`, `${JSON.stringify(marker, null, 2)}\n`, "utf8");
+    fs.renameSync(`${schemaPath}.tmp`, schemaPath);
   }
 
   private listTopicFilesFromDir(dir: string, location: MemoryLocation): MemoryTopic[] {
@@ -461,6 +587,78 @@ export class MemoryStore {
     this.options.storageLayout.ensureDir(indexPath);
     const initialContent = buildManifest("", [], location);
     fs.writeFileSync(indexPath, initialContent, "utf8");
+  }
+
+  migrateProjectMemoryToV2(rootPath: string): {
+    migrated: boolean;
+    migratedTopicCount: number;
+    schemaVersion: number;
+  } {
+    const location: MemoryLocation = { scope: "project" };
+    const existingMarker = this.readProjectSchemaMarker(rootPath);
+    if (existingMarker?.version === PROJECT_MEMORY_SCHEMA_VERSION) {
+      return {
+        migrated: false,
+        migratedTopicCount: 0,
+        schemaVersion: PROJECT_MEMORY_SCHEMA_VERSION
+      };
+    }
+    const projectDir = this.getDir(rootPath, location);
+    if (!fs.existsSync(projectDir)) {
+      this.writeProjectSchemaMarker(rootPath);
+      return {
+        migrated: existingMarker?.version !== PROJECT_MEMORY_SCHEMA_VERSION,
+        migratedTopicCount: 0,
+        schemaVersion: PROJECT_MEMORY_SCHEMA_VERSION
+      };
+    }
+
+    const memories = this.listMemories(rootPath, location);
+    let migratedTopicCount = 0;
+
+    for (const memory of memories) {
+      const nextType = inferProjectV2Type(memory);
+      if (memory.type === nextType) {
+        continue;
+      }
+
+      const updatedAt = this.options.nowIso();
+      fs.writeFileSync(
+        `${memory.filePath}.tmp`,
+        buildTopicFile({
+          title: memory.title,
+          description: memory.description,
+          type: nextType,
+          updatedAt,
+          content: memory.content.slice(0, MAX_TOPIC_CONTENT_CHARS)
+        }),
+        "utf8"
+      );
+      fs.renameSync(`${memory.filePath}.tmp`, memory.filePath);
+      migratedTopicCount += 1;
+      this.recordConsolidationEvent(rootPath, location, {
+        action: "workspace_memory_v2_topic_migrated",
+        slug: memory.slug,
+        previousType: memory.type,
+        nextType
+      });
+    }
+
+    this.rewriteManifest(rootPath, location, {
+      action: "workspace_memory_v2_manifest_rebuilt"
+    });
+    this.writeProjectSchemaMarker(rootPath);
+    this.recordConsolidationEvent(rootPath, location, {
+      action: "workspace_memory_v2_migration_completed",
+      migratedTopicCount,
+      schemaVersion: PROJECT_MEMORY_SCHEMA_VERSION
+    });
+
+    return {
+      migrated: existingMarker?.version !== PROJECT_MEMORY_SCHEMA_VERSION || migratedTopicCount > 0,
+      migratedTopicCount,
+      schemaVersion: PROJECT_MEMORY_SCHEMA_VERSION
+    };
   }
 
   readIndex(rootPath: string, location: MemoryLocation = { scope: "project" }): string | null {
@@ -635,7 +833,7 @@ export class MemoryStore {
           slug: normalizeSlug(proposal.slug),
           title: proposal.title.trim() || existing?.title || proposal.slug,
           description: proposal.description.trim() || existing?.description || "",
-          type: existing?.type ?? "fact",
+          type: proposal.type ?? existing?.type ?? getDefaultMemoryType(location),
           content: proposal.content.trim(),
           source
         });
@@ -654,7 +852,10 @@ export class MemoryStore {
       const sourceTopics = proposal.sourceSlugs
         .map((slug) => this.readMemory(rootPath, slug, location))
         .filter((memory): memory is MemoryTopic => Boolean(memory));
-      const inferredType = targetExisting?.type ?? sourceTopics[0]?.type ?? "fact";
+      const inferredType = proposal.type
+        ?? targetExisting?.type
+        ?? sourceTopics[0]?.type
+        ?? getDefaultMemoryType(location);
       const merged = this.writeMemoryFile(rootPath, location, {
         slug: normalizedTargetSlug,
         title: proposal.title.trim() || targetExisting?.title || normalizedTargetSlug,

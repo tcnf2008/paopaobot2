@@ -14,7 +14,7 @@ function describeTarget(target: MemoryExtractionTarget): string {
 }
 
 function buildMemoryExtractionSystemPrompt(target: MemoryExtractionTarget): string {
-  const lines = [
+  const lines: string[] = [
     "You are a background memory extractor.",
     "Only return valid JSON when you are asked for proposals.",
     "Do not save temporary task progress, one-off command output, short-lived errors, secrets, or source facts that are already obvious from the repository."
@@ -29,7 +29,7 @@ function buildMemoryExtractionSystemPrompt(target: MemoryExtractionTarget): stri
   } else if (target.scope === "agent") {
     lines.push(
       `Target agent memory: agent:${target.agentType}.`,
-      target.whenToUse ? `Agent fit: ${target.whenToUse}` : null,
+      ...(target.whenToUse ? [`Agent fit: ${target.whenToUse}`] : []),
       "Agent memory should keep only work patterns, preferences, feedback, and references that make this agent type better on future runs.",
       "Do not save general project facts unless they directly help this agent type next time."
     );
@@ -65,7 +65,11 @@ function renderTranscriptMessage(message: QueryProtocolMessage): string {
   if (text) {
     return `- ${role}: ${text.slice(0, 900)}`;
   }
-  if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+  if (
+    "tool_calls" in message &&
+    Array.isArray(message.tool_calls) &&
+    message.tool_calls.length > 0
+  ) {
     const toolNames = message.tool_calls
       .map((toolCall) => toolCall.function?.name?.trim())
       .filter(Boolean)

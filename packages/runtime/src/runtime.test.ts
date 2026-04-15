@@ -60,6 +60,7 @@ function hasToolCall(messages: QueryProtocolMessage[], toolName: string): boolea
   return messages.some(
     (message) =>
       message.role === "assistant" &&
+      "tool_calls" in message &&
       Array.isArray(message.tool_calls) &&
       message.tool_calls.some((toolCall) => toolCall.function.name === toolName)
   );
@@ -83,13 +84,25 @@ function isMemoryExtractionTurn(messages: QueryProtocolMessage[]): boolean {
     .map((message) => (typeof message.content === "string" ? message.content : ""))
     .join("\n");
   return (
-    promptText.includes("# Memory Extraction") &&
-    promptText.includes("memory_root:") &&
+    (
+      (promptText.includes("# Memory Extraction") && promptText.includes("memory_root:")) ||
+      promptText.includes("workspace memory extraction subagent")
+    ) &&
     (
       systemPrompt.includes("memory-extractor") ||
       systemPrompt.includes("后台 memory extractor") ||
       systemPrompt.includes("background memory extractor")
     )
+  );
+}
+
+function isProjectMemoryExtractionTurn(messages: QueryProtocolMessage[]): boolean {
+  const promptText = messages
+    .map((message) => (typeof message.content === "string" ? message.content : ""))
+    .join("\n");
+  return (
+    promptText.includes("workspace memory extraction subagent") ||
+    promptText.includes("target: project")
   );
 }
 
@@ -753,18 +766,14 @@ test("runtime extracts durable memories and injects them on later turns", async 
   const memoryExtractorSessionIds = new Set<string>();
   let memoryExtractorWriteCount = 0;
   let memoryExtractionHandled = false;
+  let sawProjectMemoryRecallGuidance = false;
 
   const gateway = new ScriptedGateway((input) => {
     const isMemoryExtractorTurn = isMemoryExtractionTurn(input.prompt.queryMessages);
 
     if (isMemoryExtractorTurn) {
-      memoryExtractorSessionIds.add(input.sessionId);
-      const isProjectTarget = input.prompt.queryMessages.some(
-        (message) =>
-          message.role === "user" &&
-          typeof message.content === "string" &&
-          message.content.includes("target: project")
-      );
+      memoryExtractorSessionIds.add(input.sessionId ?? "unknown-session");
+      const isProjectTarget = isProjectMemoryExtractionTurn(input.prompt.queryMessages);
 
       if (isProjectTarget && !memoryExtractionHandled) {
         memoryExtractionHandled = true;
@@ -797,10 +806,6 @@ test("runtime extracts durable memories and injects them on later turns", async 
             content: [
               "# Project Memory",
               "",
-              "## Core",
-              "- Durable Memory Policy: The canonical place for stable project conventions.",
-              "",
-              "## Memory Map",
               "- [Durable Memory Policy](durable-memory-policy.md) - How paopao should store stable project memory.",
               ""
             ].join("\n")
@@ -808,6 +813,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
           { workspaceRoot: memoryRoot }
         );
         return {
+          plan: null,
           plans: [durableMemoryPlan, manifestPlan],
           turnLabel: "memory-extractor-write",
           finishReason: "tool_calls",
@@ -855,6 +861,43 @@ test("runtime extracts durable memories and injects them on later turns", async 
           response: {
             finishReason: "stop",
             assistantText: "No durable memory found.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    const isRecallTurn = input.prompt.queryMessages.some(
+      (message) =>
+        message.role === "user" &&
+        typeof message.content === "string" &&
+        message.content.includes("Recall the durable memory policy")
+    );
+    if (isRecallTurn) {
+      sawProjectMemoryRecallGuidance =
+        hasSystemNote(
+          input.prompt.queryMessages,
+          "Project durable memory manifest",
+          "verify against the current repository state before relying on it"
+        ) &&
+        hasSystemNote(
+          input.prompt.queryMessages,
+          "Relevant durable memories",
+          "verify it against the current repository state before relying on it"
+        );
+      return {
+        plan: null,
+        turnLabel: "project-memory-recall-final",
+        finishReason: "stop",
+        assistantText: "Project memory recall completed.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "Project memory recall completed.",
             selectedToolName: null,
             selectedArgumentsJson: null,
             streamed: false
@@ -936,14 +979,167 @@ test("runtime extracts durable memories and injects them on later turns", async 
     "utf8"
   );
   assert.match(projectManifest, /# Project Memory/);
-  assert.match(projectManifest, /## Core/);
-  assert.match(projectManifest, /## Memory Map/);
   assert.match(projectManifest, /\[Durable Memory Policy\]\(durable-memory-policy\.md\)/);
-  const coreSection = /## Core\n([\s\S]*?)\n## Memory Map/.exec(projectManifest)?.[1] ?? "";
-  assert.ok(coreSection.trim().length <= 2_000);
-  assert.match(coreSection, /canonical place for stable project conventions/);
+  assert.doesNotMatch(projectManifest, /## Core/);
+  assert.doesNotMatch(projectManifest, /## Memory Map/);
   assert.equal(memoryExtractorWriteCount, 1);
   assert.ok(memoryExtractorSessionIds.size >= 1);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Recall the durable memory policy before answering."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle" &&
+      /Project memory recall completed/.test(selected.messages.at(-1)?.contentText ?? "");
+  });
+  assert.equal(sawProjectMemoryRecallGuidance, true);
+});
+
+test("runtime migrates legacy project memory to workspace memory v2 on workspace open", () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const memoryDir = path.join(projectDir, "memory");
+  fs.mkdirSync(memoryDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(memoryDir, "testing-workflow.md"),
+    [
+      "---",
+      'title: "Testing Workflow"',
+      'description: "How the repo should run tests."',
+      "type: strategy",
+      "updatedAt: 2026-04-10T00:00:00.000Z",
+      "---",
+      "",
+      "Prefer integration-style tests for persistence changes.",
+      "",
+      "Why: mocks previously missed a migration failure.",
+      "",
+      "How to apply: hit a real database when touching persistence behavior.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "auth-rewrite-context.md"),
+    [
+      "---",
+      'title: "Auth Rewrite Context"',
+      'description: "Why the auth middleware rewrite matters."',
+      "type: fact",
+      "updatedAt: 2026-04-11T00:00:00.000Z",
+      "---",
+      "",
+      "The auth middleware rewrite is driven by compliance requirements around session token storage.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "MEMORY.md"),
+    [
+      "# Project Memory",
+      "",
+      "## Core",
+      "- Testing Workflow: Prefer integration-style tests for persistence changes.",
+      "- Auth Rewrite Context: Auth rewrite is compliance-driven.",
+      "",
+      "## Memory Map",
+      "- [Testing Workflow](testing-workflow.md) - How the repo should run tests.",
+      "- [Auth Rewrite Context](auth-rewrite-context.md) - Why the auth middleware rewrite matters.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+
+  const runtime = createPaopaoRuntime({ dataRoot });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  assert.equal(opened.workspace.rootPath, workspaceRoot);
+  assert.match(fs.readFileSync(path.join(memoryDir, "testing-workflow.md"), "utf8"), /type: feedback/);
+  assert.match(fs.readFileSync(path.join(memoryDir, "auth-rewrite-context.md"), "utf8"), /type: project/);
+
+  const manifest = fs.readFileSync(path.join(memoryDir, "MEMORY.md"), "utf8");
+  assert.match(manifest, /# Project Memory/);
+  assert.doesNotMatch(manifest, /## Core/);
+  assert.doesNotMatch(manifest, /## Memory Map/);
+  assert.match(manifest, /\[Testing Workflow\]\(testing-workflow\.md\)/);
+  assert.match(manifest, /\[Auth Rewrite Context\]\(auth-rewrite-context\.md\)/);
+
+  const schemaPath = path.join(memoryDir, ".memory-schema.json");
+  const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8")) as {
+    scope?: string;
+    version?: number;
+  };
+  assert.equal(schema.scope, "project");
+  assert.equal(schema.version, 2);
+
+  const logText = fs.readFileSync(path.join(memoryDir, "CONSOLIDATION_LOG.jsonl"), "utf8");
+  assert.match(logText, /"action":"workspace_memory_v2_topic_migrated"/);
+  assert.match(logText, /"action":"workspace_memory_v2_manifest_rebuilt"/);
+  assert.match(logText, /"action":"workspace_memory_v2_migration_completed"/);
+});
+
+test("runtime project memory v2 migration is idempotent after schema marker is written", () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
+  const memoryDir = path.join(projectDir, "memory");
+  fs.mkdirSync(memoryDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(memoryDir, "user-preferences.md"),
+    [
+      "---",
+      'title: "User Preferences"',
+      'description: "The user prefers terse responses."',
+      "type: user",
+      "updatedAt: 2026-04-12T00:00:00.000Z",
+      "---",
+      "",
+      "Keep responses terse and skip trailing summaries.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(memoryDir, "MEMORY.md"),
+    [
+      "# Project Memory",
+      "",
+      "- [User Preferences](user-preferences.md) - The user prefers terse responses.",
+      ""
+    ].join("\n"),
+    "utf8"
+  );
+
+  const runtime = createPaopaoRuntime({ dataRoot });
+  runtime.openWorkspace(workspaceRoot);
+  const firstLog = fs.readFileSync(path.join(memoryDir, "CONSOLIDATION_LOG.jsonl"), "utf8");
+  const firstSchema = fs.readFileSync(path.join(memoryDir, ".memory-schema.json"), "utf8");
+
+  runtime.openWorkspace(workspaceRoot);
+  const secondLog = fs.readFileSync(path.join(memoryDir, "CONSOLIDATION_LOG.jsonl"), "utf8");
+  const secondSchema = fs.readFileSync(path.join(memoryDir, ".memory-schema.json"), "utf8");
+
+  assert.equal(firstSchema, secondSchema);
+  assert.equal(
+    (secondLog.match(/workspace_memory_v2_migration_completed/g) ?? []).length,
+    1
+  );
+  assert.equal(
+    (secondLog.match(/workspace_memory_v2_topic_migrated/g) ?? []).length,
+    0
+  );
+  assert.equal(firstLog, secondLog);
 });
 test("runtime exposes durable memory read, search, and write tools", async () => {
   const dataRoot = createTempDir("paopao-data-");
@@ -1662,11 +1858,7 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
     };
   }, {
     textResponder: (input) => {
-      const systemPrompt = input.messages
-        .filter((message) => message.role === "system" && typeof message.content === "string")
-        .map((message) => message.content)
-        .join("\n");
-      if (!systemPrompt.includes("浣犺涓鸿蒋浠朵唬鐞嗘暣鐞嗘寔涔呯殑 markdown memory")) {
+      if (input.purpose !== "memory_consolidation") {
         return null;
       }
       return JSON.stringify({
@@ -1677,6 +1869,7 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
             targetSlug: "repo-testing-workflow",
             title: "Repo Testing Workflow",
             description: "Canonical test workflow for the repo.",
+            type: "project",
             content: "Use npm test as the default verification command for this repository.",
             reason: "These two topics describe the same durable testing workflow."
           }
@@ -1705,12 +1898,13 @@ test("runtime runs LLM-assisted memory consolidation and records semantic operat
   const mergedMemoryPath = path.join(memoryDir, "repo-testing-workflow.md");
   await waitFor(() => fs.existsSync(mergedMemoryPath));
   assert.match(fs.readFileSync(mergedMemoryPath, "utf8"), /default verification command/);
+  assert.match(fs.readFileSync(mergedMemoryPath, "utf8"), /type: project/);
   assert.equal(fs.existsSync(path.join(memoryDir, "testing-workflow.md")), false);
   assert.equal(fs.existsSync(path.join(memoryDir, "test-command-reference.md")), false);
   const projectManifest = fs.readFileSync(path.join(memoryDir, "MEMORY.md"), "utf8");
   assert.match(projectManifest, /# Project Memory/);
-  assert.match(projectManifest, /## Core/);
-  assert.match(projectManifest, /## Memory Map/);
+  assert.doesNotMatch(projectManifest, /## Core/);
+  assert.doesNotMatch(projectManifest, /## Memory Map/);
   assert.match(projectManifest, /\[Repo Testing Workflow\]\(repo-testing-workflow\.md\)/);
   const trashDir = path.join(memoryDir, ".trash");
   assert.ok(fs.readdirSync(trashDir).some((name) => name.includes("testing-workflow")));
@@ -1763,6 +1957,7 @@ test("runtime runs low-frequency memory dream using recent session memories", as
             targetSlug: "repo-testing-workflow",
             title: "Repo Testing Workflow",
             description: "Canonical test workflow for the repo.",
+            type: "project",
             content: "Use npm test as the default verification command for this repository.",
             reason: "Recent session memories show these topics should be merged into one durable workflow note."
           }
@@ -1811,11 +2006,6 @@ test("runtime runs low-frequency memory dream using recent session memories", as
     [
       "# Project Memory",
       "",
-      "## Core",
-      "- Testing Workflow: Run npm test for the main verification flow.",
-      "- Test Command Reference: Use npm test to run the default suite in this repo.",
-      "",
-      "## Memory Map",
       "- [Testing Workflow](testing-workflow.md) - How the repo runs tests.",
       "- [Test Command Reference](test-command-reference.md) - Reference test command.",
       ""
@@ -1911,6 +2101,7 @@ test("runtime runs low-frequency memory dream using recent session memories", as
   const mergedPath = path.join(memoryDir, "repo-testing-workflow.md");
   await waitFor(() => fs.existsSync(mergedPath));
   assert.match(fs.readFileSync(mergedPath, "utf8"), /default verification command/);
+  assert.match(fs.readFileSync(mergedPath, "utf8"), /type: project/);
   assert.equal(fs.existsSync(path.join(memoryDir, "testing-workflow.md")), false);
   assert.equal(fs.existsSync(path.join(memoryDir, "test-command-reference.md")), false);
   assert.ok(seenTextPurposes.includes("memory_dream"));
@@ -3206,10 +3397,6 @@ test("runtime compacts long transcript context using a model-generated summary",
     [
       "# Project Memory",
       "",
-      "## Core",
-      "- Repo convention: keep durable project guidance in markdown memory.",
-      "",
-      "## Memory Map",
       "- [Repo Convention](repo-convention.md) - Durable project guidance. Read when touching project workflow again.",
       ""
     ].join("\n"),
@@ -5435,4 +5622,3 @@ test("runtime exposes runtime capability manifests", async () => {
   assert.equal(manifests[0]?.name, "web.fetch");
   assert.equal(manifests[0]?.provider, "test-provider");
 });
-

@@ -1732,8 +1732,11 @@ export class QueryLoop {
       : location.scope === "global"
         ? "Global durable memory manifest"
         : "Project durable memory manifest";
+    const recallRule = location.scope === "project"
+      ? "Use workspace/project memory as durable but revisable context. If it mentions specific files, functions, flags, or current project conditions, verify against the current repository state before relying on it."
+      : "Treat this as stable but revisable long-term context; newer transcript facts or tool results win on conflict.";
     return [
-      `${scopeLabel}. Treat this as stable but revisable long-term context; newer transcript facts or tool results win on conflict.`,
+      `${scopeLabel}. ${recallRule}`,
       manifest
     ].join("\n\n");
   }
@@ -1806,7 +1809,7 @@ export class QueryLoop {
     });
 
     return [
-      "Relevant durable memories. Treat these as long-term context, not as fresh tool output.",
+      "Relevant durable memories. Treat these as long-term context, not as fresh tool output. If a workspace memory names a specific file, function, flag, or current project condition, verify it against the current repository state before relying on it.",
       ...sections
     ].join("\n\n");
   }

@@ -1,6 +1,10 @@
 import type { QueryProtocolMessage } from "./prompt.ts";
 import type { MemoryConsolidationProposal, MemoryLocation, MemoryTopic } from "../memory/types.ts";
 
+function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "project" | "reference" {
+  return value === "user" || value === "feedback" || value === "project" || value === "reference";
+}
+
 function describeLocation(location: MemoryLocation): string {
   if (location.scope === "agent") {
     return `agent:${location.agentType ?? "unknown"}`;
@@ -22,6 +26,45 @@ export function buildMemoryConsolidationPrompt(input: {
     "content:",
     memory.content.length > 3_000 ? `${memory.content.slice(0, 3_000).trim()}...` : memory.content
   ].filter(Boolean).join("\n"));
+
+  if (input.location.scope === "project") {
+    return [
+      {
+        role: "system",
+        content: [
+          "You are consolidating workspace durable memory.",
+          "Only return valid JSON.",
+          "The workspace memory taxonomy is user, feedback, project, and reference.",
+          "Your task is to reduce duplication, repair drift, merge overlapping topics, and keep the memory set easy to orient from in future sessions.",
+          "MEMORY.md is a thin index, not a summary dump. Topic files carry the durable details.",
+          "For feedback and project memories, prefer bodies that preserve the rule or fact first, then Why, then How to apply when appropriate.",
+          "Convert relative dates into absolute dates when rewriting project memories.",
+          "Do not preserve temporary task progress, command output, stale duplicate topics, or repository facts that are obvious from current code.",
+          "Do not invent new facts not supported by the existing memories."
+        ].join(" ")
+      },
+      {
+        role: "user",
+        content: [
+          "Existing MEMORY.md index:",
+          input.existingManifest || "(empty)",
+          "",
+          "Current topic files:",
+          topicSummaries.join("\n\n---\n\n") || "(empty)",
+          "",
+          "Return JSON only using this schema:",
+          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|project|reference","content":"markdown body","reason":"why"}]}',
+          "Rules:",
+          '- keep: only "slug" is required.',
+          '- rewrite: provide "slug", "title", "description", "type", and "content".',
+          '- merge: provide "sourceSlugs", "targetSlug", "title", "description", "type", and "content".',
+          '- delete: only "slug" is required.',
+          "When rewriting or merging project memory, keep MEMORY.md-compatible descriptions concise and keep topic bodies durable.",
+          "If there is no clear benefit, return an empty proposals array."
+        ].join("\n")
+      }
+    ];
+  }
 
   return [
     {
@@ -90,9 +133,18 @@ export function parseMemoryConsolidationProposals(raw: string | null): MemoryCon
         const slug = typeof entry.slug === "string" ? entry.slug.trim() : "";
         const title = typeof entry.title === "string" ? entry.title : "";
         const description = typeof entry.description === "string" ? entry.description : "";
+        const type = isWorkspaceMemoryV2Type(entry.type) ? entry.type : undefined;
         const content = typeof entry.content === "string" ? entry.content : "";
         return slug && content.trim()
-          ? { action: "rewrite", slug, title, description, content, reason: typeof entry.reason === "string" ? entry.reason : undefined }
+          ? {
+              action: "rewrite",
+              slug,
+              title,
+              description,
+              type,
+              content,
+              reason: typeof entry.reason === "string" ? entry.reason : undefined
+            }
           : null;
       }
       if (action === "merge") {
@@ -102,9 +154,19 @@ export function parseMemoryConsolidationProposals(raw: string | null): MemoryCon
         const targetSlug = typeof entry.targetSlug === "string" ? entry.targetSlug : "";
         const title = typeof entry.title === "string" ? entry.title : "";
         const description = typeof entry.description === "string" ? entry.description : "";
+        const type = isWorkspaceMemoryV2Type(entry.type) ? entry.type : undefined;
         const content = typeof entry.content === "string" ? entry.content : "";
         return sourceSlugs.length >= 2 && targetSlug.trim() && content.trim()
-          ? { action: "merge", sourceSlugs, targetSlug, title, description, content, reason: typeof entry.reason === "string" ? entry.reason : undefined }
+          ? {
+              action: "merge",
+              sourceSlugs,
+              targetSlug,
+              title,
+              description,
+              type,
+              content,
+              reason: typeof entry.reason === "string" ? entry.reason : undefined
+            }
           : null;
       }
 

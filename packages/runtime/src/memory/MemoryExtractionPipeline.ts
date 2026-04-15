@@ -5,10 +5,11 @@ import type { SessionSnapshot, TranscriptMessageSnapshot, WorkspaceSnapshot } fr
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionCursorStore } from "./MemoryExtractionCursorStore.ts";
 import { buildMemoryExtractionTaskPrompt } from "../planning/memoryExtractionPrompt.ts";
+import { buildWorkspaceMemoryV2ExtractionPrompt } from "../planning/workspaceMemoryV2Prompt.ts";
 import { normalizeTranscriptForModel } from "../session/messageProtocol.ts";
 import { repairTranscriptForRuntime } from "../session/transcriptProtocol.ts";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
-import type { MemoryLocation } from "./types.ts";
+import type { MemoryLocation, MemoryTopic } from "./types.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { StorageLayout } from "../persistence/storageLayout.ts";
@@ -76,6 +77,23 @@ function resolveMemoryRoot(
   return storageLayout.getMemoryDir(workspaceRoot);
 }
 
+function buildWorkspaceMemoryFileManifest(memories: MemoryTopic[]): string {
+  if (memories.length === 0) {
+    return "";
+  }
+
+  return memories
+    .slice(0, 64)
+    .map((memory) => [
+      `- file: ${memory.slug}.md`,
+      `  title: ${memory.title}`,
+      `  type: ${memory.type}`,
+      memory.description ? `  description: ${memory.description}` : null,
+      memory.updatedAt ? `  updatedAt: ${memory.updatedAt}` : null
+    ].filter(Boolean).join("\n"))
+    .join("\n");
+}
+
 export class MemoryExtractionPipeline {
   constructor(private readonly options: MemoryExtractionPipelineOptions) {}
 
@@ -140,21 +158,26 @@ export class MemoryExtractionPipeline {
         ? getAgentDefinition(location.agentType)
         : null;
 
-      const taskPrompt = buildMemoryExtractionTaskPrompt({
-        sessionId: input.session.id,
-        latestSequenceNo,
-        memoryRoot,
-        existingManifest,
-        existingMemories,
-        messages: normalized.messages,
-        target: location.scope === "agent"
-          ? {
-              scope: "agent",
-              agentType: agentDefinition?.agentType ?? location.agentType ?? "unknown",
-              whenToUse: agentDefinition?.whenToUse
-            }
-          : location
-      });
+      const taskPrompt = location.scope === "project"
+        ? buildWorkspaceMemoryV2ExtractionPrompt({
+            newMessageCount: normalized.messages.length,
+            existingMemoriesManifest: buildWorkspaceMemoryFileManifest(existingMemories)
+          })
+        : buildMemoryExtractionTaskPrompt({
+            sessionId: input.session.id,
+            latestSequenceNo,
+            memoryRoot,
+            existingManifest,
+            existingMemories,
+            messages: normalized.messages,
+            target: location.scope === "agent"
+              ? {
+                  scope: "agent",
+                  agentType: agentDefinition?.agentType ?? location.agentType ?? "unknown",
+                  whenToUse: agentDefinition?.whenToUse
+                }
+              : { scope: "global" }
+          });
 
       this.options.memoryExtractionCursorStore.setCursor(
         input.workspace.rootPath,
@@ -167,13 +190,15 @@ export class MemoryExtractionPipeline {
         const result = await input.spawnSubagent({
           workspace: input.workspace,
           parentSession: input.session,
-          delegationPrompt: `Extract durable ${renderTargetLabel(location)} memory.`,
+          delegationPrompt: location.scope === "project"
+            ? "Extract durable workspace memory from the recent conversation."
+            : `Extract durable ${renderTargetLabel(location)} memory.`,
           taskPrompt,
           title: location.scope === "agent"
             ? `Memory extraction: ${renderTargetLabel(location)}`
             : "Memory extraction: project",
           agentType: "memory-extractor",
-          contextMode: "none",
+          contextMode: location.scope === "project" ? "fork" : "none",
           executionMode: "background",
           reason: "Background durable memory extraction after the session finished.",
           expectedOutput: "Write or update only durable memory topic files and MEMORY.md, or no-op if nothing is durable.",

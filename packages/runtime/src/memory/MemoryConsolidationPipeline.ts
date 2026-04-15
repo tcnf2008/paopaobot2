@@ -108,6 +108,13 @@ export class MemoryConsolidationPipeline {
     rootPath: string,
     location: MemoryLocation
   ): Promise<void> {
+    if (location.scope === "project") {
+      this.options.memoryStore.rewriteManifest(rootPath, location, {
+        action: "refresh_project_manifest_index"
+      });
+      return;
+    }
+
     const existingManifest = this.options.memoryStore.readIndex(rootPath, location) ?? "";
     const memories = this.options.memoryStore.listMemories(rootPath, location);
     if (memories.length === 0) {

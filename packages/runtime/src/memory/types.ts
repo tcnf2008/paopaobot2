@@ -1,4 +1,10 @@
-export type MemoryType = "fact" | "feedback" | "reference" | "strategy";
+export type MemoryType =
+  | "fact"
+  | "feedback"
+  | "reference"
+  | "strategy"
+  | "user"
+  | "project";
 
 export type MemoryScope = "project" | "agent" | "global";
 
@@ -39,6 +45,7 @@ export type MemoryConsolidationProposal =
       targetSlug: string;
       title: string;
       description: string;
+      type?: MemoryType;
       content: string;
       reason?: string;
     }
@@ -47,6 +54,7 @@ export type MemoryConsolidationProposal =
       slug: string;
       title: string;
       description: string;
+      type?: MemoryType;
       content: string;
       reason?: string;
     }

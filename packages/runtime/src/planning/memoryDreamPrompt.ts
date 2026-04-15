@@ -1,6 +1,10 @@
 import type { QueryProtocolMessage } from "./prompt.ts";
 import type { MemoryConsolidationProposal, MemoryLocation, MemoryTopic } from "../memory/types.ts";
 
+function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "project" | "reference" {
+  return value === "user" || value === "feedback" || value === "project" || value === "reference";
+}
+
 export type DreamSessionMemoryEvidence = {
   sessionId: string;
   title: string;
@@ -48,6 +52,48 @@ export function buildMemoryDreamPrompt(input: {
     "content:",
     truncate(memory.content, 1_600)
   ].join("\n"));
+
+  if (input.location.scope === "project") {
+    return [
+      {
+        role: "system",
+        content: [
+          "You are performing a low-frequency workspace memory dream.",
+          "Only return valid JSON.",
+          "The workspace memory taxonomy is user, feedback, project, and reference.",
+          "Use the existing topic files and recent session memory evidence to decide which workspace memories should be rewritten, merged, deleted, or kept.",
+          "MEMORY.md is a thin index. Topic files hold the durable detail; the index should stay concise.",
+          "Recent session memories are evidence only. Use them to detect drift, overlap, stale memories, or stronger formulations.",
+          "Do not create entirely new facts unsupported by the current topic files or session evidence.",
+          "Do not promote temporary task state, one-off errors, command output, or time-sensitive external state into durable memory.",
+          "When rewriting project memories, convert relative dates into absolute dates and preserve durable Why / How to apply context when relevant."
+        ].join(" ")
+      },
+      {
+        role: "user",
+        content: [
+          "Existing MEMORY.md index:",
+          input.existingManifest || "(empty)",
+          "",
+          "Current topic files:",
+          topicSummaries.join("\n\n---\n\n") || "(empty)",
+          "",
+          "Recent session memories:",
+          sessionMemorySummaries.join("\n\n---\n\n") || "(empty)",
+          "",
+          "Return JSON only using this schema:",
+          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|project|reference","content":"markdown body","reason":"why"}]}',
+          "Rules:",
+          '- keep: only "slug" is required.',
+          '- rewrite: provide "slug", "title", "description", "type", and "content".',
+          '- merge: provide "sourceSlugs", "targetSlug", "title", "description", "type", and "content".',
+          '- delete: only "slug" is required.',
+          "Preserve only durable workspace memory worth loading in later sessions.",
+          "If no rewrite, merge, or delete would produce a clearer workspace memory set, return an empty proposals array."
+        ].join("\n")
+      }
+    ];
+  }
 
   return [
     {
@@ -119,9 +165,18 @@ export function parseMemoryDreamProposals(raw: string | null): MemoryConsolidati
         const slug = typeof entry.slug === "string" ? entry.slug.trim() : "";
         const title = typeof entry.title === "string" ? entry.title : "";
         const description = typeof entry.description === "string" ? entry.description : "";
+        const type = isWorkspaceMemoryV2Type(entry.type) ? entry.type : undefined;
         const content = typeof entry.content === "string" ? entry.content : "";
         return slug && content.trim()
-          ? { action: "rewrite", slug, title, description, content, reason: typeof entry.reason === "string" ? entry.reason : undefined }
+          ? {
+              action: "rewrite",
+              slug,
+              title,
+              description,
+              type,
+              content,
+              reason: typeof entry.reason === "string" ? entry.reason : undefined
+            }
           : null;
       }
       if (action === "merge") {
@@ -131,9 +186,19 @@ export function parseMemoryDreamProposals(raw: string | null): MemoryConsolidati
         const targetSlug = typeof entry.targetSlug === "string" ? entry.targetSlug : "";
         const title = typeof entry.title === "string" ? entry.title : "";
         const description = typeof entry.description === "string" ? entry.description : "";
+        const type = isWorkspaceMemoryV2Type(entry.type) ? entry.type : undefined;
         const content = typeof entry.content === "string" ? entry.content : "";
         return sourceSlugs.length >= 2 && targetSlug.trim() && content.trim()
-          ? { action: "merge", sourceSlugs, targetSlug, title, description, content, reason: typeof entry.reason === "string" ? entry.reason : undefined }
+          ? {
+              action: "merge",
+              sourceSlugs,
+              targetSlug,
+              title,
+              description,
+              type,
+              content,
+              reason: typeof entry.reason === "string" ? entry.reason : undefined
+            }
           : null;
       }
 

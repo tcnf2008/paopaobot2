@@ -48,10 +48,17 @@ function coerceMemoryType(value: unknown): MemoryType | undefined {
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "fact" || value === "feedback" || value === "reference" || value === "strategy") {
+  if (
+    value === "fact" ||
+    value === "feedback" ||
+    value === "reference" ||
+    value === "strategy" ||
+    value === "user" ||
+    value === "project"
+  ) {
     return value;
   }
-  throw new Error("type must be fact, feedback, reference, or strategy.");
+  throw new Error("type must be fact, feedback, reference, strategy, user, or project.");
 }
 
 function resolveLocation(input: { scope?: MemoryToolScope; agent_type?: string }, contextAgentType?: string | null): MemoryLocation {
@@ -93,7 +100,8 @@ export const MemorySearchTool = buildTool({
 
 用法：
 - 在你对持久的项目约定、agent 策略或全局规则做假设之前，先使用它。
-- 这是只读搜索，返回匹配 memory topic 的预览。`,
+- 这是只读搜索，返回匹配 memory topic 的预览。
+- memory 只代表过去保存下来的 durable context，不保证仍然是当前真相；如果命中了具体文件、函数、开关或当前项目状态，后续要再用代码或工具验证。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -157,7 +165,7 @@ export const MemorySearchTool = buildTool({
 
 export const MemoryReadTool = buildTool({
   name: "MemoryRead",
-  description: "根据 slug 读取一条持久 memory topic。",
+  description: "根据 slug 读取一条持久 memory topic。memory 是长期上下文，不是当前状态保证；如果内容依赖当前仓库事实，读取后仍要验证。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -216,7 +224,8 @@ export const MemoryWriteTool = buildTool({
 
 用法：
 - 只保存稳定的跨 session 知识、重复修正、可复用策略，或持久的项目/agent/global 引用信息。
-- 不要保存 secret、临时任务进展、一次性命令输出，或那些从源文件里已经显而易见的事实。`,
+- 不要保存 secret、临时任务进展、一次性命令输出，或那些从源文件里已经显而易见的事实。
+- 对 project/workspace memory，优先使用 user、feedback、project、reference 这些 durable 语义；需要记录具体当前状态时，先确认它不是会很快漂移的仓库事实。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -227,7 +236,7 @@ export const MemoryWriteTool = buildTool({
       content: { type: "string", description: "markdown 格式的 memory 正文。" },
       type: {
         type: "string",
-        enum: ["fact", "feedback", "reference", "strategy"],
+        enum: ["fact", "feedback", "reference", "strategy", "user", "project"],
         description: "Memory 类型。"
       },
       scope: scopeProperty,
@@ -270,7 +279,7 @@ export const MemoryWriteTool = buildTool({
         title: input.title,
         description: input.description ?? "",
         content: input.content,
-        type: input.type ?? "fact",
+        type: input.type ?? (location.scope === "project" ? "project" : "fact"),
         scope: input.scope,
         agentType: input.agent_type,
         source: "tool"

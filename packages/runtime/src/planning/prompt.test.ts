@@ -2,9 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { getAgentDefinition } from "../agents/AgentRegistry.ts";
 import { buildCompactSummaryPrompt } from "./compactPrompt.ts";
+import { buildMemoryConsolidationPrompt } from "./memoryConsolidationPrompt.ts";
+import { buildMemoryDreamPrompt } from "./memoryDreamPrompt.ts";
 import { buildMemoryExtractionPrompt } from "./memoryExtractionPrompt.ts";
 import { buildQueryTurnPrompt, type QueryProtocolMessage } from "./prompt.ts";
 import { buildSessionMemoryUpdatePrompt } from "./sessionMemoryPrompt.ts";
+import {
+  WORKSPACE_MEMORY_V2_TYPES,
+  buildWorkspaceMemoryV2DreamPrompt,
+  buildWorkspaceMemoryV2ExtractionPrompt,
+  buildWorkspaceMemoryV2RecallSection
+} from "./workspaceMemoryV2Prompt.ts";
 
 function createTranscriptMessages(): QueryProtocolMessage[] {
   return [
@@ -81,6 +89,27 @@ test("buildQueryTurnPrompt includes task management guidance for explicit task t
   assert.match(prompt.systemPrompt, /以下情况必须更新：开始执行时、计划变化时、完成一个关键步骤时、发现阻塞\/失败时/);
   assert.match(prompt.systemPrompt, /在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态/);
   assert.match(prompt.systemPrompt, /不要把关键进展只写在自由文本里却不更新 task/);
+});
+
+test("buildQueryTurnPrompt includes workspace memory recall guidance when memory tools are available", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Workspace memory recall"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /## Workspace memory usage/);
+  assert.match(prompt.systemPrompt, /If the user says to ignore or not use memory, proceed as if workspace memory were empty\./);
+  assert.match(prompt.systemPrompt, /A memory may be stale\./);
+  assert.match(prompt.systemPrompt, /verify against the current repository state before relying on it/);
 });
 
 test("buildQueryTurnPrompt includes execution workflow and action boundaries", () => {
@@ -270,4 +299,104 @@ test("memory extraction prompt allows durable external references", () => {
     messages[0]?.role === "system" ? messages[0].content : "",
     /External references, URLs, and standards are fine only if they will keep mattering later\./
   );
+});
+
+test("workspace memory v2 extraction prompt defines CC-aligned taxonomy and anti-save rules", () => {
+  assert.deepEqual(WORKSPACE_MEMORY_V2_TYPES, ["user", "feedback", "project", "reference"]);
+
+  const prompt = buildWorkspaceMemoryV2ExtractionPrompt({
+    newMessageCount: 12,
+    existingMemoriesManifest: "- [Old note](old-note.md) - durable hook"
+  });
+
+  assert.match(prompt, /workspace memory extraction subagent/i);
+  assert.match(prompt, /You MUST only use content from the last ~12 messages/i);
+  assert.match(prompt, /If the user explicitly asks you to remember something/i);
+  assert.match(prompt, /If the user explicitly asks you to forget something/i);
+  assert.match(prompt, /<name>user<\/name>/);
+  assert.match(prompt, /<name>feedback<\/name>/);
+  assert.match(prompt, /<name>project<\/name>/);
+  assert.match(prompt, /<name>reference<\/name>/);
+  assert.match(prompt, /Always convert relative dates into absolute dates when saving/i);
+  assert.match(prompt, /These exclusions still apply even when the user explicitly asks you to save something\./);
+  assert.match(prompt, /`MEMORY\.md` is an index, not a memory\./);
+});
+
+test("workspace memory v2 dream prompt keeps MEMORY.md as a thin index", () => {
+  const prompt = buildWorkspaceMemoryV2DreamPrompt({
+    memoryRoot: "/tmp/workspace-memory",
+    transcriptDir: "/tmp/transcripts"
+  });
+
+  assert.match(prompt, /Phase 1 - Orient/);
+  assert.match(prompt, /Read `MEMORY\.md` to understand the current index\./);
+  assert.match(prompt, /Each entry should be one line under about 150 characters/);
+  assert.match(prompt, /Do not preserve code facts that are obvious from the current repository state\./);
+});
+
+test("workspace memory v2 recall section requires ignore-memory and stale-memory handling", () => {
+  const section = buildWorkspaceMemoryV2RecallSection();
+
+  assert.match(section, /If the user says to ignore or not use memory, proceed as if workspace memory were empty\./);
+  assert.match(section, /A memory may be stale\./);
+  assert.match(section, /trust the current evidence and update or remove the stale memory/i);
+});
+
+test("workspace project consolidation prompt uses v2 thin-index semantics", () => {
+  const messages = buildMemoryConsolidationPrompt({
+    location: { scope: "project" },
+    existingManifest: "# Project Memory\n\n- [Repo Convention](repo-convention.md) - Durable project guidance.\n",
+    memories: [
+      {
+        slug: "repo-convention",
+        title: "Repo Convention",
+        description: "Durable project guidance.",
+        type: "feedback",
+        content: "Prefer durable markdown memory.\n\nWhy: it remains auditable.\n\nHow to apply: update memory topics instead of ad-hoc notes.",
+        filePath: "/tmp/repo-convention.md",
+        updatedAt: "2026-04-15T00:00:00.000Z",
+        scope: "project",
+        agentType: null
+      }
+    ]
+  });
+
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index, not a summary dump\./);
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /user, feedback, project, and reference/);
+  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /Existing MEMORY\.md index:/);
+  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /"type":"user\|feedback\|project\|reference"/);
+});
+
+test("workspace project dream prompt uses v2 thin-index semantics", () => {
+  const messages = buildMemoryDreamPrompt({
+    location: { scope: "project" },
+    existingManifest: "# Project Memory\n\n- [Repo Convention](repo-convention.md) - Durable project guidance.\n",
+    memories: [
+      {
+        slug: "repo-convention",
+        title: "Repo Convention",
+        description: "Durable project guidance.",
+        type: "feedback",
+        content: "Prefer durable markdown memory.\n\nWhy: it remains auditable.\n\nHow to apply: update memory topics instead of ad-hoc notes.",
+        filePath: "/tmp/repo-convention.md",
+        updatedAt: "2026-04-15T00:00:00.000Z",
+        scope: "project",
+        agentType: null
+      }
+    ],
+    sessionMemories: [
+      {
+        sessionId: "session_1",
+        title: "cleanup",
+        kind: "primary",
+        updatedAt: "2026-04-15T00:00:00.000Z",
+        content: "Earlier cleanup confirmed the repo convention should stay durable."
+      }
+    ]
+  });
+
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /workspace memory dream/i);
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index\./);
+  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /Recent session memories:/);
+  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /"type":"user\|feedback\|project\|reference"/);
 });

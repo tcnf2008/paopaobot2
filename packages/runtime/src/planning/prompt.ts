@@ -12,6 +12,7 @@ import {
   listAgentDefinitions,
   type AgentDefinition
 } from "../agents/AgentRegistry.ts";
+import { buildWorkspaceMemoryV2RecallSection } from "./workspaceMemoryV2Prompt.ts";
 
 export type QueryProtocolMessage =
   | {
@@ -370,6 +371,19 @@ function buildTaskManagementOverlay(toolNames: string[]): string | null {
     .join("\n");
 }
 
+function buildWorkspaceMemoryRecallOverlay(toolNames: string[]): string | null {
+  const hasMemoryAccess =
+    toolNames.includes("MemorySearch") ||
+    toolNames.includes("MemoryRead") ||
+    toolNames.includes("MemoryWrite");
+
+  if (!hasMemoryAccess) {
+    return null;
+  }
+
+  return buildWorkspaceMemoryV2RecallSection();
+}
+
 function buildSubagentDelegationOverlay(toolNames: string[]): string | null {
   if (!toolNames.includes("Subagent")) {
     return null;
@@ -452,6 +466,7 @@ function buildQuerySystemPrompt(
     buildLargeWriteSafetyOverlay(toolNames),
     buildAttachmentDeliveryOverlay(toolNames),
     buildTaskManagementOverlay(toolNames),
+    buildWorkspaceMemoryRecallOverlay(toolNames),
     buildSubagentDelegationOverlay(toolNames),
     buildWebResearchOverlay(toolNames),
     buildSkillRoutingOverlay(toolNames),
