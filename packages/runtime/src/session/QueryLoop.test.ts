@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  QueryLoop,
   inferWebFetchExtractionMode,
   shouldRewriteBrowserOpenToWebFetch
 } from "./QueryLoop.ts";
@@ -50,4 +51,17 @@ test("inferWebFetchExtractionMode prefers portal for homepage fetches", () => {
     inferWebFetchExtractionMode("https://example.com/article/123", "请抓取这篇文章内容"),
     "article"
   );
+});
+
+test("QueryLoop uses the required model retry backoff schedule", () => {
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((attempt) => QueryLoop.getModelRetryDelayMs(attempt)),
+    [3_000, 4_000, 5_000, 6_000, 10_000, null]
+  );
+});
+
+test("QueryLoop ignores invalid retry counts", () => {
+  assert.equal(QueryLoop.getModelRetryDelayMs(0), null);
+  assert.equal(QueryLoop.getModelRetryDelayMs(-1), null);
+  assert.equal(QueryLoop.getModelRetryDelayMs(Number.NaN), null);
 });

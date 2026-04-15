@@ -301,11 +301,7 @@ export function shouldRewriteBrowserOpenToWebFetch(plan: ToolCallPlan, prompt: s
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
 
-  private static readonly MODEL_RETRY_LIMIT = 2;
-
-  private static readonly MODEL_TIMEOUT_RETRY_LIMIT = 3;
-
-  private static readonly MODEL_TIMEOUT_RETRY_DELAY_MS = 2_000;
+  private static readonly MODEL_RETRY_DELAYS_MS = [3_000, 4_000, 5_000, 6_000, 10_000] as const;
 
   private static readonly SESSION_MEMORY_UPDATE_MIN_MESSAGES = 8;
 
@@ -535,15 +531,17 @@ export class QueryLoop {
           modelRetryCount = 0;
         } catch (error) {
           modelRetryCount += 1;
-          const isTimeout = QueryLoop.isTimeoutError(error);
-          const retryLimit = isTimeout
-            ? QueryLoop.MODEL_TIMEOUT_RETRY_LIMIT
-            : QueryLoop.MODEL_RETRY_LIMIT;
+          const retryDelayMs = QueryLoop.getModelRetryDelayMs(modelRetryCount);
           this.options.logger.warn(
-            { err: error, sessionId: input.sessionId, modelRetryCount },
+            {
+              err: error,
+              sessionId: input.sessionId,
+              modelRetryCount,
+              retryDelayMs
+            },
             "Model turn failed"
           );
-          if (modelRetryCount <= retryLimit) {
+          if (retryDelayMs !== null) {
             if (input.signal?.aborted) {
               if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
                 throw error;
@@ -553,9 +551,7 @@ export class QueryLoop {
             this.updateSession(input.workspace, refreshedSession.id, {
               status: "retrying"
             });
-            if (isTimeout) {
-              await QueryLoop.delay(QueryLoop.MODEL_TIMEOUT_RETRY_DELAY_MS, input.signal);
-            }
+            await QueryLoop.delay(retryDelayMs, input.signal);
             continue;
           }
 
@@ -687,6 +683,14 @@ export class QueryLoop {
     });
   }
 
+  static getModelRetryDelayMs(modelRetryCount: number): number | null {
+    if (!Number.isFinite(modelRetryCount) || modelRetryCount <= 0) {
+      return null;
+    }
+
+    return QueryLoop.MODEL_RETRY_DELAYS_MS[modelRetryCount - 1] ?? null;
+  }
+
   private static formatErrorForUser(error: unknown): string {
     if (!(error instanceof Error)) {
       return "The assistant run failed unexpectedly.";
@@ -714,23 +718,6 @@ export class QueryLoop {
     }
 
     return null;
-  }
-
-  private static isTimeoutError(error: unknown): boolean {
-    if (error instanceof Error) {
-      return error.name === "TimeoutError" || error.message.includes("aborted due to timeout");
-    }
-    if (typeof error === "object" && error !== null) {
-      const maybeError = error as { name?: unknown; message?: unknown; code?: unknown };
-      return (
-        maybeError.name === "TimeoutError" ||
-        maybeError.code === 23 ||
-        (typeof maybeError.message === "string" &&
-          maybeError.message.includes("aborted due to timeout"))
-      );
-    }
-
-    return false;
   }
 
   private async compactTranscriptIfNeeded(

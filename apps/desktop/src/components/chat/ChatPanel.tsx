@@ -280,6 +280,11 @@ function isSubagentCompletionMessage(message: TranscriptMessageSnapshot): boolea
   return Boolean(getSubagentCompletionSummary(message));
 }
 
+function shouldHideSubagentCompletionFromChat(message: TranscriptMessageSnapshot): boolean {
+  const summary = getSubagentCompletionSummary(message);
+  return summary?.agentType === "memory-extractor";
+}
+
 function getInputSummary(message: TranscriptMessageSnapshot | null | undefined): string | null {
   return typeof message?.contentJson?.inputSummary === "string" ? message.contentJson.inputSummary : null;
 }
@@ -865,6 +870,10 @@ function buildRenderItems(
   };
 
   for (const message of messages) {
+    if (shouldHideSubagentCompletionFromChat(message)) {
+      continue;
+    }
+
     if (isSubagentCompletionMessage(message)) {
       flushPendingTurn();
       items.push({

@@ -295,6 +295,7 @@ export class SessionStore {
       parentSessionId?: string | null;
       kind?: SessionSnapshot["kind"];
       taskId?: string | null;
+      makeCurrent?: boolean;
     } = {}
   ): SessionSnapshot {
     const now = this.options.nowIso();
@@ -320,10 +321,11 @@ export class SessionStore {
     };
 
     const workspaceState = this.readWorkspaceState(workspace.rootPath);
+    const makeCurrent = input.makeCurrent ?? (input.kind ?? "primary") !== "sidechain";
     this.writeSession(workspace.rootPath, session);
     this.writeWorkspaceState(workspace.rootPath, {
       workspace,
-      currentSessionId: session.id,
+      currentSessionId: makeCurrent ? session.id : workspaceState?.currentSessionId ?? null,
       sessionIds: [session.id, ...(workspaceState?.sessionIds ?? []).filter((id) => id !== session.id)]
     });
 

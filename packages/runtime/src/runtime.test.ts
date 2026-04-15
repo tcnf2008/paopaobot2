@@ -3832,10 +3832,6 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
     `${opened.currentSession.id}-session.jsonl`
   );
   assert.ok(fs.existsSync(mainTranscriptPath));
-  const sidechainSession = selected.sessions.find(
-    (session) => session.parentSessionId === opened.currentSession.id && session.kind === "sidechain"
-  );
-  assert.ok(sidechainSession);
 
   const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
   const taskDirCandidates = fs
@@ -3855,11 +3851,16 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
         )
       )
     )
-    .find((entry) => entry.kind === "subagent");
+    .find(
+      (entry) =>
+        entry.kind === "subagent" &&
+        entry.input === "Inspect the module and summarize the result."
+    );
   assert.ok(task);
   assert.equal(task.status, "completed");
   assert.equal(Array.isArray(task.plan) && task.plan.length > 0, true);
-  assert.equal(task.childSessionId, sidechainSession?.id);
+  const sidechainSession = selected.sessions.find((session) => session.id === task.childSessionId);
+  assert.ok(sidechainSession);
   assert.match(selected.messages.at(-1)?.contentText ?? "", /integrated the sidechain result/);
   assert.ok(selected.messages.every((message) => message.isSidechain === false));
 
@@ -4085,9 +4086,16 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id
   });
-  const sidechainSession = selected.sessions.find(
-    (session) => session.parentSessionId === opened.currentSession.id && session.kind === "sidechain"
-  );
+  const explorerTaskDir = path.join(projectDir, opened.currentSession.id, "other", "tasks");
+  const explorerTask = fs.readdirSync(explorerTaskDir)
+    .map((fileName) => JSON.parse(fs.readFileSync(path.join(explorerTaskDir, fileName), "utf8")))
+    .find(
+      (entry) =>
+        entry.kind === "subagent" &&
+        entry.input === "Explore the module and summarize findings."
+    );
+  assert.ok(explorerTask?.childSessionId);
+  const sidechainSession = selected.sessions.find((session) => session.id === explorerTask.childSessionId);
   assert.ok(sidechainSession);
   assert.equal(sawExplorerPrompt, true);
   assert.equal(fs.existsSync(forbiddenFile), false);
@@ -4352,24 +4360,33 @@ test("runtime supports subagent context mode, structured handoff, and background
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id
   });
-  const subagentToolResult = initialSelected.messages.find(
-    (message) => message.role === "tool" && message.kind === "tool_result" && message.contentJson?.toolName === "Subagent"
+  let initialAppSnapshot = runtime.bootstrapApp();
+  assert.equal(initialAppSnapshot.session?.id, opened.currentSession.id);
+  assert.equal(initialAppSnapshot.session?.kind, "primary");
+  await waitFor(() => {
+    initialAppSnapshot = runtime.bootstrapApp();
+    return initialAppSnapshot.tasks.some(
+      (candidate) =>
+        candidate.kind === "subagent" &&
+        candidate.subagent?.agentType === "worker" &&
+        candidate.subagent?.executionMode === "background" &&
+        candidate.sessionId === opened.currentSession.id &&
+        Boolean(candidate.childSessionId)
+    );
+  }, 10_000);
+  const backgroundTask = initialAppSnapshot.tasks.find(
+    (candidate) =>
+      candidate.kind === "subagent" &&
+      candidate.subagent?.agentType === "worker" &&
+      candidate.subagent?.executionMode === "background" &&
+      candidate.sessionId === opened.currentSession.id &&
+      Boolean(candidate.childSessionId)
   );
-  const subagentPayload = subagentToolResult?.contentJson as
-    | {
-        llmContent?: {
-          status?: string;
-          task_id?: string;
-          child_session_id?: string;
-        } | null;
-      }
-    | undefined;
-  assert.equal(subagentPayload?.llmContent?.status, "running");
-  assert.ok(subagentPayload?.llmContent?.task_id);
-  assert.ok(subagentPayload?.llmContent?.child_session_id);
+  assert.ok(backgroundTask?.id);
+  assert.ok(backgroundTask?.childSessionId);
 
-  const taskId = subagentPayload!.llmContent!.task_id!;
-  const sidechainSessionId = subagentPayload!.llmContent!.child_session_id!;
+  const taskId = backgroundTask.id;
+  const sidechainSessionId = backgroundTask.childSessionId;
   const taskPath = path.join(
     projectDirFromRoot(dataRoot, workspaceRoot),
     opened.currentSession.id,
@@ -4437,7 +4454,7 @@ test("runtime supports subagent context mode, structured handoff, and background
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id,
-    content: "Check the worker background task."
+    content: `Check the worker background task ${taskId}.`
   });
 
   await waitFor(async () => {
@@ -4618,10 +4635,32 @@ test("runtime cancels a running background subagent task cooperatively", async (
     return selected.session.status === "idle";
   });
 
+  let startedSnapshot = runtime.bootstrapApp();
+  await waitFor(() => {
+    startedSnapshot = runtime.bootstrapApp();
+    return startedSnapshot.tasks.some(
+      (candidate) =>
+        candidate.kind === "subagent" &&
+        candidate.subagent?.agentType === "worker" &&
+        candidate.subagent?.executionMode === "background" &&
+        candidate.sessionId === opened.currentSession.id &&
+        candidate.status === "running"
+    );
+  }, 10_000);
+  const startedTask = startedSnapshot.tasks.find(
+    (candidate) =>
+      candidate.kind === "subagent" &&
+      candidate.subagent?.agentType === "worker" &&
+      candidate.subagent?.executionMode === "background" &&
+      candidate.sessionId === opened.currentSession.id &&
+      candidate.status === "running"
+  );
+  assert.ok(startedTask?.id);
+
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id,
-    content: "Cancel the worker background task."
+    content: `Cancel the worker background task ${startedTask.id}.`
   });
 
   await waitFor(async () => {
