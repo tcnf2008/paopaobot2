@@ -29,6 +29,9 @@ type EditToolInput = {
 type ReadSnapshot = {
   content: string;
   totalLines: number;
+  numLines: number;
+  startLine: number;
+  readMode: "full_file" | "partial_preview" | "unknown";
   readAt: string;
 };
 
@@ -118,12 +121,86 @@ function findLatestFullRead(
 
     return {
       content: typeof fileRecord.content === "string" ? fileRecord.content : "",
+      numLines: Number.isFinite(numLines) ? numLines : 0,
+      startLine: Number.isFinite(startLine) ? startLine : 0,
       totalLines: Number.isFinite(totalLines) ? totalLines : 0,
+      readMode:
+        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
+          ? fileRecord.read_mode
+          : (isFullFile ? "full_file" : "unknown"),
       readAt: message.createdAt
     };
   }
 
   return null;
+}
+
+function findLatestRead(
+  messages: TranscriptMessageSnapshot[] | undefined,
+  filePath: string
+): Omit<ReadSnapshot, "content"> | null {
+  if (!messages) {
+    return null;
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message.role !== "tool" ||
+      message.kind !== "tool_result" ||
+      message.contentJson?.toolName !== "Read"
+    ) {
+      continue;
+    }
+
+    const file = message.contentJson?.llmContent;
+    const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
+    if (!readFile || typeof readFile !== "object") {
+      continue;
+    }
+
+    const fileRecord = readFile as ReadFilePayload;
+    if (fileRecord.file_path !== filePath) {
+      continue;
+    }
+
+    const startLine =
+      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
+    const numLines =
+      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
+    const totalLines =
+      typeof fileRecord.total_lines === "number"
+        ? fileRecord.total_lines
+        : Number(fileRecord.total_lines);
+    const hasExplicitReadMode =
+      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
+    const isFullFile = hasExplicitReadMode
+      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
+      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
+
+    return {
+      numLines: Number.isFinite(numLines) ? numLines : 0,
+      startLine: Number.isFinite(startLine) ? startLine : 0,
+      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
+      readMode:
+        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
+          ? fileRecord.read_mode
+          : (isFullFile ? "full_file" : "unknown"),
+      readAt: message.createdAt
+    };
+  }
+
+  return null;
+}
+
+function formatReadProgress(readSnapshot: Omit<ReadSnapshot, "content"> | null): string {
+  if (!readSnapshot) {
+    return "No previous Read result for this file was found in the current session.";
+  }
+
+  const modeText =
+    readSnapshot.readMode === "unknown" ? "unknown mode" : readSnapshot.readMode;
+  return `Last Read covered ${readSnapshot.numLines}/${readSnapshot.totalLines} lines starting at line ${readSnapshot.startLine} (${modeText}).`;
 }
 
 function getActualMatchedString(source: string, oldString: string): string | null {
@@ -146,12 +223,14 @@ function validateReadPreconditions(
 ): ReadSnapshot {
   const readSnapshot = findLatestFullRead(context.transcriptMessages, input.file_path);
   if (!readSnapshot) {
+    const latestRead = findLatestRead(context.transcriptMessages, input.file_path);
     throwEditError(
-      "File has not been fully read in this session. Use Read on the file before editing it.",
+      `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(latestRead)}`,
       "file_not_read",
       {
         file_path: input.file_path,
-        requires_full_read: true
+        requires_full_read: true,
+        last_read: latestRead
       }
     );
   }

@@ -15,6 +15,7 @@ type ReadToolInput = {
   file_path: string;
   offset?: number;
   limit?: number;
+  read_all?: boolean;
 };
 
 type ReadMode = "full_file" | "partial_preview";
@@ -26,6 +27,7 @@ const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 用法：
 - file_path 必须是绝对路径，不能是相对路径。
 - 默认会从文件开头最多读取 ${DEFAULT_LIMIT} 行。
+- 如果你需要显式读取完整文件，设置 read_all=true，不要自己猜测 limit。
 - 当你已经知道需要哪个区段时，用 offset 和 limit 进行定向读取。
 - Read 结果会明确标出这是 full_file 还是 partial_preview。
 - 只有 full_file 读取才满足 Edit 的“先读后写”前置条件。
@@ -57,6 +59,10 @@ export const ReadTool = buildTool({
         minimum: 1,
         description:
           `最多返回的行数。和 offset 配合使用可以定向读取大文件。默认值为 ${DEFAULT_LIMIT}。`
+      },
+      read_all: {
+        type: "boolean",
+        description: "显式读取完整文件。设置为 true 时，不要再传 offset 或 limit。"
       }
     },
     required: ["file_path"]
@@ -74,9 +80,14 @@ export const ReadTool = buildTool({
     const filePathToken = tokens[0];
     let offset: number | undefined;
     let limit: number | undefined;
+    let readAll: boolean | undefined;
 
     for (let index = 1; index < tokens.length; index += 1) {
       const token = tokens[index];
+      if (token === "--read-all") {
+        readAll = true;
+        continue;
+      }
       if (token === "--offset") {
         offset = parseOptionalInt(tokens[index + 1], "--offset");
         index += 1;
@@ -97,7 +108,8 @@ export const ReadTool = buildTool({
         context.accessPermission
       ),
       offset,
-      limit
+      limit,
+      read_all: readAll
     };
   },
   normalizeInput(input, context): ReadToolInput {
@@ -108,11 +120,30 @@ export const ReadTool = buildTool({
         context.accessPermission
       ),
       offset: coerceOptionalInteger(input.offset, "offset"),
-      limit: coerceOptionalInteger(input.limit, "limit")
+      limit: coerceOptionalInteger(input.limit, "limit"),
+      read_all: input.read_all === true ? true : undefined
     };
+  },
+  validateInput(input) {
+    if (input.read_all && (typeof input.offset === "number" || typeof input.limit === "number")) {
+      return {
+        result: false,
+        message: "Read with read_all=true cannot be combined with offset or limit.",
+        code: "read_all_conflicts_with_paging",
+        llmContent: {
+          file_path: input.file_path,
+          read_all: true
+        }
+      };
+    }
+
+    return { result: true };
   },
   getInputSummary(input): string {
     const pieces = [path.relative(process.cwd(), input.file_path) || input.file_path];
+    if (input.read_all) {
+      pieces.push("read_all=true");
+    }
     if (typeof input.offset === "number") {
       pieces.push(`offset=${input.offset}`);
     }
@@ -134,8 +165,8 @@ export const ReadTool = buildTool({
 
     const content = fs.readFileSync(input.file_path, "utf8");
     const allLines = content.split(/\r?\n/);
-    const startLine = input.offset ?? 0;
-    const limit = input.limit ?? DEFAULT_LIMIT;
+    const startLine = input.read_all ? 0 : (input.offset ?? 0);
+    const limit = input.read_all ? allLines.length : (input.limit ?? DEFAULT_LIMIT);
     const endLine = startLine + limit;
     const selectedLines = allLines.slice(startLine, endLine);
     const selectedContent = selectedLines.join("\n");

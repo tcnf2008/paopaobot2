@@ -56,7 +56,8 @@ test("buildQueryTurnDecisionFromToolCall maps a parsed tool call into a tool pla
   assert.deepEqual(decision.plan?.input, {
     file_path: targetFile,
     offset: undefined,
-    limit: undefined
+    limit: undefined,
+    read_all: undefined
   });
 });
 

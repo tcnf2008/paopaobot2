@@ -29,6 +29,13 @@ type ReadFilePayload = {
   is_full_file?: unknown;
 };
 
+type ReadProgress = {
+  numLines: number;
+  totalLines: number;
+  startLine: number;
+  readMode: "full_file" | "partial_preview" | "unknown";
+};
+
 function findLatestFullRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
@@ -91,6 +98,79 @@ function findLatestFullRead(
   return false;
 }
 
+function findLatestRead(
+  messages: TranscriptMessageSnapshot[] | undefined,
+  filePath: string
+): ReadProgress | null {
+  if (!messages) {
+    return null;
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message.role !== "tool" ||
+      message.kind !== "tool_result" ||
+      message.contentJson?.toolName !== "Read"
+    ) {
+      continue;
+    }
+
+    const llmContent =
+      message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
+        ? (message.contentJson.llmContent as Record<string, unknown>)
+        : null;
+    const readFile = llmContent?.file;
+    if (!readFile || typeof readFile !== "object") {
+      continue;
+    }
+
+    const fileRecord = readFile as ReadFilePayload;
+    if (fileRecord.file_path !== filePath) {
+      continue;
+    }
+
+    const startLine =
+      typeof fileRecord.start_line === "number"
+        ? fileRecord.start_line
+        : Number(fileRecord.start_line);
+    const numLines =
+      typeof fileRecord.num_lines === "number"
+        ? fileRecord.num_lines
+        : Number(fileRecord.num_lines);
+    const totalLines =
+      typeof fileRecord.total_lines === "number"
+        ? fileRecord.total_lines
+        : Number(fileRecord.total_lines);
+    const hasExplicitReadMode =
+      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
+    const isFullFile = hasExplicitReadMode
+      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
+      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
+
+    return {
+      numLines: Number.isFinite(numLines) ? numLines : 0,
+      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
+      startLine: Number.isFinite(startLine) ? startLine : 0,
+      readMode:
+        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
+          ? fileRecord.read_mode
+          : (isFullFile ? "full_file" : "unknown")
+    };
+  }
+
+  return null;
+}
+
+function formatReadProgress(readProgress: ReadProgress | null): string {
+  if (!readProgress) {
+    return "No previous Read result for this file was found in the current session.";
+  }
+
+  const modeText = readProgress.readMode === "unknown" ? "unknown mode" : readProgress.readMode;
+  return `Last Read covered ${readProgress.numLines}/${readProgress.totalLines} lines starting at line ${readProgress.startLine} (${modeText}).`;
+}
+
 export const WriteTool = buildTool({
   name: "Write",
   description: `Write a complete file inside the workspace.
@@ -148,14 +228,18 @@ Usage:
       return { result: true };
     }
 
+    const latestRead = findLatestRead(context.transcriptMessages, input.file_path);
     return {
       result: false,
       message:
-        "File already exists and has not been fully read in this session. Read it before overwriting it with Write.",
+        "File already exists and has not been fully read in this session. " +
+        "Read it before overwriting it with Write. " +
+        formatReadProgress(latestRead),
       code: "write_requires_full_read",
       llmContent: {
         file_path: input.file_path,
-        requires_full_read: true
+        requires_full_read: true,
+        last_read: latestRead
       }
     };
   },

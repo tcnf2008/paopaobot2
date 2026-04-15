@@ -2340,6 +2340,7 @@ test("Edit fails when the file has not been fully read in the session", async ()
   assert.ok(toolError);
   assert.equal(toolError?.contentJson?.code, "file_not_read");
   assert.match(toolError?.contentText ?? "", /fully read/);
+  assert.match(toolError?.contentText ?? "", /No previous Read result/);
 });
 
 test("runtime records truncated tool arguments as a retryable tool failure and lets the model retry", async () => {
@@ -2820,6 +2821,198 @@ test("Edit rejects partial Read previews as edit preconditions", async () => {
   const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
   assert.ok(toolError);
   assert.equal(toolError?.contentJson?.code, "file_not_read");
+  assert.match(toolError?.contentText ?? "", /Last Read covered 1\/3 lines/);
+});
+
+test("Read supports explicit full-file mode with read_all", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "line 1\nline 2\nline 3", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput("Read", { file_path: targetFile, read_all: true }, { workspaceRoot }),
+        turnLabel: "read-all",
+        finishReason: "tool_calls",
+        assistantText: "Reading the full file explicitly.",
+        toolCallId: "tool_read_all",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Reading the full file explicitly.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "after-read-all",
+      finishReason: "stop",
+      assistantText: "The file has been read fully.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "The file has been read fully.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Please inspect the full file contents."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const readResult = selected.messages.find(
+    (message) =>
+      message.role === "tool" &&
+      message.kind === "tool_result" &&
+      message.contentJson?.toolName === "Read"
+  );
+  assert.ok(readResult);
+  const readPayload = readResult.contentJson as
+    | {
+        llmContent?: {
+          file?: {
+            num_lines?: number;
+            total_lines?: number;
+            read_mode?: string;
+            is_full_file?: boolean;
+          };
+        };
+      }
+    | null
+    | undefined;
+  assert.equal(readPayload?.llmContent?.file?.num_lines, 3);
+  assert.equal(readPayload?.llmContent?.file?.total_lines, 3);
+  assert.equal(readPayload?.llmContent?.file?.read_mode, "full_file");
+  assert.equal(readPayload?.llmContent?.file?.is_full_file, true);
+});
+
+test("Write reports the last read progress when a partial preview is not enough", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const targetFile = path.join(workspaceRoot, "notes.txt");
+  fs.writeFileSync(targetFile, "line 1\nline 2\nline 3", "utf8");
+
+  const gateway = new ScriptedGateway((input) => {
+    if (!hasToolCall(input.prompt.queryMessages, "Read")) {
+      return {
+        plan: createToolPlanFromInput("Read", { file_path: targetFile, limit: 2 }, { workspaceRoot }),
+        turnLabel: "preview-before-write",
+        finishReason: "tool_calls",
+        assistantText: "Previewing the file first.",
+        toolCallId: "tool_preview_before_write",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Previewing the file first.",
+            selectedToolName: "Read",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Write",
+          {
+            file_path: targetFile,
+            content: "line 1\nline 2\nline 3\nline 4"
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "write-after-partial-read",
+        finishReason: "tool_calls",
+        assistantText: "Overwriting after a preview read.",
+        toolCallId: "tool_write_after_partial_read",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Overwriting after a preview read.",
+            selectedToolName: "Write",
+            selectedArgumentsJson: "{}",
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "after-partial-write-error",
+      finishReason: "stop",
+      assistantText: "I need a full read before overwriting the file.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "I need a full read before overwriting the file.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Preview then overwrite the file."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  const toolError = selected.messages.find((message) => message.role === "tool" && message.kind === "error");
+  assert.ok(toolError);
+  assert.equal(toolError?.contentJson?.code, "write_requires_full_read");
+  assert.match(toolError?.contentText ?? "", /Last Read covered 2\/3 lines/);
 });
 
 test("Edit fails when the file changed after it was read", async () => {
