@@ -1,7 +1,9 @@
-import type {
-  TranscriptMessageSnapshot,
-  WorkspaceSnapshot
+import {
+  getTranscriptMessageMetadata,
+  getTranscriptToolCallId,
+  getTranscriptToolName
 } from "@paopao/shared";
+import type { TranscriptMessageSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 import type { TranscriptStore } from "../persistence/TranscriptStore.ts";
 
 export type TranscriptNormalizationIssueCode =
@@ -26,11 +28,11 @@ export type TranscriptRepairResult = {
 };
 
 export function getToolCallId(message: TranscriptMessageSnapshot): string | null {
-  return typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+  return getTranscriptToolCallId(message);
 }
 
 export function getToolName(message: TranscriptMessageSnapshot): string | null {
-  return typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+  return getTranscriptToolName(message);
 }
 
 function isWhitespaceOnlyAssistantMessage(message: TranscriptMessageSnapshot): boolean {
@@ -62,7 +64,7 @@ function isAttachmentWithoutPayload(message: TranscriptMessageSnapshot): boolean
     message.role === "attachment" &&
     message.kind === "attachment" &&
     !message.contentText.trim() &&
-    !message.contentJson
+    !getTranscriptMessageMetadata(message)
   );
 }
 
@@ -99,7 +101,7 @@ export function findUnpairedToolUses(
       continue;
     }
 
-    if (message.role === "tool") {
+    if (message.role === "tool" || message.kind === "tool_result" || message.kind === "error") {
       const toolCallId = getToolCallId(message);
       if (toolCallId) {
         pending.delete(toolCallId);
@@ -129,10 +131,10 @@ function appendRecoveredToolResults(
 
     const alreadyRecovered = messages.some(
       (entry) =>
-        entry.role === "tool" &&
+        (entry.role === "tool" || entry.kind === "error" || entry.kind === "tool_result") &&
         entry.kind === "error" &&
         getToolCallId(entry) === toolCallId &&
-        entry.contentJson?.recovered === true
+        getTranscriptMessageMetadata(entry)?.recovered === true
     );
     if (alreadyRecovered) {
       continue;
@@ -140,10 +142,26 @@ function appendRecoveredToolResults(
 
     repaired.push(
       transcriptStore.appendMessage(workspace.rootPath, sessionId, {
-        role: "tool",
+        role: "user",
         kind: "error",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: toolCallId,
+            tool_name: getToolName(message),
+            content:
+              "Recovered missing tool result. Treat the previous tool call as failed and continue from the transcript state that already exists.",
+            is_error: true
+          }
+        ],
         contentText:
           "Recovered missing tool result. Treat the previous tool call as failed and continue from the transcript state that already exists.",
+        metadata: {
+          toolCallId,
+          toolName: getToolName(message),
+          recovered: true,
+          recoverySourceMessageId: message.id
+        },
         contentJson: {
           toolCallId,
           toolName: getToolName(message),
@@ -205,7 +223,7 @@ function normalizeRuntimeMessages(
       continue;
     }
 
-    if (message.role === "tool") {
+    if (message.role === "tool" || message.kind === "tool_result" || message.kind === "error") {
       const toolCallId = getToolCallId(message);
       if (!toolCallId || !pendingToolUseIds.has(toolCallId)) {
         issueCounts.set(
@@ -255,7 +273,7 @@ export function repairTranscriptForRuntime(input: {
     appendedMessages,
     runtimeMessages,
     issues: buildIssueSummary(issueCounts),
-    hadTrailingUserMessage: lastRelevant?.role === "user"
+    hadTrailingUserMessage: lastRelevant?.role === "user" && lastRelevant?.kind === "text"
   };
 }
 

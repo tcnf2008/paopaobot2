@@ -1826,7 +1826,9 @@ export class QueryLoop {
     input: {
       role: TranscriptMessageSnapshot["role"];
       kind: TranscriptMessageSnapshot["kind"];
-      contentText: string;
+      content?: TranscriptMessageSnapshot["content"];
+      metadata?: Record<string, unknown>;
+      contentText?: string;
       contentJson?: Record<string, unknown>;
       breakParentChain?: boolean;
       isSidechain?: boolean;
@@ -1834,7 +1836,10 @@ export class QueryLoop {
       promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
-    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, input);
+    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, {
+      ...input,
+      content: input.content ?? undefined
+    });
     this.options.onMessageCreated(workspace.id, sessionId, message);
     return message;
   }

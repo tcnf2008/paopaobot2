@@ -1,15 +1,21 @@
 import fs from "node:fs";
+import {
+  getTranscriptMessageText,
+  getTranscriptToolCallId,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type {
   AttachmentAssetSnapshot,
   SessionCompactionSnapshot,
   SessionSnapshot,
+  TranscriptContentBlock,
   TranscriptMessageKind,
   TranscriptMessageRole,
   TranscriptMessageSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout, type SessionLocator } from "./storageLayout.ts";
-import { repairTranscriptForRuntime, getToolCallId } from "../session/transcriptProtocol.ts";
+import { repairTranscriptForRuntime } from "../session/transcriptProtocol.ts";
 
 type TranscriptStoreOptions = {
   createId: (prefix: string) => string;
@@ -20,7 +26,10 @@ type TranscriptStoreOptions = {
 type AppendMessageInput = {
   role: TranscriptMessageRole;
   kind: TranscriptMessageKind;
-  contentText: string;
+  content?: TranscriptContentBlock[];
+  subtype?: string | null;
+  metadata?: Record<string, unknown>;
+  contentText?: string;
   contentJson?: Record<string, unknown>;
   parentMessageId?: string | null;
   logicalParentMessageId?: string | null;
@@ -31,6 +40,79 @@ type AppendMessageInput = {
   promptId?: string | null;
   attachments?: AttachmentAssetSnapshot[] | null;
 };
+
+function deriveContentFromLegacyInput(input: AppendMessageInput): TranscriptContentBlock[] {
+  if (Array.isArray(input.content) && input.content.length > 0) {
+    return input.content;
+  }
+
+  if (input.kind === "tool_use") {
+    const metadata = input.metadata ?? input.contentJson ?? {};
+    return [
+      {
+        type: "tool_use",
+        id: typeof metadata.toolCallId === "string" ? metadata.toolCallId : "",
+        name: typeof metadata.toolName === "string" ? metadata.toolName : "tool",
+        input:
+          metadata.input && typeof metadata.input === "object"
+            ? (metadata.input as Record<string, unknown>)
+            : {}
+      }
+    ];
+  }
+
+  if (input.kind === "tool_result" || input.kind === "error") {
+    const metadata = input.metadata ?? input.contentJson ?? {};
+    return [
+      {
+        type: "tool_result",
+        tool_use_id: typeof metadata.toolCallId === "string" ? metadata.toolCallId : "",
+        tool_name: typeof metadata.toolName === "string" ? metadata.toolName : null,
+        content: input.contentText ?? "",
+        is_error: input.kind === "error"
+      }
+    ];
+  }
+
+  return [
+    {
+      type: "text",
+      text: input.contentText ?? ""
+    }
+  ];
+}
+
+function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: TranscriptMessageSnapshot): TranscriptMessageSnapshot {
+  const content =
+    Array.isArray(parsed.content) && parsed.content.length > 0
+      ? parsed.content
+      : deriveContentFromLegacyInput({
+          role: parsed.role,
+          kind: parsed.kind,
+          contentText: parsed.contentText,
+          contentJson: parsed.contentJson ?? undefined,
+          attachments: parsed.attachments ?? null
+        });
+  const metadata = parsed.metadata ?? parsed.contentJson ?? null;
+
+  return {
+    ...parsed,
+    parentMessageId:
+      parsed.parentMessageId === undefined ? previous?.id ?? null : parsed.parentMessageId,
+    logicalParentMessageId:
+      parsed.logicalParentMessageId === undefined ? null : parsed.logicalParentMessageId,
+    isSidechain: parsed.isSidechain ?? false,
+    agentId: parsed.agentId ?? null,
+    taskId: parsed.taskId ?? null,
+    promptId: parsed.promptId ?? null,
+    subtype: parsed.subtype ?? null,
+    content,
+    metadata,
+    contentText: parsed.contentText ?? getTranscriptMessageText({ ...parsed, content, metadata }),
+    contentJson: parsed.contentJson ?? metadata,
+    attachments: Array.isArray(parsed.attachments) ? parsed.attachments : null
+  };
+}
 
 export type TranscriptSessionRecoverySnapshot = {
   sessionId: string;
@@ -96,20 +178,6 @@ export class TranscriptStore {
     );
   }
 
-  private migrateLegacyTranscriptIfNeeded(rootPath: string, sessionId: string, targetPath: string): void {
-    if (fs.existsSync(targetPath)) {
-      return;
-    }
-
-    const legacyPath = this.options.storageLayout.getLegacyTranscriptPath(rootPath, sessionId);
-    if (!fs.existsSync(legacyPath)) {
-      return;
-    }
-
-    this.options.storageLayout.ensureDir(targetPath);
-    fs.copyFileSync(legacyPath, targetPath);
-  }
-
   listMessages(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
     const transcriptPath = this.resolveTranscriptPath(rootPath, sessionId);
     if (!transcriptPath || !fs.existsSync(transcriptPath)) {
@@ -127,18 +195,7 @@ export class TranscriptStore {
       try {
         const parsed = JSON.parse(line) as TranscriptMessageSnapshot;
         const previous = messages[messages.length - 1];
-        messages.push({
-          ...parsed,
-          parentMessageId:
-            parsed.parentMessageId === undefined ? previous?.id ?? null : parsed.parentMessageId,
-          logicalParentMessageId:
-            parsed.logicalParentMessageId === undefined ? null : parsed.logicalParentMessageId,
-          isSidechain: parsed.isSidechain ?? false,
-          agentId: parsed.agentId ?? null,
-          taskId: parsed.taskId ?? null,
-          promptId: parsed.promptId ?? null,
-          attachments: Array.isArray(parsed.attachments) ? parsed.attachments : null
-        });
+        messages.push(normalizeMessage(parsed, previous));
       } catch {
         break;
       }
@@ -163,10 +220,11 @@ export class TranscriptStore {
     input: AppendMessageInput
   ): TranscriptMessageSnapshot {
     const transcriptPath = this.getWritableTranscriptPath(rootPath, sessionId, input);
-    this.migrateLegacyTranscriptIfNeeded(rootPath, sessionId, transcriptPath);
     this.options.storageLayout.ensureDir(transcriptPath);
     const existingMessages = this.listMessages(rootPath, sessionId);
     const previousMessage = existingMessages[existingMessages.length - 1];
+    const content = deriveContentFromLegacyInput(input);
+    const metadata = input.metadata ?? input.contentJson ?? null;
     const nextMessage: TranscriptMessageSnapshot = {
       id: this.options.createId("msg"),
       sessionId,
@@ -186,14 +244,30 @@ export class TranscriptStore {
       agentId: input.agentId ?? null,
       taskId: input.taskId ?? null,
       promptId: input.promptId ?? null,
-      contentText: input.contentText,
-      contentJson: input.contentJson ?? null,
+      subtype: input.subtype ?? null,
+      content,
+      metadata,
+      contentText:
+        input.contentText ??
+        getTranscriptMessageText({
+          id: "",
+          sessionId,
+          sequenceNo: 0,
+          role: input.role,
+          kind: input.kind,
+          content,
+          metadata,
+          contentJson: metadata,
+          createdAt: this.options.nowIso()
+        } as TranscriptMessageSnapshot),
+      contentJson: input.contentJson ?? metadata,
       attachments: input.attachments ?? null,
       createdAt: this.options.nowIso()
     };
 
-    fs.appendFileSync(transcriptPath, `${JSON.stringify(nextMessage)}\n`);
-    return nextMessage;
+    const normalized = normalizeMessage(nextMessage, previousMessage);
+    fs.appendFileSync(transcriptPath, `${JSON.stringify(normalized)}\n`);
+    return normalized;
   }
 
   getRecoverySnapshot(
@@ -210,6 +284,10 @@ export class TranscriptStore {
       messages: storedMessages
     });
     const messages = repaired.runtimeMessages;
+    const lastMessage = messages[messages.length - 1];
+    if (!lastMessage) {
+      return null;
+    }
 
     const firstUserText = messages.find(
       (message) => message.role === "user" && message.kind === "text" && message.contentText.trim()
@@ -217,7 +295,6 @@ export class TranscriptStore {
     const latestUserMessage = [...messages]
       .reverse()
       .find((message) => message.role === "user" && message.kind === "text" && message.contentText.trim());
-    const lastMessage = messages[messages.length - 1];
     const unresolvedToolUses = new Map<
       string,
       {
@@ -226,22 +303,19 @@ export class TranscriptStore {
     >();
 
     for (const message of messages) {
-      const toolCallId = getToolCallId(message);
+      const toolCallId = getTranscriptToolCallId(message);
       if (!toolCallId) {
         continue;
       }
 
       if (message.role === "assistant" && message.kind === "tool_use") {
         unresolvedToolUses.set(toolCallId, {
-          toolName:
-            typeof message.contentJson?.toolName === "string"
-              ? (message.contentJson.toolName as SessionSnapshot["latestToolName"])
-              : null
+          toolName: getTranscriptToolName(message) as SessionSnapshot["latestToolName"] | null
         });
         continue;
       }
 
-      if (message.role === "tool") {
+      if (message.role === "tool" || message.kind === "tool_result" || message.kind === "error") {
         unresolvedToolUses.delete(toolCallId);
       }
     }
@@ -290,17 +364,14 @@ export class TranscriptStore {
     }
 
     const lastMessage = messages[messages.length - 1];
-    if (lastMessage.role === "user") {
+    if (lastMessage.role === "user" && lastMessage.kind === "text") {
       return "resuming";
     }
-    if (lastMessage.role === "tool") {
+    if (lastMessage.role === "tool" || lastMessage.kind === "tool_result" || lastMessage.kind === "error") {
       return "retrying";
     }
     if (lastMessage.role === "assistant" && lastMessage.kind === "status") {
       return "waiting_user";
-    }
-    if (lastMessage.role === "assistant" && lastMessage.kind === "error") {
-      return "error";
     }
 
     return "idle";

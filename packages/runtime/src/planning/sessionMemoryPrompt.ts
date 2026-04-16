@@ -1,3 +1,8 @@
+import {
+  getTranscriptMessageText,
+  getTranscriptToolInput,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type { SessionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
 import type { QueryProtocolMessage } from "./prompt.ts";
 import type { SessionMemorySnapshot } from "../persistence/SessionMemoryStore.ts";
@@ -61,7 +66,7 @@ export function deriveFallbackSessionMemory(input: {
   const activeSkills: string[] = [];
 
   for (const message of input.messages) {
-    const text = normalize(message.contentText);
+    const text = normalize(getTranscriptMessageText(message));
     if (!text) {
       continue;
     }
@@ -73,13 +78,9 @@ export function deriveFallbackSessionMemory(input: {
       assistantUpdates.push(text);
     }
     if (message.kind === "tool_use") {
-      const toolName =
-        typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : "tool";
+      const toolName = getTranscriptToolName(message) ?? "tool";
       toolActions.push(`${toolName}: ${text}`);
-      const inputJson =
-        message.contentJson?.input && typeof message.contentJson.input === "object"
-          ? (message.contentJson.input as Record<string, unknown>)
-          : {};
+      const inputJson = getTranscriptToolInput(message) ?? {};
       const filePath = typeof inputJson.file_path === "string" ? inputJson.file_path : null;
       if (filePath) {
         files.push(filePath);

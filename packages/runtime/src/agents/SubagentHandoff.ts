@@ -1,3 +1,8 @@
+import {
+  getTranscriptMessageText,
+  getTranscriptToolInput,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type { ToolName, TranscriptMessageSnapshot } from "@paopao/shared";
 import type { SubagentHandoff, SubagentRiskLevel } from "./SubagentTypes.ts";
 
@@ -6,13 +11,12 @@ function unique<T>(values: T[]): T[] {
 }
 
 function getToolName(message: TranscriptMessageSnapshot): ToolName | null {
-  const toolName = message.contentJson?.toolName;
+  const toolName = getTranscriptToolName(message);
   return typeof toolName === "string" ? (toolName as ToolName) : null;
 }
 
 function getToolInput(message: TranscriptMessageSnapshot): Record<string, unknown> {
-  const input = message.contentJson?.input;
-  return typeof input === "object" && input !== null ? input as Record<string, unknown> : {};
+  return getTranscriptToolInput(message) ?? {};
 }
 
 function getStringInput(message: TranscriptMessageSnapshot, key: string): string | null {
@@ -53,7 +57,7 @@ export function buildSubagentHandoff(input: {
     (message) => message.role === "assistant" && message.kind === "tool_use"
   );
   const toolResultErrors = input.messages.filter(
-    (message) => message.role === "tool" && message.kind === "error"
+    (message) => message.kind === "error"
   );
   const toolsUsed = unique(toolUseMessages.map(getToolName).filter((tool): tool is ToolName => Boolean(tool)));
   const changedFiles = unique(
@@ -82,7 +86,7 @@ export function buildSubagentHandoff(input: {
       .filter((command) => /test|typecheck|lint|check|verify|tsc|vitest|tsx --test/i.test(command))
   );
   const errors = toolResultErrors
-    .map((message) => message.contentText.trim())
+    .map((message) => getTranscriptMessageText(message).trim())
     .filter(Boolean);
   const status: SubagentHandoff["status"] = input.failed
     ? "failed"

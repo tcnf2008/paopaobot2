@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getTranscriptMessageMetadata, getTranscriptToolName } from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -84,14 +85,13 @@ function findLatestFullRead(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
-      message.role !== "tool" ||
       message.kind !== "tool_result" ||
-      message.contentJson?.toolName !== "Read"
+      getTranscriptToolName(message) !== "Read"
     ) {
       continue;
     }
 
-    const file = message.contentJson?.llmContent;
+    const file = getTranscriptMessageMetadata(message)?.llmContent;
     const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
     if (!readFile || typeof readFile !== "object") {
       continue;
@@ -146,14 +146,13 @@ function findLatestRead(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
-      message.role !== "tool" ||
       message.kind !== "tool_result" ||
-      message.contentJson?.toolName !== "Read"
+      getTranscriptToolName(message) !== "Read"
     ) {
       continue;
     }
 
-    const file = message.contentJson?.llmContent;
+    const file = getTranscriptMessageMetadata(message)?.llmContent;
     const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
     if (!readFile || typeof readFile !== "object") {
       continue;

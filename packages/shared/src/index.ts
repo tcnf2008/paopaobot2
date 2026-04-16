@@ -314,6 +314,44 @@ export type TranscriptMessageKind =
   | "attachment"
   | "interrupted";
 
+export type TranscriptTextContentBlock = {
+  type: "text";
+  text: string;
+};
+
+export type TranscriptThinkingContentBlock = {
+  type: "thinking";
+  thinking: string;
+  redacted?: boolean;
+};
+
+export type TranscriptToolUseContentBlock = {
+  type: "tool_use";
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+};
+
+export type TranscriptToolResultContentBlock = {
+  type: "tool_result";
+  tool_use_id: string;
+  tool_name?: string | null;
+  content:
+    | string
+    | Array<{
+        type: "text";
+        text: string;
+      }>
+    | Record<string, unknown>;
+  is_error?: boolean;
+};
+
+export type TranscriptContentBlock =
+  | TranscriptTextContentBlock
+  | TranscriptThinkingContentBlock
+  | TranscriptToolUseContentBlock
+  | TranscriptToolResultContentBlock;
+
 export type TranscriptMessageSnapshot = {
   id: string;
   sessionId: string;
@@ -326,6 +364,9 @@ export type TranscriptMessageSnapshot = {
   agentId?: string | null;
   taskId?: string | null;
   promptId?: string | null;
+  subtype?: string | null;
+  content?: TranscriptContentBlock[] | null;
+  metadata?: Record<string, unknown> | null;
   contentText: string;
   contentJson?: Record<string, unknown> | null;
   attachments?: AttachmentAssetSnapshot[] | null;
@@ -672,6 +713,123 @@ export interface DesktopApi {
   importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
   exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
+}
+
+export function getTranscriptMessageMetadata(
+  message: TranscriptMessageSnapshot
+): Record<string, unknown> | null {
+  return message.metadata ?? message.contentJson ?? null;
+}
+
+export function getTranscriptMessageText(message: TranscriptMessageSnapshot): string {
+  const textBlocks = (message.content ?? [])
+    .filter((block): block is TranscriptTextContentBlock => block.type === "text")
+    .map((block) => block.text);
+  if (textBlocks.length > 0) {
+    return textBlocks.join("\n");
+  }
+
+  return message.contentText ?? "";
+}
+
+export function getTranscriptMessageThinking(message: TranscriptMessageSnapshot): string[] {
+  return (message.content ?? [])
+    .filter((block): block is TranscriptThinkingContentBlock => block.type === "thinking")
+    .map((block) => block.thinking);
+}
+
+export function getTranscriptToolUseBlock(
+  message: TranscriptMessageSnapshot
+): TranscriptToolUseContentBlock | null {
+  const blocks = message.content ?? [];
+  const block = blocks.find(
+    (entry): entry is TranscriptToolUseContentBlock => entry.type === "tool_use"
+  );
+  if (block) {
+    return block;
+  }
+
+  const metadata = getTranscriptMessageMetadata(message);
+  const toolCallId = typeof metadata?.toolCallId === "string" ? metadata.toolCallId : null;
+  const toolName = typeof metadata?.toolName === "string" ? metadata.toolName : null;
+  const input =
+    metadata?.input && typeof metadata.input === "object"
+      ? (metadata.input as Record<string, unknown>)
+      : null;
+  if (!toolCallId || !toolName || !input) {
+    return null;
+  }
+
+  return {
+    type: "tool_use",
+    id: toolCallId,
+    name: toolName,
+    input
+  };
+}
+
+export function getTranscriptToolResultBlock(
+  message: TranscriptMessageSnapshot
+): TranscriptToolResultContentBlock | null {
+  const blocks = message.content ?? [];
+  const block = blocks.find(
+    (entry): entry is TranscriptToolResultContentBlock => entry.type === "tool_result"
+  );
+  if (block) {
+    return block;
+  }
+
+  const metadata = getTranscriptMessageMetadata(message);
+  const toolCallId = typeof metadata?.toolCallId === "string" ? metadata.toolCallId : null;
+  if (!toolCallId) {
+    return null;
+  }
+
+  return {
+    type: "tool_result",
+    tool_use_id: toolCallId,
+    tool_name: typeof metadata?.toolName === "string" ? metadata.toolName : null,
+    content: getTranscriptMessageText(message),
+    is_error: message.kind === "error"
+  };
+}
+
+export function getTranscriptToolCallId(message: TranscriptMessageSnapshot): string | null {
+  return getTranscriptToolUseBlock(message)?.id ?? getTranscriptToolResultBlock(message)?.tool_use_id ?? null;
+}
+
+export function getTranscriptToolName(message: TranscriptMessageSnapshot): string | null {
+  return (
+    getTranscriptToolUseBlock(message)?.name ??
+    getTranscriptToolResultBlock(message)?.tool_name ??
+    null
+  );
+}
+
+export function getTranscriptToolInput(
+  message: TranscriptMessageSnapshot
+): Record<string, unknown> | null {
+  return getTranscriptToolUseBlock(message)?.input ?? null;
+}
+
+export function getTranscriptToolResultText(message: TranscriptMessageSnapshot): string {
+  const block = getTranscriptToolResultBlock(message);
+  if (!block) {
+    return getTranscriptMessageText(message);
+  }
+
+  if (typeof block.content === "string") {
+    return block.content;
+  }
+
+  if (Array.isArray(block.content)) {
+    return block.content
+      .filter((entry): entry is { type: "text"; text: string } => entry.type === "text")
+      .map((entry) => entry.text)
+      .join("\n");
+  }
+
+  return getTranscriptMessageText(message);
 }
 
 export function containsToolCallMarkup(text: string | null | undefined): boolean {

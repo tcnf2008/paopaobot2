@@ -308,12 +308,32 @@ export class ToolExecutionPipeline {
       promptId: string | null;
     }
   ): TranscriptMessageSnapshot {
+    const recoveredToolCallId = input.recovery.toolCallId ?? `recovery_${Date.now()}`;
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
+      content: [
+        {
+          type: "tool_use",
+          id: recoveredToolCallId,
+          name: input.recovery.toolName,
+          input: {
+            _recovered_tool_call_failure: input.recovery.errorCode
+          }
+        }
+      ],
       contentText: "",
+      metadata: {
+        toolCallId: recoveredToolCallId,
+        toolName: input.recovery.toolName,
+        input: {
+          _recovered_tool_call_failure: input.recovery.errorCode
+        },
+        inputSummary: this.buildRecoveryInputSummary(input.recovery),
+        trace: input.trace
+      },
       contentJson: {
-        toolCallId: input.recovery.toolCallId,
+        toolCallId: recoveredToolCallId,
         toolName: input.recovery.toolName,
         input: {
           _recovered_tool_call_failure: input.recovery.errorCode
@@ -329,17 +349,36 @@ export class ToolExecutionPipeline {
     this.updateSession(workspace, session.id, {
       lastMessageAt: toolUseMessage.createdAt,
       status: "executing_tool",
-      latestToolCallId: input.recovery.toolCallId,
+      latestToolCallId: recoveredToolCallId,
       latestToolName: input.recovery.toolName as SessionSnapshot["latestToolName"],
       messageCount: toolUseMessage.sequenceNo
     });
 
     const errorMessage = this.appendMessage(workspace, session.id, {
-      role: "tool",
+      role: "user",
       kind: "error",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: recoveredToolCallId,
+          tool_name: input.recovery.toolName,
+          content: input.recovery.errorText,
+          is_error: true
+        }
+      ],
       contentText: input.recovery.errorText,
+      metadata: {
+        toolCallId: recoveredToolCallId,
+        toolName: input.recovery.toolName,
+        code: input.recovery.errorCode,
+        llmContent: {
+          retryable: input.recovery.retryable,
+          finish_reason: input.recovery.finishReason,
+          partial_arguments_json: truncatePreview(input.recovery.argumentsJson, 600)
+        }
+      },
       contentJson: {
-        toolCallId: input.recovery.toolCallId,
+        toolCallId: recoveredToolCallId,
         toolName: input.recovery.toolName,
         code: input.recovery.errorCode,
         llmContent: {
@@ -434,10 +473,35 @@ export class ToolExecutionPipeline {
     execution: QueryLoopToolExecution,
     promptId: string | null
   ): TranscriptMessageSnapshot {
+    const narration = this.getToolUseNarration(execution);
+    const contentBlocks: NonNullable<TranscriptMessageSnapshot["content"]> = [
+      ...(narration
+        ? [
+            {
+              type: "text" as const,
+              text: narration
+            }
+          ]
+        : []),
+      {
+        type: "tool_use" as const,
+        id: execution.toolCallId,
+        name: execution.plan.toolName,
+        input: execution.plan.input
+      }
+    ];
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
-      contentText: this.getToolUseNarration(execution),
+      content: contentBlocks,
+      contentText: narration,
+      metadata: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        input: execution.plan.input,
+        inputSummary: execution.plan.inputSummary,
+        trace: execution.trace ?? null
+      },
       contentJson: {
         toolCallId: execution.toolCallId,
         toolName: execution.plan.toolName,
@@ -570,9 +634,37 @@ export class ToolExecutionPipeline {
       );
 
       const toolResultMessage = this.appendMessage(workspace, session.id, {
-        role: "tool",
+        role: "user",
         kind: "tool_result",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: execution.toolCallId,
+            tool_name: execution.plan.toolName,
+            content: result.rawOutputText
+          }
+        ],
         contentText: result.preview,
+        metadata: {
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          display: result.display ?? null,
+          llmContent: persisted
+            ? ("buildPersistedLlmContent" in result &&
+              typeof result.buildPersistedLlmContent === "function"
+                ? result.buildPersistedLlmContent(persisted)
+                : result.llmContent)
+            : result.llmContent,
+          artifact:
+            persisted
+              ? {
+                  artifactId: persisted.artifactId,
+                  path: persisted.storageUri,
+                  sizeBytes: persisted.sizeBytes,
+                  artifactKind: persisted.artifactKind
+                }
+              : null
+        },
         contentJson: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
@@ -653,9 +745,24 @@ export class ToolExecutionPipeline {
         "Tool execution failed"
       );
       const errorMessage = this.appendMessage(workspace, session.id, {
-        role: "tool",
+        role: "user",
         kind: "error",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: execution.toolCallId,
+            tool_name: execution.plan.toolName,
+            content: formatToolExecutionErrorForUser(error, execution.plan.toolName),
+            is_error: true
+          }
+        ],
         contentText: formatToolExecutionErrorForUser(error, execution.plan.toolName),
+        metadata: {
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          code: error instanceof ToolExecutionError ? error.code : "tool_failed",
+          llmContent: buildToolErrorLlmContent(error)
+        },
         contentJson: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
@@ -687,7 +794,22 @@ export class ToolExecutionPipeline {
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
+      content: [
+        {
+          type: "tool_use",
+          id: execution.toolCallId,
+          name: execution.plan.toolName,
+          input: execution.plan.input
+        }
+      ],
       contentText: "",
+      metadata: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        input: execution.plan.input,
+        inputSummary: execution.plan.inputSummary,
+        trace: execution.trace ?? null
+      },
       contentJson: {
         toolCallId: execution.toolCallId,
         toolName: execution.plan.toolName,
@@ -709,12 +831,29 @@ export class ToolExecutionPipeline {
     });
 
     const skippedMessage = this.appendMessage(workspace, session.id, {
-      role: "tool",
+      role: "user",
       kind: "tool_result",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: execution.toolCallId,
+          tool_name: execution.plan.toolName,
+          content:
+            reason === "requires_action"
+              ? `Skipped ${execution.plan.toolName} because a previous tool call requires user action.`
+              : `Skipped ${execution.plan.toolName} because a previous tool call in the same turn failed.`
+        }
+      ],
       contentText:
         reason === "requires_action"
           ? `Skipped ${execution.plan.toolName} because a previous tool call requires user action.`
           : `Skipped ${execution.plan.toolName} because a previous tool call in the same turn failed.`,
+      metadata: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        skipped: true,
+        reason
+      },
       contentJson: {
         toolCallId: execution.toolCallId,
         toolName: execution.plan.toolName,
@@ -849,7 +988,9 @@ export class ToolExecutionPipeline {
     input: {
       role: TranscriptMessageSnapshot["role"];
       kind: TranscriptMessageSnapshot["kind"];
-      contentText: string;
+      content?: TranscriptMessageSnapshot["content"];
+      metadata?: Record<string, unknown>;
+      contentText?: string;
       contentJson?: Record<string, unknown>;
       attachments?: TranscriptMessageSnapshot["attachments"];
       isSidechain?: boolean;
@@ -857,7 +998,10 @@ export class ToolExecutionPipeline {
       promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
-    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, input);
+    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, {
+      ...input,
+      content: input.content ?? undefined
+    });
     this.options.onMessageCreated(workspace.id, sessionId, message);
     return message;
   }

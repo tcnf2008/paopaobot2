@@ -6,6 +6,11 @@ import type {
 } from "./types.ts";
 import type { AppSettings } from "@paopao/shared";
 import {
+  AnthropicAgentTurnProvider,
+  readAnthropicAgentTurnConfig,
+  type AnthropicAgentTurnConfig
+} from "./providers/anthropicProvider.ts";
+import {
   OpenAICompatibleAgentTurnProvider,
   readOpenAICompatibleAgentTurnConfig,
   type OpenAICompatibleAgentTurnConfig
@@ -18,7 +23,7 @@ import {
 import type { Logger } from "pino";
 
 export type ModelGatewayOptions = {
-  llm?: Partial<OpenAICompatibleAgentTurnConfig>;
+  llm?: Partial<OpenAICompatibleAgentTurnConfig & AnthropicAgentTurnConfig>;
   contextBudget?: Partial<ContextBudgetSettings>;
   getAppSettings?: () => AppSettings;
   logger?: Logger;
@@ -132,16 +137,47 @@ export class ModelGateway {
     );
   }
 
+  private resolveAnthropicAgentTurnConfig(): AnthropicAgentTurnConfig | null {
+    const appSettings = this.resolveAppSettings();
+    return readAnthropicAgentTurnConfig({
+      ...this.config.llm,
+      baseUrl: appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl,
+      apiKey: appSettings?.llmApiKey ?? this.config.llm?.apiKey,
+      model: appSettings?.llmModel ?? this.config.llm?.model,
+      maxOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.llm?.maxOutputTokens
+    });
+  }
+
+  private shouldUseAnthropicProvider(): boolean {
+    const appSettings = this.resolveAppSettings();
+    const baseUrl = appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl ?? "";
+    const model = appSettings?.llmModel ?? this.config.llm?.model ?? "";
+    return /anthropic/i.test(baseUrl) || /\/v1\/messages\/?$/.test(baseUrl) || /^claude/i.test(model);
+  }
+
   private getQueryTurnProvider(): QueryTurnProvider | null {
-    const llmConfig = this.resolveOpenAICompatibleAgentTurnConfig();
-    return llmConfig
-      ? new OpenAICompatibleAgentTurnProvider(llmConfig, this.config.logger?.child({ component: "llm-provider" }))
+    if (this.shouldUseAnthropicProvider()) {
+      const anthropicConfig = this.resolveAnthropicAgentTurnConfig();
+      return anthropicConfig
+        ? new AnthropicAgentTurnProvider(anthropicConfig, this.config.logger?.child({ component: "llm-provider" }))
+        : null;
+    }
+
+    const openAiConfig = this.resolveOpenAICompatibleAgentTurnConfig();
+    return openAiConfig
+      ? new OpenAICompatibleAgentTurnProvider(openAiConfig, this.config.logger?.child({ component: "llm-provider" }))
       : null;
   }
 
-  private getTextProvider(): OpenAICompatibleAgentTurnProvider | null {
+  private getTextProvider():
+    | OpenAICompatibleAgentTurnProvider
+    | AnthropicAgentTurnProvider
+    | null {
     const provider = this.getQueryTurnProvider();
-    return provider instanceof OpenAICompatibleAgentTurnProvider ? provider : null;
+    return provider instanceof OpenAICompatibleAgentTurnProvider ||
+      provider instanceof AnthropicAgentTurnProvider
+      ? provider
+      : null;
   }
 
   private readonly config: ModelGatewayOptions;

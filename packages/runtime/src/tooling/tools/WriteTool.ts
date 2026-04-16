@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { getTranscriptMessageMetadata, getTranscriptToolName } from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -47,16 +48,16 @@ function findLatestFullRead(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
-      message.role !== "tool" ||
       message.kind !== "tool_result" ||
-      message.contentJson?.toolName !== "Read"
+      getTranscriptToolName(message) !== "Read"
     ) {
       continue;
     }
 
     const llmContent =
-      message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
-        ? (message.contentJson.llmContent as Record<string, unknown>)
+      getTranscriptMessageMetadata(message)?.llmContent &&
+      typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
+        ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
         : null;
     const readFile = llmContent?.file;
     if (!readFile || typeof readFile !== "object") {
@@ -109,16 +110,16 @@ function findLatestRead(
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (
-      message.role !== "tool" ||
       message.kind !== "tool_result" ||
-      message.contentJson?.toolName !== "Read"
+      getTranscriptToolName(message) !== "Read"
     ) {
       continue;
     }
 
     const llmContent =
-      message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
-        ? (message.contentJson.llmContent as Record<string, unknown>)
+      getTranscriptMessageMetadata(message)?.llmContent &&
+      typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
+        ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
         : null;
     const readFile = llmContent?.file;
     if (!readFile || typeof readFile !== "object") {

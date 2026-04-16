@@ -1,6 +1,12 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
+import {
+  getTranscriptMessageMetadata,
+  getTranscriptMessageText,
+  getTranscriptToolCallId,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type {
   SessionContextUsageSnapshot,
   SessionSnapshot,
@@ -212,11 +218,11 @@ function formatDuration(start: string, end: string): string {
 }
 
 function getToolName(message: TranscriptMessageSnapshot): string | null {
-  return typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+  return getTranscriptToolName(message);
 }
 
 function getToolCallId(message: TranscriptMessageSnapshot): string | null {
-  return typeof message.contentJson?.toolCallId === "string" ? message.contentJson.toolCallId : null;
+  return getTranscriptToolCallId(message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -247,11 +253,12 @@ function getNumberField(source: Record<string, unknown> | null | undefined, key:
 function getSubagentCompletionSummary(
   message: TranscriptMessageSnapshot
 ): SubagentCompletionSummary | null {
-  if (message.contentJson?.source !== "subagent_completion") {
+  const metadata = getTranscriptMessageMetadata(message);
+  if (metadata?.source !== "subagent_completion") {
     return null;
   }
 
-  const contentJson = message.contentJson;
+  const contentJson = metadata;
   const handoff = getRecordField(contentJson, "handoff");
   const summary = getStringField(contentJson, "summary") ?? getStringField(handoff, "summary");
   const agentType = getStringField(contentJson, "agentType") ?? getStringField(handoff, "agentType");
@@ -286,7 +293,12 @@ function shouldHideSubagentCompletionFromChat(message: TranscriptMessageSnapshot
 }
 
 function getInputSummary(message: TranscriptMessageSnapshot | null | undefined): string | null {
-  return typeof message?.contentJson?.inputSummary === "string" ? message.contentJson.inputSummary : null;
+  if (!message) {
+    return null;
+  }
+
+  const metadata = getTranscriptMessageMetadata(message);
+  return typeof metadata?.inputSummary === "string" ? (metadata.inputSummary as string) : null;
 }
 
 function isDiffLineType(value: unknown): value is "context" | "add" | "remove" {
@@ -334,7 +346,7 @@ function isTranscriptFileChangeDisplay(value: unknown): value is TranscriptFileC
 }
 
 function getDisplayPayload(message: TranscriptMessageSnapshot): TranscriptDisplayPayload | null {
-  const display = message.contentJson?.display;
+  const display = getTranscriptMessageMetadata(message)?.display;
   return isTranscriptFileChangeDisplay(display) ? display : null;
 }
 
@@ -367,8 +379,9 @@ function getToolTarget(
   toolUse: TranscriptMessageSnapshot | null,
   toolResult: TranscriptMessageSnapshot | null
 ): string | null {
-  const llmContent = isRecord(toolResult?.contentJson?.llmContent)
-    ? toolResult.contentJson.llmContent
+  const toolResultMetadata = toolResult ? getTranscriptMessageMetadata(toolResult) : null;
+  const llmContent = isRecord(toolResultMetadata?.llmContent)
+    ? (toolResultMetadata.llmContent as Record<string, unknown>)
     : null;
   const fileRecord = getRecordField(llmContent, "file");
   const filePath =
@@ -535,12 +548,12 @@ function buildToolResultEntry(
   }
 
   const toolName = getToolName(toolResult) ?? getToolName(toolUse ?? toolResult);
-  const llmContent = isRecord(toolResult.contentJson?.llmContent)
-    ? toolResult.contentJson.llmContent
+  const llmContent = isRecord(getTranscriptMessageMetadata(toolResult)?.llmContent)
+    ? (getTranscriptMessageMetadata(toolResult)?.llmContent as Record<string, unknown>)
     : null;
   const target = getToolTarget(toolUse, toolResult);
   const isError = toolResult.kind === "error";
-  const failureDetail = compactText(toolResult.contentText, 110);
+  const failureDetail = compactText(getTranscriptMessageText(toolResult), 110);
 
   if (toolName === "Edit") {
     const matchCount = getNumberField(llmContent, "match_count");
@@ -590,7 +603,7 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       isError ? "记忆写入失败" : "已写入记忆",
-      isError ? failureDetail : compactText(toolResult.contentText, 90),
+      isError ? failureDetail : compactText(getTranscriptMessageText(toolResult), 90),
       isError ? "error" : "success",
       toolResult.createdAt
     );
@@ -600,7 +613,7 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       isError ? "记忆整理失败" : "已整理记忆",
-      compactText(toolResult.contentText, 90),
+      compactText(getTranscriptMessageText(toolResult), 90),
       isError ? "error" : "neutral",
       toolResult.createdAt
     );
@@ -610,7 +623,7 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       isError ? "任务取消失败" : "已取消任务",
-      compactText(toolResult.contentText, 90),
+      compactText(getTranscriptMessageText(toolResult), 90),
       isError ? "error" : "neutral",
       toolResult.createdAt
     );
@@ -619,7 +632,10 @@ function buildToolResultEntry(
   return createActivityEntry(
     toolResult.id,
     toolName ? `${isError ? "执行失败" : "已完成"} ${toolName}` : isError ? "执行失败" : "已完成操作",
-    compactText(isError ? toolResult.contentText : getInputSummary(toolUse) ?? toolResult.contentText, 90),
+    compactText(
+      isError ? getTranscriptMessageText(toolResult) : getInputSummary(toolUse) ?? getTranscriptMessageText(toolResult),
+      90
+    ),
     isError ? "error" : "neutral",
     toolResult.createdAt
   );
@@ -634,7 +650,9 @@ function buildExplorationAggregate(
     return null;
   }
 
-  const llmContent = isRecord(message.contentJson?.llmContent) ? message.contentJson.llmContent : null;
+  const llmContent = isRecord(getTranscriptMessageMetadata(message)?.llmContent)
+    ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
+    : null;
   const aggregate: ExplorationAggregate = {
     key: message.id,
     tone: message.kind === "tool_use" ? "running" : "neutral",
@@ -778,7 +796,7 @@ function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): Proc
       continue;
     }
 
-    if (message.role === "tool" && (message.kind === "tool_result" || message.kind === "error")) {
+    if (message.kind === "tool_result" || message.kind === "error") {
       const toolCallId = getToolCallId(message);
       const matchingToolUse = toolCallId ? pendingToolUses.get(toolCallId) ?? null : null;
       if (toolCallId) {
@@ -846,7 +864,8 @@ function buildRenderItems(
         sessionStatus ?? ""
       ) &&
       pendingTurn.finalMessage === null &&
-      pendingTurn.userMessage.id === messages.filter((message) => message.role === "user").at(-1)?.id;
+      pendingTurn.userMessage.id ===
+        messages.filter((message) => message.role === "user" && message.kind === "text").at(-1)?.id;
 
     items.push({
       type: "message",

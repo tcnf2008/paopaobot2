@@ -1,4 +1,4 @@
-import type { TranscriptMessageSnapshot } from "@paopao/shared";
+import type { TranscriptContentBlock, TranscriptMessageSnapshot } from "@paopao/shared";
 import type {
   BrowserSessionSnapshot,
   ActiveSkillSnapshot,
@@ -210,7 +210,9 @@ export type ToolExecutionOutput = {
   newMessages?: Array<{
     role: TranscriptMessageSnapshot["role"];
     kind: TranscriptMessageSnapshot["kind"];
-    contentText: string;
+    content?: TranscriptContentBlock[];
+    metadata?: Record<string, unknown>;
+    contentText?: string;
     contentJson?: Record<string, unknown>;
     attachments?: import("@paopao/shared").AttachmentAssetSnapshot[] | null;
   }>;

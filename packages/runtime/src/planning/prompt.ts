@@ -1,4 +1,10 @@
 import os from "node:os";
+import {
+  getTranscriptMessageMetadata,
+  getTranscriptMessageText,
+  getTranscriptToolInput,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type {
   AppAccessPermission,
   SessionCompactionSnapshot,
@@ -575,7 +581,7 @@ export function buildQueryTurnPrompt(input: {
 export function deriveCompactionSummary(messages: TranscriptMessageSnapshot[]): string {
   const normalized = messages.map((message) => {
     const header = `[${message.sequenceNo}] ${message.role}/${message.kind}`;
-    const body = message.contentText.trim().replace(/\s+/g, " ").slice(0, 280);
+    const body = getTranscriptMessageText(message).trim().replace(/\s+/g, " ").slice(0, 280);
     return `${header}: ${body}`;
   });
 
@@ -600,7 +606,7 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
   const skillResourcesLoaded: string[] = [];
 
   for (const message of messages) {
-    const normalized = message.contentText.trim().replace(/\s+/g, " ").slice(0, 220);
+    const normalized = getTranscriptMessageText(message).trim().replace(/\s+/g, " ").slice(0, 220);
     if (!normalized) {
       continue;
     }
@@ -609,20 +615,15 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
       facts.push(`User asked: ${normalized}`);
     }
     if (message.kind === "tool_use") {
-      const toolName =
-        typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : "tool";
+      const toolName = getTranscriptToolName(message) ?? "tool";
       completedActions.push(`Requested ${toolName}: ${normalized}`);
-      const filePath =
-        typeof message.contentJson?.input === "object" &&
-          message.contentJson?.input &&
-          typeof (message.contentJson.input as Record<string, unknown>).file_path === "string"
-          ? ((message.contentJson.input as Record<string, unknown>).file_path as string)
-          : "";
+      const toolInput = getTranscriptToolInput(message) ?? {};
+      const filePath = typeof toolInput.file_path === "string" ? toolInput.file_path : "";
       if (filePath) {
         filesTouched.push(filePath);
       }
     }
-    if (message.role === "tool" && message.kind === "tool_result") {
+    if (message.kind === "tool_result") {
       completedActions.push(`Tool result: ${normalized}`);
     }
     if (message.kind === "status") {
@@ -631,13 +632,13 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
     if (message.kind === "error") {
       taskState.push(`Error observed: ${normalized}`);
     }
-    if (message.role === "tool" && message.kind === "tool_result") {
-      const toolName =
-        typeof message.contentJson?.toolName === "string" ? message.contentJson.toolName : null;
+    if (message.kind === "tool_result") {
+      const toolName = getTranscriptToolName(message);
       if (toolName?.startsWith("Browser")) {
         const llmContent =
-          message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
-            ? (message.contentJson.llmContent as Record<string, unknown>)
+          getTranscriptMessageMetadata(message)?.llmContent &&
+          typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
+            ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
             : null;
         const url = typeof llmContent?.url === "string" ? llmContent.url : null;
         const title = typeof llmContent?.title === "string" ? llmContent.title : null;
@@ -650,8 +651,9 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
       }
       if (toolName === "SkillLoad" || toolName === "SkillRun") {
         const llmContent =
-          message.contentJson?.llmContent && typeof message.contentJson.llmContent === "object"
-            ? (message.contentJson.llmContent as Record<string, unknown>)
+          getTranscriptMessageMetadata(message)?.llmContent &&
+          typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
+            ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
             : null;
         const skillId = typeof llmContent?.skill_id === "string" ? llmContent.skill_id : null;
         if (skillId) {

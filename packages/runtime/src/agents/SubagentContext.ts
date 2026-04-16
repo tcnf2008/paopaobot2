@@ -1,3 +1,4 @@
+import { getTranscriptMessageText, getTranscriptToolName } from "@paopao/shared";
 import type { SessionSnapshot, TranscriptMessageSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 import type { AgentDefinition } from "./AgentRegistry.ts";
 import type { SessionMemoryStore } from "../persistence/SessionMemoryStore.ts";
@@ -21,10 +22,8 @@ export type SubagentDelegationEnvelope = {
 };
 
 function renderTranscriptMessage(message: TranscriptMessageSnapshot): string {
-  const toolName = typeof message.contentJson?.toolName === "string"
-    ? ` ${message.contentJson.toolName}`
-    : "";
-  const text = message.contentText.trim().replace(/\s+/g, " ");
+  const toolName = getTranscriptToolName(message) ? ` ${getTranscriptToolName(message)}` : "";
+  const text = getTranscriptMessageText(message).trim().replace(/\s+/g, " ");
   return `- ${message.role}/${message.kind}${toolName}: ${text.slice(0, 800)}`;
 }
 

@@ -1369,6 +1369,15 @@ export class PaopaoRuntime {
     return task.kind !== "subagent" || task.subagent?.agentType !== "memory-extractor";
   }
 
+  private shouldExposeSession(rootPath: string, session: SessionSnapshot): boolean {
+    if (session.kind !== "sidechain" || !session.parentSessionId) {
+      return true;
+    }
+
+    const metadata = this.subagentStore.readMetadata(rootPath, session.parentSessionId, session.id);
+    return metadata?.agentType !== "memory-extractor";
+  }
+
   private buildSubagentTaskSnapshot(metadata: SubagentMetadata | null): SubagentTaskSnapshot | null {
     if (!metadata) {
       return null;
@@ -1429,6 +1438,13 @@ export class PaopaoRuntime {
     return this.sortTasks(visibleOnly ? tasks.filter((task) => this.shouldExposeTask(task)) : tasks);
   }
 
+  private listWorkspaceSessions(rootPath: string, visibleOnly = false): SessionSnapshot[] {
+    const sessions = this.sessionStore.listSessions(rootPath);
+    return this.sortSessions(
+      visibleOnly ? sessions.filter((session) => this.shouldExposeSession(rootPath, session)) : sessions
+    );
+  }
+
   private resolveWorkspaceRoot(workspaceId: string): string | null {
     const cachedRoot = this.workspaceRoots.get(workspaceId);
     if (cachedRoot) {
@@ -1454,7 +1470,7 @@ export class PaopaoRuntime {
 
     const workspace = this.sessionStore.upsertWorkspace(rootPath);
     const currentSession = this.sessionStore.getOrCreateLatestSession(workspace);
-    const sessions = this.sessionStore.listSessions(rootPath);
+    const sessions = this.listWorkspaceSessions(rootPath, true);
     const cache: WorkspaceCache = {
       rootPath: workspace.rootPath,
       workspace,
@@ -1488,14 +1504,15 @@ export class PaopaoRuntime {
     const currentSession =
       this.sessionStore.getOrCreateLatestSession(cached.workspace) ??
       cached.sessions[0];
-    const validSessionIds = new Set(this.sessionStore.listSessions(cached.rootPath).map((session) => session.id));
+    const nextSessions = this.listWorkspaceSessions(cached.rootPath, true);
+    const validSessionIds = new Set(nextSessions.map((session) => session.id));
     const messagesBySessionId = new Map(
       [...cached.messagesBySessionId.entries()].filter(([sessionId]) => validSessionIds.has(sessionId))
     );
     const nextCache: WorkspaceCache = {
       ...cached,
       currentSessionId: this.sessionStore.getCurrentSessionId(cached.rootPath) ?? currentSession.id,
-      sessions: this.sessionStore.listSessions(cached.rootPath),
+      sessions: nextSessions,
       tasks: this.listWorkspaceTasks(cached.rootPath, true),
       messagesBySessionId
     };
@@ -1535,6 +1552,13 @@ export class PaopaoRuntime {
 
   private upsertCachedSession(workspaceId: string, session: SessionSnapshot): void {
     const cached = this.ensureWorkspaceCacheById(workspaceId);
+    if (!this.shouldExposeSession(cached.rootPath, session)) {
+      this.workspaceCache.set(workspaceId, {
+        ...cached,
+        sessions: cached.sessions.filter((candidate) => candidate.id !== session.id)
+      });
+      return;
+    }
     const existingIndex = cached.sessions.findIndex((candidate) => candidate.id === session.id);
     const sessions =
       existingIndex === -1
@@ -2102,7 +2126,13 @@ export class PaopaoRuntime {
       input.parentSessionId,
       input.childSessionId
     );
-    if (!metadata || metadata.executionMode !== "background" || metadata.parentNotificationMessageId) {
+    if (
+      !metadata ||
+      metadata.executionMode !== "background" ||
+      metadata.parentNotificationMessageId ||
+      metadata.agentType === "memory-extractor" ||
+      Boolean(metadata.memoryExtraction)
+    ) {
       return;
     }
 

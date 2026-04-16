@@ -1,4 +1,10 @@
-import { sanitizeAssistantTextForDisplay } from "@paopao/shared";
+import {
+  getTranscriptMessageMetadata,
+  getTranscriptMessageText,
+  getTranscriptToolInput,
+  getTranscriptToolResultText,
+  sanitizeAssistantTextForDisplay
+} from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import type { QueryProtocolMessage } from "../planning/prompt.ts";
 import {
@@ -76,7 +82,8 @@ function mergeTextWithAttachmentSummary(
 }
 
 function readArtifactPath(message: TranscriptMessageSnapshot): string | null {
-  const artifact = message.contentJson?.artifact;
+  const metadata = getTranscriptMessageMetadata(message);
+  const artifact = metadata?.artifact;
   if (
     artifact &&
     typeof artifact === "object" &&
@@ -86,9 +93,9 @@ function readArtifactPath(message: TranscriptMessageSnapshot): string | null {
   }
 
   const persistedOutput =
-    message.contentJson?.llmContent &&
-    typeof message.contentJson.llmContent === "object" &&
-    (message.contentJson.llmContent as Record<string, unknown>).persisted_output;
+    metadata?.llmContent &&
+    typeof metadata.llmContent === "object" &&
+    (metadata.llmContent as Record<string, unknown>).persisted_output;
   if (
     persistedOutput &&
     typeof persistedOutput === "object" &&
@@ -135,11 +142,11 @@ function shouldMicrocompactToolResult(
   recentToolResultIds: Set<string>,
   charBudget: number
 ): boolean {
-  if (recentToolResultIds.has(message.id) || message.contentJson?.skipped === true) {
+  if (recentToolResultIds.has(message.id) || getTranscriptMessageMetadata(message)?.skipped === true) {
     return false;
   }
 
-  return message.contentText.length > charBudget;
+  return getTranscriptToolResultText(message).length > charBudget;
 }
 
 function compactToolResultContent(
@@ -148,7 +155,7 @@ function compactToolResultContent(
   maxPreviewChars: number
 ): string {
   const toolName = getToolName(message) ?? metadata.toolName ?? "tool";
-  const preview = truncateText(message.contentText, maxPreviewChars);
+  const preview = truncateText(getTranscriptToolResultText(message), maxPreviewChars);
   const targetHint = buildTargetHint(metadata);
   const artifactPath = readArtifactPath(message);
 
@@ -173,7 +180,9 @@ export function normalizeTranscriptForModel(
   const normalized: QueryProtocolMessage[] = [];
   const seenToolUseIds = new Set<string>();
   const pendingToolUses = new Map<string, ToolUseMetadata>();
-  const toolMessages = messages.filter((message) => message.role === "tool");
+  const toolMessages = messages.filter(
+    (message) => message.role === "tool" || message.kind === "tool_result" || message.kind === "error"
+  );
   const recentToolResultIds = new Set(
     toolMessages
       .slice(-1 * (options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT))
@@ -199,22 +208,21 @@ export function normalizeTranscriptForModel(
       pendingToolUses.set(toolCallId, {
         toolName,
         inputSummary:
-          typeof message.contentJson?.inputSummary === "string" ? message.contentJson.inputSummary : null,
-        input:
-          message.contentJson?.input && typeof message.contentJson.input === "object"
-            ? (message.contentJson.input as Record<string, unknown>)
-            : null
+          typeof getTranscriptMessageMetadata(message)?.inputSummary === "string"
+            ? (getTranscriptMessageMetadata(message)?.inputSummary as string)
+            : null,
+        input: getTranscriptToolInput(message)
       });
       normalized.push({
         role: "assistant",
-        content: sanitizeAssistantTextForDisplay(message.contentText || null, true),
+        content: sanitizeAssistantTextForDisplay(getTranscriptMessageText(message) || null, true),
         tool_calls: [
           {
             id: toolCallId,
             type: "function",
             function: {
               name: toolName,
-              arguments: JSON.stringify(message.contentJson?.input ?? {})
+              arguments: JSON.stringify(getTranscriptToolInput(message) ?? {})
             }
           }
         ]
@@ -222,7 +230,7 @@ export function normalizeTranscriptForModel(
       continue;
     }
 
-    if (message.role === "tool") {
+    if (message.role === "tool" || message.kind === "tool_result" || message.kind === "error") {
       const toolCallId = getToolCallId(message);
       const pendingToolUse = toolCallId ? pendingToolUses.get(toolCallId) : null;
       if (!toolCallId || !pendingToolUse) {
@@ -238,7 +246,7 @@ export function normalizeTranscriptForModel(
       );
       const content = shouldCompact
         ? compactToolResultContent(message, pendingToolUse, DEFAULT_TOOL_RESULT_PREVIEW_CHARS)
-        : message.contentText;
+        : getTranscriptToolResultText(message);
       if (shouldCompact) {
         compactedToolResults += 1;
       }
@@ -255,7 +263,7 @@ export function normalizeTranscriptForModel(
       normalized.push({
         role: "assistant",
         content: sanitizeAssistantTextForDisplay(
-          mergeTextWithAttachmentSummary(message.contentText || null, message),
+          mergeTextWithAttachmentSummary(getTranscriptMessageText(message) || null, message),
           false
         )
       });
@@ -265,7 +273,7 @@ export function normalizeTranscriptForModel(
     if (message.role === "system" || message.role === "user") {
       normalized.push({
         role: message.role,
-        content: mergeTextWithAttachmentSummary(message.contentText, message)
+        content: mergeTextWithAttachmentSummary(getTranscriptMessageText(message), message)
       });
     }
   }

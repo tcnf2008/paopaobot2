@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
+import { getTranscriptToolInput, getTranscriptToolName } from "@paopao/shared";
 import type { SessionSnapshot, TranscriptMessageSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionCursorStore } from "./MemoryExtractionCursorStore.ts";
@@ -288,9 +289,7 @@ export class MemoryExtractionPipeline {
 
   private containsExplicitMemoryWrite(messages: TranscriptMessageSnapshot[], memoryRoot: string): boolean {
     return messages.some((message) => {
-      const toolName = typeof message.contentJson?.toolName === "string"
-        ? message.contentJson.toolName
-        : null;
+      const toolName = getTranscriptToolName(message);
       if (toolName === "MemoryWrite") {
         return true;
       }
@@ -301,11 +300,11 @@ export class MemoryExtractionPipeline {
         return false;
       }
 
-      const input = message.contentJson?.input;
+      const input = getTranscriptToolInput(message);
       if (!input || typeof input !== "object") {
         return false;
       }
-      const filePath = (input as Record<string, unknown>).file_path;
+      const filePath = input.file_path;
       if (typeof filePath !== "string" || !filePath.trim()) {
         return false;
       }
