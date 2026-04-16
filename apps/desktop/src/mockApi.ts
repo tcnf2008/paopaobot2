@@ -51,7 +51,6 @@ const mockSettings: AppSettings = {
   llmModel: "astron-code-latest",
   llmContextWindowTokens: 128_000,
   llmMaxOutputTokens: 8_192,
-  websearchKey: "",
   isTaskPanelCollapsed: false
 };
 

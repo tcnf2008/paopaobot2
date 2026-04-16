@@ -60,6 +60,26 @@ export type ToolExecutionContext = {
   workspaceId?: string;
   signal?: AbortSignal;
   transcriptMessages?: TranscriptMessageSnapshot[];
+  webSearchBrowserFactory?: () => Promise<{
+    newPage(): Promise<{
+      goto(
+        url: string,
+        options?: {
+          waitUntil?: "domcontentloaded" | "load" | "networkidle0" | "networkidle2";
+          timeout?: number;
+        }
+      ): Promise<unknown>;
+      waitForSelector(
+        selector: string,
+        options?: {
+          timeout?: number;
+        }
+      ): Promise<unknown>;
+      evaluate<T>(pageFunction: (...args: any[]) => unknown, ...args: any[]): Promise<T>;
+      close(): Promise<void>;
+    }>;
+    close(): Promise<void>;
+  }>;
   memoryStore?: MemoryStore;
   memoryConsolidationPipeline?: MemoryConsolidationPipeline;
   taskStore?: TaskStore;

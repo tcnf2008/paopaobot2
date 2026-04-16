@@ -73,9 +73,9 @@ export const WebSearchTool = buildTool({
 - 优先选择权威来源，例如官方文档、厂商页面、标准规范或上游仓库。
 - WebSearch 用于发现；在把页面当成已核实事实之前，先抓取你真正打算依赖的页面。
 - query 为必填。
-- content_type 用来控制 provider 返回轻量 snippet 还是更完整的 summary。
-- history 为可选项，可在 provider 受益时提供简短搜索上下文。
-- 如果阿里云搜索 API 不可用，或者 key/url 没配置，自动降级到内部 Puppeteer 搜索。`,
+- content_type 用来控制返回轻量 snippet 还是更完整的 summary。
+- history 为可选项，可在搜索后端受益时提供简短搜索上下文。
+- 当前实现使用内置 Puppeteer 搜索公开网页。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -164,7 +164,7 @@ export const WebSearchTool = buildTool({
     llmContent: Record<string, unknown>;
   }> {
     const execution = await performWebSearch(input, {
-      apiKeyOverride: context.appSettings.websearchKey
+      browserFactory: context.webSearchBrowserFactory
     });
     const rawOutputText = formatSearchResults(input.query, execution.searchResult);
 

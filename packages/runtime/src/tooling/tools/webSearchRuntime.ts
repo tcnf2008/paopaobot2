@@ -13,12 +13,6 @@ export type WebSearchToolInput = {
   history?: WebSearchHistoryItem[];
 };
 
-export type WebSearchApiConfig = {
-  apiUrl: string;
-  apiKey: string;
-  timeoutMs: number;
-};
-
 export type WebSearchResultItem = {
   title: string;
   link: string;
@@ -41,17 +35,10 @@ export type WebSearchUsage = {
   } | null;
 };
 
-export type WebSearchApiResponse = {
-  result: {
-    search_result: WebSearchResultItem[];
-  };
-  usage: WebSearchUsage | null;
-};
-
 export type WebSearchExecutionResult = {
   searchResult: WebSearchResultItem[];
   usage: WebSearchUsage | null;
-  source: "aliyun_api" | "puppeteer_fallback";
+  source: "puppeteer";
   fallbackReason?: string;
   searchUrl?: string;
 };
@@ -62,9 +49,6 @@ type WebSearchProviderResult = {
 };
 
 type WebSearchExecutionOptions = {
-  apiKeyOverride?: string | null;
-  env?: NodeJS.ProcessEnv;
-  fetchImpl?: typeof fetch;
   browserFactory?: SearchBrowserFactory;
 };
 
@@ -102,21 +86,6 @@ type SearchBrowserFactory = () => Promise<SearchBrowserLike>;
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function asOptionalString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function asOptionalInteger(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Math.trunc(value);
-  }
-  return null;
-}
-
 function formatErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
@@ -124,147 +93,17 @@ function formatErrorMessage(error: unknown): string {
   return String(error);
 }
 
-export function readWebSearchApiConfig(
-  apiKeyOverride?: string | null,
-  env: NodeJS.ProcessEnv = process.env
-): WebSearchApiConfig | null {
-  const apiUrl = env.PAOPAO_WEB_SEARCH_API_URL?.trim() ?? "";
-  const apiKey = (typeof apiKeyOverride === "string" && apiKeyOverride.trim()
-    ? apiKeyOverride.trim()
-    : env.PAOPAO_WEB_SEARCH_API_KEY?.trim() ?? "");
-  const timeoutRaw = Number.parseInt(env.PAOPAO_WEB_SEARCH_TIMEOUT_MS ?? "", 10);
-
-  if (!apiUrl || !apiKey) {
-    return null;
-  }
-
-  return {
-    apiUrl,
-    apiKey,
-    timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : DEFAULT_TIMEOUT_MS
-  };
-}
-
 export function readWebSearchTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const timeoutRaw = Number.parseInt(env.PAOPAO_WEB_SEARCH_TIMEOUT_MS ?? "", 10);
   return Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : DEFAULT_TIMEOUT_MS;
-}
-
-export function parseWebSearchApiResponse(payload: unknown): WebSearchApiResponse {
-  const response = isRecord(payload) ? payload : {};
-  const result = isRecord(response.result) ? response.result : {};
-  const rawItems = Array.isArray(result.search_result) ? result.search_result : [];
-  const search_result = rawItems
-    .filter(isRecord)
-    .map((item) => ({
-      title: asOptionalString(item.title) ?? "(untitled)",
-      link: asOptionalString(item.link) ?? "",
-      snippet: asOptionalString(item.snippet),
-      content: asOptionalString(item.content),
-      position: asOptionalInteger(item.position)
-    }))
-    .filter((item) => item.link);
-  const usage = isRecord(response.usage) ? response.usage : null;
-
-  return {
-    result: {
-      search_result
-    },
-    usage: usage
-      ? {
-          search_count: asOptionalInteger(usage.search_count),
-          rewrite_model: isRecord(usage.rewrite_model)
-            ? {
-                input_tokens: asOptionalInteger(usage.rewrite_model.input_tokens),
-                output_tokens: asOptionalInteger(usage.rewrite_model.output_tokens),
-                total_tokens: asOptionalInteger(usage.rewrite_model.total_tokens)
-              }
-            : null,
-          filter_model: isRecord(usage.filter_model)
-            ? {
-                input_tokens: asOptionalInteger(usage.filter_model.input_tokens),
-                output_tokens: asOptionalInteger(usage.filter_model.output_tokens),
-                total_tokens: asOptionalInteger(usage.filter_model.total_tokens)
-              }
-            : null
-        }
-      : null
-  };
 }
 
 export async function performWebSearch(
   input: WebSearchToolInput,
   options: WebSearchExecutionOptions = {}
 ): Promise<WebSearchExecutionResult> {
-  const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const timeoutMs = readWebSearchTimeoutMs(env);
-  const config = readWebSearchApiConfig(options.apiKeyOverride, env);
-
-  if (config) {
-    try {
-      const response = await fetchImpl(config.apiUrl, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${config.apiKey}`
-        },
-        body: JSON.stringify({
-          query: input.query,
-          query_rewrite: input.query_rewrite ?? true,
-          top_k: input.top_k ?? 5,
-          content_type: input.content_type ?? "snippet",
-          history: input.history ?? null
-        }),
-        signal: AbortSignal.timeout(config.timeoutMs)
-      });
-
-      const bodyText = await response.text();
-      let parsedPayload: unknown;
-      try {
-        parsedPayload = bodyText ? JSON.parse(bodyText) : {};
-      } catch {
-        throw new Error(`WebSearch returned non-JSON response (status ${response.status}).`);
-      }
-
-      if (!response.ok) {
-        const message = isRecord(parsedPayload) && typeof parsedPayload.message === "string"
-          ? parsedPayload.message
-          : `WebSearch request failed with status ${response.status}.`;
-        throw new Error(message);
-      }
-
-      const parsed = parseWebSearchApiResponse(parsedPayload);
-      return {
-        searchResult: parsed.result.search_result,
-        usage: parsed.usage,
-        source: "aliyun_api"
-      };
-    } catch (error) {
-      try {
-        const fallback = await performWebSearchFallback({
-          query: input.query,
-          topK: input.top_k ?? 5,
-          timeoutMs,
-          browserFactory: options.browserFactory
-        });
-
-        return {
-          ...fallback,
-          source: "puppeteer_fallback",
-          usage: null,
-          fallbackReason: formatErrorMessage(error)
-        };
-      } catch (fallbackError) {
-        throw new Error(
-          `WebSearch API failed (${formatErrorMessage(error)}), and Puppeteer fallback failed (${formatErrorMessage(fallbackError)}).`
-        );
-      }
-    }
-  }
-
   try {
+    const timeoutMs = readWebSearchTimeoutMs();
     const fallback = await performWebSearchFallback({
       query: input.query,
       topK: input.top_k ?? 5,
@@ -274,11 +113,11 @@ export async function performWebSearch(
 
     return {
       ...fallback,
-      source: "puppeteer_fallback",
+      source: "puppeteer",
       usage: null
     };
   } catch (error) {
-    throw new Error(`WebSearch fallback failed (${formatErrorMessage(error)}).`);
+    throw new Error(`WebSearch failed (${formatErrorMessage(error)}).`);
   }
 }
 

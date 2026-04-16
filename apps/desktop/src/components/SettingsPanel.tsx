@@ -106,7 +106,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     settings.llmModel,
     String(settings.llmContextWindowTokens),
     String(settings.llmMaxOutputTokens),
-    settings.websearchKey,
     String(settings.isTaskPanelCollapsed)
   ].join("\u0000");
 
@@ -130,7 +129,6 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
       llmModel: resolvedModel,
       llmContextWindowTokens: parsedContextWindowTokens,
       llmMaxOutputTokens: parsedMaxOutputTokens,
-      websearchKey: settings.websearchKey,
       isTaskPanelCollapsed: settings.isTaskPanelCollapsed
     };
   }

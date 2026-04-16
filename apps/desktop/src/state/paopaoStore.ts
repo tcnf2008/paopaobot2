@@ -53,7 +53,6 @@ const INITIAL_STATE: PaopaoState = {
     llmModel: "",
     llmContextWindowTokens: 128_000,
     llmMaxOutputTokens: 8_192,
-    websearchKey: "",
     isTaskPanelCollapsed: false
   },
   sidebar: {

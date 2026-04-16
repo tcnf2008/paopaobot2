@@ -22,7 +22,6 @@ test("AppSettingsStore returns workspace_only by default", () => {
     llmModel: "",
     llmContextWindowTokens: 128_000,
     llmMaxOutputTokens: 8_192,
-    websearchKey: "",
     isTaskPanelCollapsed: false
   });
 });
@@ -40,7 +39,6 @@ test("AppSettingsStore persists full_disk_access", () => {
     llmModel: "astron-code-latest",
     llmContextWindowTokens: 256_000,
     llmMaxOutputTokens: 16_384,
-    websearchKey: "search-key",
     isTaskPanelCollapsed: true
   });
 
@@ -51,7 +49,6 @@ test("AppSettingsStore persists full_disk_access", () => {
     llmModel: "astron-code-latest",
     llmContextWindowTokens: 256_000,
     llmMaxOutputTokens: 16_384,
-    websearchKey: "search-key",
     isTaskPanelCollapsed: true
   });
   assert.deepEqual(store.read(), {
@@ -61,7 +58,6 @@ test("AppSettingsStore persists full_disk_access", () => {
     llmModel: "astron-code-latest",
     llmContextWindowTokens: 256_000,
     llmMaxOutputTokens: 16_384,
-    websearchKey: "search-key",
     isTaskPanelCollapsed: true
   });
 });
@@ -79,7 +75,6 @@ test("AppSettingsStore preserves access permission on partial writes", () => {
     llmModel: "astron-code-latest",
     llmContextWindowTokens: 256_000,
     llmMaxOutputTokens: 16_384,
-    websearchKey: "search-key",
     isTaskPanelCollapsed: true
   });
 
@@ -112,7 +107,6 @@ test("AppSettingsStore falls back to workspace_only for invalid content", () => 
     llmModel: "",
     llmContextWindowTokens: 128_000,
     llmMaxOutputTokens: 8_192,
-    websearchKey: "",
     isTaskPanelCollapsed: false
   });
 });
