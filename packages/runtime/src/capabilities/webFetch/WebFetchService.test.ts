@@ -207,3 +207,52 @@ test("WebFetchService tolerates canvas-heavy HTML and still extracts article con
   assert.match(response.data.content_markdown, /Runtime WebFetch rollout/);
   assert.doesNotMatch(response.data.content_markdown, /hero-chart/);
 });
+
+test("WebFetchService falls back to Playwright when HTTP fetch hits a certificate error", async () => {
+  let playwrightCalls = 0;
+  const service = new WebFetchService({
+    httpProvider: {
+      name: "node_http_readability",
+      async fetch() {
+        const cause = Object.assign(
+          new Error("Hostname/IP does not match certificate's altnames"),
+          { code: "ERR_TLS_CERT_ALTNAME_INVALID" }
+        );
+        throw new Error("fetch failed", { cause });
+      }
+    },
+    playwrightProvider: createProvider("playwright_readability", (url) => {
+      playwrightCalls += 1;
+      return {
+        url,
+        finalUrl: url,
+        titleHint: "Rendered Despite Cert Error",
+        contentType: "text/html",
+        statusCode: 200,
+        bodyKind: "html",
+        bodyText: `
+          <html>
+            <head><title>Rendered Despite Cert Error</title></head>
+            <body>
+              <article>
+                <h1>Playwright ignored the certificate error</h1>
+                <p>The rendered browser fallback still returned readable content.</p>
+              </article>
+            </body>
+          </html>
+        `,
+        provider: "playwright_readability"
+      };
+    })
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/cert-error",
+    extraction_mode: "article"
+  });
+
+  assert.equal(playwrightCalls, 1);
+  assert.equal(response.meta.fallback_used, true);
+  assert.equal(response.meta.fallback_reason, "https_certificate_error");
+  assert.match(response.data.content_markdown, /Playwright ignored the certificate error/);
+});

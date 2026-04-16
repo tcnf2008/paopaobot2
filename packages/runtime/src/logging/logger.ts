@@ -5,6 +5,7 @@ import pino, { type Logger } from "pino";
 
 const APP_DIR_NAME = ".paopao";
 const LOG_FILE_NAME = "app.log";
+const BEIJING_UTC_OFFSET_HOURS = 8;
 
 type LoggerOptions = {
   dataRoot?: string;
@@ -25,11 +26,27 @@ export type ProcessRuntimeInfo = {
   viteDevServerUrl: string | null;
 };
 
+function padTimePart(value: number, width = 2): string {
+  return String(value).padStart(width, "0");
+}
+
+export function formatBeijingTimestamp(input: Date | number | string = Date.now()): string {
+  const source = input instanceof Date ? input : new Date(input);
+  const beijingEpochMs = source.getTime() + BEIJING_UTC_OFFSET_HOURS * 60 * 60 * 1000;
+  const beijingDate = new Date(beijingEpochMs);
+
+  return `${beijingDate.getUTCFullYear()}-${padTimePart(beijingDate.getUTCMonth() + 1)}-${padTimePart(beijingDate.getUTCDate())}T${padTimePart(beijingDate.getUTCHours())}:${padTimePart(beijingDate.getUTCMinutes())}:${padTimePart(beijingDate.getUTCSeconds())}.${padTimePart(beijingDate.getUTCMilliseconds(), 3)}+08:00`;
+}
+
+function beijingPinoTimestamp(): string {
+  return `,"time":"${formatBeijingTimestamp()}"`;
+}
+
 export function resolveProcessRuntimeInfo(entryPathCandidate?: string | null): ProcessRuntimeInfo {
   const entryPath = entryPathCandidate ? path.resolve(entryPathCandidate) : null;
-  const processStartAt = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
+  const processStartAt = formatBeijingTimestamp(Date.now() - Math.round(process.uptime() * 1000));
   const entryLastModifiedAt =
-    entryPath && fs.existsSync(entryPath) ? fs.statSync(entryPath).mtime.toISOString() : null;
+    entryPath && fs.existsSync(entryPath) ? formatBeijingTimestamp(fs.statSync(entryPath).mtime) : null;
   const buildId =
     entryPath && entryLastModifiedAt
       ? `${path.basename(entryPath)}@${entryLastModifiedAt}`
@@ -78,7 +95,7 @@ export function createAppLogger(options: LoggerOptions = {}): Logger {
         options.level ??
         process.env.PAOPAO_LOG_LEVEL ??
         (process.env.NODE_ENV === "development" ? "debug" : "info"),
-      timestamp: pino.stdTimeFunctions.isoTime
+      timestamp: beijingPinoTimestamp
     },
     pino.multistream([{ stream: process.stdout }, { stream: fileDestination }])
   );

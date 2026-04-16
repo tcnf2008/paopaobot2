@@ -1,7 +1,7 @@
 import { TextDecoder } from "node:util";
 import type { RawWebPage, WebFetchProvider } from "../types.ts";
 
-const MAX_RESPONSE_BYTES = 1_500_000;
+const MAX_RESPONSE_BYTES = 20_000_000;
 const DEFAULT_TIMEOUT_MS = 20_000;
 
 export class HttpWebFetchProvider implements WebFetchProvider {

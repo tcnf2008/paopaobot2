@@ -61,6 +61,89 @@ function buildDelegatedTaskPrompt(input: Record<string, unknown>): string {
   return sections.join("\n\n");
 }
 
+type ErrorCauseDetails = {
+  message: string | null;
+  code: string | null;
+};
+
+function getErrorCauseDetails(error: Error): ErrorCauseDetails {
+  const cause = (error as { cause?: unknown }).cause;
+  if (!cause) {
+    return { message: null, code: null };
+  }
+
+  if (cause instanceof Error) {
+    const causeCode =
+      typeof (cause as unknown as { code?: unknown }).code === "string"
+        ? (cause as unknown as { code: string }).code.trim() || null
+        : null;
+    return {
+      message: cause.message.trim() || null,
+      code: causeCode
+    };
+  }
+
+  if (typeof cause === "string") {
+    return {
+      message: cause.trim() || null,
+      code: null
+    };
+  }
+
+  if (typeof cause === "object" && cause !== null) {
+    const message =
+      typeof (cause as { message?: unknown }).message === "string"
+        ? (cause as { message: string }).message.trim() || null
+        : null;
+    const code =
+      typeof (cause as { code?: unknown }).code === "string"
+        ? (cause as { code: string }).code.trim() || null
+        : null;
+    return { message, code };
+  }
+
+  return { message: null, code: null };
+}
+
+export function formatToolExecutionErrorForUser(error: unknown, toolName: string): string {
+  if (!(error instanceof Error)) {
+    return `Tool ${toolName} failed.`;
+  }
+
+  const cause = getErrorCauseDetails(error);
+  if (!cause.message || cause.message === error.message) {
+    return error.message;
+  }
+
+  const causeText =
+    cause.code && !cause.message.includes(cause.code)
+      ? `${cause.code}: ${cause.message}`
+      : cause.message;
+  return `${error.message}: ${causeText}`;
+}
+
+function buildToolErrorLlmContent(error: unknown): Record<string, unknown> | null {
+  const base =
+    error instanceof ToolExecutionError && error.llmContent
+      ? { ...error.llmContent }
+      : null;
+
+  if (!(error instanceof Error)) {
+    return base;
+  }
+
+  const cause = getErrorCauseDetails(error);
+  if (!cause.message && !cause.code) {
+    return base;
+  }
+
+  return {
+    ...(base ?? {}),
+    cause_message: cause.message,
+    cause_code: cause.code
+  };
+}
+
 type ToolExecutionPipelineOptions = {
   logger: Logger;
   getAppSettings: () => AppSettings;
@@ -572,13 +655,12 @@ export class ToolExecutionPipeline {
       const errorMessage = this.appendMessage(workspace, session.id, {
         role: "tool",
         kind: "error",
-        contentText:
-          error instanceof Error ? error.message : `Tool ${execution.plan.toolName} failed.`,
+        contentText: formatToolExecutionErrorForUser(error, execution.plan.toolName),
         contentJson: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
           code: error instanceof ToolExecutionError ? error.code : "tool_failed",
-          llmContent: error instanceof ToolExecutionError ? error.llmContent ?? null : null
+          llmContent: buildToolErrorLlmContent(error)
         },
         isSidechain: session.kind === "sidechain",
         taskId: session.taskId,

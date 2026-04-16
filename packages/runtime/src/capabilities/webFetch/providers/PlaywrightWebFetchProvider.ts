@@ -29,9 +29,11 @@ export class PlaywrightWebFetchProvider implements WebFetchProvider {
     });
 
     try {
-      const page = await browser.newPage({
+      const context = await browser.newContext({
+        ignoreHTTPSErrors: true,
         userAgent: "PaoPaoBot/0.1 (+https://local.paopao)"
       });
+      const page = await context.newPage();
       const timeout = input.signal?.aborted ? 1 : DEFAULT_TIMEOUT_MS;
       const response = await page.goto(url.toString(), {
         waitUntil: "domcontentloaded",

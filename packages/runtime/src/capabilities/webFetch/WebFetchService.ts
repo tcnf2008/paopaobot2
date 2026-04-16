@@ -82,11 +82,32 @@ export class WebFetchService implements WebFetchServiceLike {
     const extractionMode = input.extraction_mode ?? "article";
     const startedAt = Date.now();
     const strategy = options.strategy ?? "auto";
-
-    const firstPage =
-      strategy === "playwright"
-        ? await this.playwrightProvider.fetch({ url: input.url, signal: options.signal })
-        : await this.httpProvider.fetch({ url: input.url, signal: options.signal });
+    let firstPage: RawWebPage;
+    try {
+      firstPage =
+        strategy === "playwright"
+          ? await this.playwrightProvider.fetch({ url: input.url, signal: options.signal })
+          : await this.httpProvider.fetch({ url: input.url, signal: options.signal });
+    } catch (error) {
+      if (strategy === "auto" && isIgnorableTlsError(error)) {
+        const renderedPage = await this.playwrightProvider.fetch({
+          url: input.url,
+          signal: options.signal
+        });
+        const fallbackResult = this.extractResult(renderedPage, extractionMode, input.max_chars);
+        return {
+          data: this.toOutput(input.url, renderedPage, fallbackResult, input.max_chars),
+          meta: {
+            capability: "web.fetch",
+            provider: renderedPage.provider,
+            duration_ms: Date.now() - startedAt,
+            fallback_used: true,
+            fallback_reason: "https_certificate_error"
+          }
+        };
+      }
+      throw error;
+    }
     const primaryResult = this.extractResult(firstPage, extractionMode, input.max_chars);
 
     if (strategy === "auto" && firstPage.bodyKind === "html" && firstPage.provider === this.httpProvider.name) {
@@ -192,6 +213,30 @@ export class WebFetchService implements WebFetchServiceLike {
       word_count: extracted.word_count
     };
   }
+}
+
+function isIgnorableTlsError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  const cause = (error as { cause?: unknown }).cause;
+  const code =
+    typeof (cause as { code?: unknown } | undefined)?.code === "string"
+      ? (cause as { code: string }).code
+      : null;
+  const message =
+    typeof (cause as { message?: unknown } | undefined)?.message === "string"
+      ? (cause as { message: string }).message
+      : error.message;
+
+  return (
+    code === "ERR_TLS_CERT_ALTNAME_INVALID" ||
+    code === "DEPTH_ZERO_SELF_SIGNED_CERT" ||
+    code === "SELF_SIGNED_CERT_IN_CHAIN" ||
+    code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" ||
+    /certificate|self[- ]signed|altname/i.test(message)
+  );
 }
 
 function buildTextResult(text: string, fenced: "json" | "text"): ExtractedWebContent {
