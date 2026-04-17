@@ -3894,19 +3894,16 @@ test("runtime supports sidechain subagent sessions and task persistence", async 
   assert.ok(fs.existsSync(mainTranscriptPath));
 
   const projectDir = projectDirFromRoot(dataRoot, workspaceRoot);
-  const taskDirCandidates = fs
-    .readdirSync(projectDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(projectDir, entry.name, "other", "tasks"))
-    .filter((candidate) => fs.existsSync(candidate));
-  const taskFiles = fs.readdirSync(taskDirCandidates[0]!);
+  const taskDir = path.join(projectDir, opened.currentSession.id, "other", "tasks");
+  assert.ok(fs.existsSync(taskDir));
+  const taskFiles = fs.readdirSync(taskDir);
   assert.ok(taskFiles.length > 0);
 
   const task = taskFiles
     .map((fileName) =>
       JSON.parse(
         fs.readFileSync(
-          path.join(taskDirCandidates[0]!, fileName),
+          path.join(taskDir, fileName),
           "utf8"
         )
       )

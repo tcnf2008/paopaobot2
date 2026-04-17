@@ -112,6 +112,48 @@ export type AttachmentAssetSnapshot = {
   createdAt: string;
 };
 
+function normalizeAttachmentName(attachment: AttachmentAssetSnapshot): string {
+  const normalized = attachment.name.trim() || attachment.originalName.trim();
+  return normalized || "attachment";
+}
+
+export function summarizeAttachmentNames(
+  attachments: AttachmentAssetSnapshot[] | null | undefined,
+  options?: {
+    maxNames?: number;
+  }
+): string | null {
+  const normalized = (attachments ?? [])
+    .map((attachment) => normalizeAttachmentName(attachment))
+    .filter((name) => name.length > 0);
+  if (normalized.length === 0) {
+    return null;
+  }
+
+  const maxNames = Math.max(1, options?.maxNames ?? 3);
+  if (normalized.length <= maxNames) {
+    return normalized.join(", ");
+  }
+
+  const remaining = normalized.length - maxNames;
+  return `${normalized.slice(0, maxNames).join(", ")} +${remaining} more`;
+}
+
+export function buildAttachmentPromptSummary(
+  attachments: AttachmentAssetSnapshot[] | null | undefined,
+  options?: {
+    label?: string;
+    maxNames?: number;
+  }
+): string | null {
+  const summary = summarizeAttachmentNames(attachments, options);
+  if (!summary) {
+    return null;
+  }
+
+  return `${options?.label ?? "Attachments"}: ${summary}`;
+}
+
 export type WorkspaceSnapshot = {
   id: string;
   name: string;
@@ -730,6 +772,49 @@ export function getTranscriptMessageText(message: TranscriptMessageSnapshot): st
   }
 
   return message.contentText ?? "";
+}
+
+export function getTranscriptMessagePromptText(
+  message: TranscriptMessageSnapshot | null | undefined,
+  options?: {
+    attachmentLabel?: string;
+    maxAttachmentNames?: number;
+  }
+): string {
+  if (!message) {
+    return "";
+  }
+
+  const text = getTranscriptMessageText(message).trim();
+  const attachmentSummary = buildAttachmentPromptSummary(message.attachments, {
+    label: options?.attachmentLabel,
+    maxNames: options?.maxAttachmentNames
+  });
+  if (text && attachmentSummary) {
+    return `${text}\n\n${attachmentSummary}`;
+  }
+
+  return text || attachmentSummary || "";
+}
+
+export function getTranscriptMessageTitleText(
+  message: TranscriptMessageSnapshot | null | undefined,
+  options?: {
+    maxAttachmentNames?: number;
+  }
+): string {
+  if (!message) {
+    return "";
+  }
+
+  const text = getTranscriptMessageText(message).trim();
+  if (text) {
+    return text;
+  }
+
+  return summarizeAttachmentNames(message.attachments, {
+    maxNames: options?.maxAttachmentNames
+  }) ?? "";
 }
 
 export function getTranscriptMessageThinking(message: TranscriptMessageSnapshot): string[] {

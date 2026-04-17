@@ -46,6 +46,10 @@ import type {
   WorkspaceSidebarGroup,
   WorkspaceSnapshot
 } from "@paopao/shared";
+import {
+  buildAttachmentPromptSummary,
+  getTranscriptMessagePromptText
+} from "@paopao/shared";
 import { createAppLogger, resolveProcessRuntimeInfo } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
 import { QueryLoop } from "./session/QueryLoop.ts";
@@ -1222,37 +1226,6 @@ export class PaopaoRuntime {
     }
 
     let effectiveSession = session;
-    if (
-      effectiveSession.titleSource !== "manual" &&
-      effectiveSession.messageCount === 0
-    ) {
-      const autoTitledSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-        title: deriveAutoSessionTitle(content || normalizedAttachments.map((item) => {
-          if (item.kind === "local_file") {
-            return path.basename(item.localPath);
-          }
-          return item.fileName;
-        }).join(", ")),
-        titleSource: "auto"
-      });
-      effectiveSession = autoTitledSession;
-      this.upsertCachedSession(input.workspaceId, autoTitledSession);
-      this.emitEvent({
-        eventType: "session.updated",
-        workspaceId: input.workspaceId,
-        payload: { session: autoTitledSession }
-      });
-    }
-
-    const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
-      status: session.status === "waiting_user" ? "retrying" : "querying_model"
-    });
-    this.emitEvent({
-      eventType: "session.updated",
-      workspaceId: input.workspaceId,
-      payload: { session: queuedSession }
-    });
-
     const attachments = normalizedAttachments.map((attachment) => {
       if (attachment.kind === "local_file") {
         return this.attachmentStore.importLocalFile({
@@ -1275,9 +1248,41 @@ export class PaopaoRuntime {
       });
     });
 
+    const attachmentPromptSummary =
+      buildAttachmentPromptSummary(attachments, {
+        label: "Attachments"
+      }) ?? "";
     const userPromptForRuntime =
-      content ||
-      attachments.map((attachment) => `Attached ${attachment.name}`).join(", ");
+      [content, attachmentPromptSummary].filter((value) => value.trim().length > 0).join("\n\n");
+
+    if (
+      effectiveSession.titleSource !== "manual" &&
+      effectiveSession.messageCount === 0
+    ) {
+      const autoTitleSeed =
+        content ||
+        attachments.map((attachment) => attachment.name).join(", ");
+      const autoTitledSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+        title: deriveAutoSessionTitle(autoTitleSeed),
+        titleSource: "auto"
+      });
+      effectiveSession = autoTitledSession;
+      this.upsertCachedSession(input.workspaceId, autoTitledSession);
+      this.emitEvent({
+        eventType: "session.updated",
+        workspaceId: input.workspaceId,
+        payload: { session: autoTitledSession }
+      });
+    }
+
+    const queuedSession = this.sessionStore.updateSession(workspaceRoot, input.sessionId, {
+      status: session.status === "waiting_user" ? "retrying" : "querying_model"
+    });
+    this.emitEvent({
+      eventType: "session.updated",
+      workspaceId: input.workspaceId,
+      payload: { session: queuedSession }
+    });
 
     const message = this.transcriptStore.appendMessage(workspaceRoot, input.sessionId, {
       role: "user",
@@ -2391,10 +2396,15 @@ export class PaopaoRuntime {
 
   private inferLatestUserPrompt(workspaceRoot: string, sessionId: string): string {
     const messages = this.getCachedMessages(workspaceIdFromRoot(workspaceRoot), sessionId);
-    return (
-      [...messages].reverse().find((message) => message.role === "user" && message.kind === "text")
-        ?.contentText ?? "Continue the existing session."
-    );
+    const latestUserMessage = [...messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.role === "user" &&
+          message.kind === "text" &&
+          getTranscriptMessagePromptText(message).trim()
+      );
+    return getTranscriptMessagePromptText(latestUserMessage) || "Continue the existing session.";
   }
 
   private emitTaskUpdated(workspaceId: string, task: TaskSnapshot): void {

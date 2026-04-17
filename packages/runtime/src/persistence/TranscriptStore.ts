@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import {
+  getTranscriptMessagePromptText,
   getTranscriptMessageText,
+  getTranscriptMessageTitleText,
   getTranscriptToolCallId,
   getTranscriptToolName
 } from "@paopao/shared";
@@ -40,6 +42,39 @@ type AppendMessageInput = {
   promptId?: string | null;
   attachments?: AttachmentAssetSnapshot[] | null;
 };
+
+type PersistedAttachmentReference = {
+  assetId: string;
+};
+
+type PersistedTranscriptMessageSnapshot = Omit<TranscriptMessageSnapshot, "attachments"> & {
+  attachments?: Array<AttachmentAssetSnapshot | PersistedAttachmentReference> | null;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object";
+}
+
+function isAttachmentSnapshot(value: unknown): value is AttachmentAssetSnapshot {
+  return (
+    isRecord(value) &&
+    typeof value.assetId === "string" &&
+    typeof value.workspaceId === "string" &&
+    typeof value.sessionId === "string" &&
+    typeof value.name === "string" &&
+    typeof value.originalName === "string" &&
+    typeof value.attachmentType === "string" &&
+    typeof value.attachmentUri === "string" &&
+    typeof value.mimeType === "string" &&
+    (typeof value.extension === "string" || value.extension === null) &&
+    typeof value.sizeBytes === "number" &&
+    typeof value.createdAt === "string"
+  );
+}
+
+function isAttachmentReference(value: unknown): value is PersistedAttachmentReference {
+  return isRecord(value) && typeof value.assetId === "string" && Object.keys(value).length === 1;
+}
 
 function deriveContentFromLegacyInput(input: AppendMessageInput): TranscriptContentBlock[] {
   if (Array.isArray(input.content) && input.content.length > 0) {
@@ -114,6 +149,16 @@ function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: Transcri
   };
 }
 
+function serializeAttachmentsForTranscript(
+  attachments: AttachmentAssetSnapshot[] | null | undefined
+): PersistedTranscriptMessageSnapshot["attachments"] {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    return null;
+  }
+
+  return attachments.map((attachment) => ({ assetId: attachment.assetId }));
+}
+
 export type TranscriptSessionRecoverySnapshot = {
   sessionId: string;
   title: string | null;
@@ -178,6 +223,96 @@ export class TranscriptStore {
     );
   }
 
+  private readAttachmentSnapshot(
+    rootPath: string,
+    sessionId: string,
+    assetId: string
+  ): AttachmentAssetSnapshot | null {
+    const metaPath = this.options.storageLayout.getSessionAttachmentMetaPath(rootPath, sessionId, assetId);
+    if (!fs.existsSync(metaPath)) {
+      return null;
+    }
+
+    try {
+      return JSON.parse(fs.readFileSync(metaPath, "utf8")) as AttachmentAssetSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  private hydrateAttachments(
+    rootPath: string,
+    sessionId: string,
+    attachments: PersistedTranscriptMessageSnapshot["attachments"],
+    cache: Map<string, AttachmentAssetSnapshot | null>
+  ): AttachmentAssetSnapshot[] | null {
+    if (!Array.isArray(attachments) || attachments.length === 0) {
+      return null;
+    }
+
+    const hydrated: AttachmentAssetSnapshot[] = [];
+    for (const attachment of attachments) {
+      if (isAttachmentSnapshot(attachment)) {
+        hydrated.push(attachment);
+        continue;
+      }
+
+      if (!isAttachmentReference(attachment)) {
+        continue;
+      }
+
+      if (cache.has(attachment.assetId)) {
+        const cached = cache.get(attachment.assetId);
+        if (cached) {
+          hydrated.push(cached);
+        }
+        continue;
+      }
+
+      const resolved = this.readAttachmentSnapshot(rootPath, sessionId, attachment.assetId);
+      cache.set(attachment.assetId, resolved);
+      if (resolved) {
+        hydrated.push(resolved);
+      }
+    }
+
+    return hydrated.length > 0 ? hydrated : null;
+  }
+
+  private normalizePersistedMessage(
+    rootPath: string,
+    sessionId: string,
+    parsed: PersistedTranscriptMessageSnapshot,
+    previous?: TranscriptMessageSnapshot,
+    attachmentCache?: Map<string, AttachmentAssetSnapshot | null>
+  ): TranscriptMessageSnapshot {
+    const attachments = this.hydrateAttachments(
+      rootPath,
+      sessionId,
+      parsed.attachments ?? null,
+      attachmentCache ?? new Map<string, AttachmentAssetSnapshot | null>()
+    );
+
+    return normalizeMessage(
+      {
+        ...parsed,
+        attachments
+      },
+      previous
+    );
+  }
+
+  private serializeMessageForTranscript(
+    message: TranscriptMessageSnapshot
+  ): PersistedTranscriptMessageSnapshot {
+    // Keep transcript lines lightweight: the attachment payload lives in the
+    // sidecar meta files, and the JSONL only stores stable attachment ids.
+    return {
+      ...message,
+      attachments: serializeAttachmentsForTranscript(message.attachments)
+    };
+  }
+
   listMessages(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
     const transcriptPath = this.resolveTranscriptPath(rootPath, sessionId);
     if (!transcriptPath || !fs.existsSync(transcriptPath)) {
@@ -191,11 +326,14 @@ export class TranscriptStore {
       .filter(Boolean);
 
     const messages: TranscriptMessageSnapshot[] = [];
+    const attachmentCache = new Map<string, AttachmentAssetSnapshot | null>();
     for (const line of lines) {
       try {
-        const parsed = JSON.parse(line) as TranscriptMessageSnapshot;
+        const parsed = JSON.parse(line) as PersistedTranscriptMessageSnapshot;
         const previous = messages[messages.length - 1];
-        messages.push(normalizeMessage(parsed, previous));
+        messages.push(
+          this.normalizePersistedMessage(rootPath, sessionId, parsed, previous, attachmentCache)
+        );
       } catch {
         break;
       }
@@ -266,7 +404,10 @@ export class TranscriptStore {
     };
 
     const normalized = normalizeMessage(nextMessage, previousMessage);
-    fs.appendFileSync(transcriptPath, `${JSON.stringify(normalized)}\n`);
+    fs.appendFileSync(
+      transcriptPath,
+      `${JSON.stringify(this.serializeMessageForTranscript(normalized))}\n`
+    );
     return normalized;
   }
 
@@ -289,12 +430,20 @@ export class TranscriptStore {
       return null;
     }
 
-    const firstUserText = messages.find(
-      (message) => message.role === "user" && message.kind === "text" && message.contentText.trim()
-    )?.contentText;
+    const firstUserMessage = messages.find(
+      (message) =>
+        message.role === "user" &&
+        message.kind === "text" &&
+        getTranscriptMessageTitleText(message).trim()
+    );
     const latestUserMessage = [...messages]
       .reverse()
-      .find((message) => message.role === "user" && message.kind === "text" && message.contentText.trim());
+      .find(
+        (message) =>
+          message.role === "user" &&
+          message.kind === "text" &&
+          getTranscriptMessagePromptText(message).trim()
+      );
     const unresolvedToolUses = new Map<
       string,
       {
@@ -324,11 +473,13 @@ export class TranscriptStore {
 
     return {
       sessionId,
-      title: this.toSessionTitle(firstUserText ?? latestUserMessage?.contentText ?? null),
+      title: this.toSessionTitle(
+        getTranscriptMessageTitleText(firstUserMessage ?? latestUserMessage).trim() || null
+      ),
       kind: messages.some((message) => message.isSidechain) ? "sidechain" : "primary",
       taskId:
         [...messages].reverse().find((message) => message.taskId)?.taskId ?? null,
-      latestUserPrompt: latestUserMessage?.contentText ?? null,
+      latestUserPrompt: latestUserMessage ? getTranscriptMessagePromptText(latestUserMessage) : null,
       latestPromptId:
         latestUserMessage?.promptId ??
         [...messages].reverse().find((message) => message.promptId)?.promptId ??

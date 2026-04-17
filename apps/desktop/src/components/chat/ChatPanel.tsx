@@ -1012,7 +1012,7 @@ const MessageCard = React.memo(function MessageCard({
             ) : null}
           </div>
         ) : (
-          <MessageContent content={message.contentText} />
+          message.contentText.trim() ? <MessageContent content={message.contentText} /> : null
         )}
         {message.attachments && message.attachments.length > 0 && onOpenAttachment && onSaveAttachment ? (
           <MessageAttachments
