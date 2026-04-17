@@ -1656,15 +1656,6 @@ textarea {
   text-overflow: ellipsis;
 }
 
-.session-item-badge {
-  background: rgba(68, 199, 245, 0.15);
-  color: #7dd3fc;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-}
-
 /* Status Dots */
 .status-dot {
   width: 6px;
@@ -1930,11 +1921,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.execution-toggle-count {
-  font-size: 11px;
-  color: #8da0c8;
 }
 
 .execution-toggle-action {

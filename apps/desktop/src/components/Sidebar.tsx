@@ -261,9 +261,6 @@ function WorkspaceGroupItem({
               </div>
               <div className="session-item-title">{item.title}</div>
               {hasChildren ? <div className="session-child-count">{node.children.length}</div> : null}
-              {item.messageCount > 0 ? (
-                <div className="session-item-badge">{item.messageCount}</div>
-              ) : null}
             </button>
           )}
 

@@ -1372,10 +1372,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
             >
               <span className="execution-toggle-label">
                 <span>处理过程</span>
-                <span className="execution-toggle-count">
-                  {item.processEntries.length} 条
-                  {item.isRunning ? " · 持续更新" : ""}
-                </span>
+                {item.isRunning ? <span>持续更新</span> : null}
               </span>
               <span className="execution-toggle-action">
                 {isExpanded ? "收起" : "展开"}
