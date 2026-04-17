@@ -12,13 +12,17 @@ import {
 import { APP_BUNDLE_ID, APP_DESCRIPTION, APP_DISPLAY_NAME } from "../src/appMetadata";
 import type {
   AppSettings,
+  CreateAutomationInput,
   CancelSessionInput,
   CloseWorkspaceInput,
   ContinueSessionInput,
   CreateSessionInput,
+  DeleteAutomationInput,
   DeleteSessionInput,
   ExportSkillInput,
+  GetAutomationInput,
   ImportSkillInput,
+  ListAutomationsInput,
   OpenAttachmentInput,
   ReloadSkillsInput,
   RenameSessionInput,
@@ -26,8 +30,11 @@ import type {
   SaveAttachmentInput,
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
+  SetWorkspaceSessionListModeInput,
   SetWorkspaceOverflowExpandedInput,
-  SendMessageInput
+  SendMessageInput,
+  TriggerAutomationInput,
+  UpdateAutomationInput
 } from "@paopao/shared";
 
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -292,6 +299,38 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:workspace-overflow", (input: SetWorkspaceOverflowExpandedInput) => {
     return runtime.setWorkspaceOverflowExpandedForApp(input);
+  });
+
+  handleIpc("paopao:workspace-session-list-mode", (input: SetWorkspaceSessionListModeInput) => {
+    return runtime.setWorkspaceSessionListModeForApp(input);
+  });
+
+  handleIpc("paopao:automations-list", (input?: ListAutomationsInput) => {
+    return runtime.listAutomationsForApp(input);
+  });
+
+  handleIpc("paopao:automation-get", (input: GetAutomationInput) => {
+    return runtime.getAutomationForApp(input);
+  });
+
+  handleIpc("paopao:automation-create", (input: CreateAutomationInput) => {
+    return runtime.createAutomationForApp(input);
+  });
+
+  handleIpc("paopao:automation-update", (input: UpdateAutomationInput) => {
+    return runtime.updateAutomationForApp(input);
+  });
+
+  handleIpc("paopao:automation-delete", (input: DeleteAutomationInput) => {
+    return runtime.deleteAutomationForApp(input);
+  });
+
+  handleIpc("paopao:automation-runs-list", (input: GetAutomationInput) => {
+    return runtime.listAutomationRunsForApp(input);
+  });
+
+  handleIpc("paopao:automation-trigger-now", (input: TriggerAutomationInput) => {
+    return runtime.triggerAutomationNowForApp(input);
   });
 
   handleIpc("paopao:skills-reload", (input: ReloadSkillsInput = {}) => {

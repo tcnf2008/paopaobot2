@@ -690,6 +690,22 @@ class PaopaoStore {
         this.setError(error instanceof Error ? error.message : "Failed to update session list state.");
       }
     },
+    setWorkspaceSessionListMode: async (
+      workspaceId: string,
+      sessionListMode: "default" | "automation"
+    ): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.setWorkspaceSessionListMode({
+          workspaceId,
+          sessionListMode
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to update session list mode.");
+      }
+    },
     updateAppSettings: async (input: Partial<AppSettings>): Promise<void> => {
       this.setError(null);
 

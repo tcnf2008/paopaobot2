@@ -1342,7 +1342,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
       );
     }
 
-    const isExpanded = expandedTurns[item.turnId] ?? item.isRunning;
+    const isExpanded = expandedTurns[item.turnId] ?? false;
     const displayedFinalMessage = item.finalMessage
       ? getDisplayedTurnMessage({
           finalMessage: item.finalMessage,
@@ -1355,32 +1355,40 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     const executionLabel = item.isRunning
       ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
       : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
+    const showProcessDetails = !item.isRunning && item.finalMessage !== null && item.processMessages.length > 0;
 
     return (
       <section className="message-turn">
-        {item.processMessages.length > 0 ? (
+        {item.isRunning || showProcessDetails ? (
           <div className="execution-shell">
             <div className="execution-divider">
               <span>{executionLabel}</span>
             </div>
 
-            <button
-              type="button"
-              className="execution-toggle"
-              onClick={() => toggleTurn(item.turnId)}
-              aria-expanded={isExpanded}
-            >
-              <span className="execution-toggle-label">
-                <span>处理过程</span>
-                {item.isRunning ? <span>持续更新</span> : null}
-              </span>
-              <span className="execution-toggle-action">
-                {isExpanded ? "收起" : "展开"}
-                <ChevronIcon expanded={isExpanded} />
-              </span>
-            </button>
+            {item.isRunning ? (
+              <div className="execution-steps">
+                <article className="execution-process-line execution-process-line-activity execution-process-line-running">
+                  <div className="execution-process-text">当前请求处理中，请稍候。</div>
+                </article>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="execution-toggle"
+                onClick={() => toggleTurn(item.turnId)}
+                aria-expanded={isExpanded}
+              >
+                <span className="execution-toggle-label">
+                  <span>处理过程</span>
+                </span>
+                <span className="execution-toggle-action">
+                  {isExpanded ? "收起" : "展开"}
+                  <ChevronIcon expanded={isExpanded} />
+                </span>
+              </button>
+            )}
 
-            {isExpanded ? (
+            {showProcessDetails && isExpanded ? (
               <div className="execution-steps">
                 {item.processEntries.map((entry) => {
                   if (entry.type === "thought") {

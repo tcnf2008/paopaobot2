@@ -69,6 +69,30 @@ const api: DesktopApi = {
   setWorkspaceOverflowExpanded(input) {
     return ipcRenderer.invoke("paopao:workspace-overflow", input);
   },
+  setWorkspaceSessionListMode(input) {
+    return ipcRenderer.invoke("paopao:workspace-session-list-mode", input);
+  },
+  listAutomations(input) {
+    return ipcRenderer.invoke("paopao:automations-list", input);
+  },
+  getAutomation(input) {
+    return ipcRenderer.invoke("paopao:automation-get", input);
+  },
+  createAutomation(input) {
+    return ipcRenderer.invoke("paopao:automation-create", input);
+  },
+  updateAutomation(input) {
+    return ipcRenderer.invoke("paopao:automation-update", input);
+  },
+  deleteAutomation(input) {
+    return ipcRenderer.invoke("paopao:automation-delete", input);
+  },
+  listAutomationRuns(input) {
+    return ipcRenderer.invoke("paopao:automation-runs-list", input);
+  },
+  triggerAutomationNow(input) {
+    return ipcRenderer.invoke("paopao:automation-trigger-now", input);
+  },
   reloadSkills(input: ReloadSkillsInput = {}) {
     return ipcRenderer.invoke("paopao:skills-reload", input);
   },

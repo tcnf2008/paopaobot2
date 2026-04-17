@@ -6,6 +6,7 @@ export type WorkspaceRegistryWorkspaceState = {
   rootPath: string;
   isCollapsed: boolean;
   isOverflowExpanded: boolean;
+  sessionListMode: "default" | "automation";
   lastActiveSessionId: string | null;
 };
 
@@ -31,13 +32,14 @@ export class WorkspaceRegistryStore {
   constructor(private readonly options: WorkspaceRegistryStoreOptions) {}
 
   private normalize(input: Partial<WorkspaceRegistryState> | null | undefined): WorkspaceRegistryState {
-    const workspaces = Object.fromEntries(
+    const workspaces: Record<string, WorkspaceRegistryWorkspaceState> = Object.fromEntries(
       Object.entries(input?.workspaces ?? {}).map(([workspaceId, workspace]) => [
         workspaceId,
         {
           rootPath: typeof workspace?.rootPath === "string" ? workspace.rootPath : "",
           isCollapsed: workspace?.isCollapsed === true,
           isOverflowExpanded: workspace?.isOverflowExpanded === true,
+          sessionListMode: workspace?.sessionListMode === "automation" ? "automation" : "default",
           lastActiveSessionId:
             typeof workspace?.lastActiveSessionId === "string" ? workspace.lastActiveSessionId : null
         }
@@ -103,6 +105,7 @@ export class WorkspaceRegistryStore {
           rootPath: workspace.rootPath,
           isCollapsed: existing?.isCollapsed ?? false,
           isOverflowExpanded: existing?.isOverflowExpanded ?? false,
+          sessionListMode: existing?.sessionListMode ?? "default",
           lastActiveSessionId: existing?.lastActiveSessionId ?? null
         }
       }
@@ -143,6 +146,7 @@ export class WorkspaceRegistryStore {
     input: {
       isCollapsed?: boolean;
       isOverflowExpanded?: boolean;
+      sessionListMode?: "default" | "automation";
     }
   ): WorkspaceRegistryState {
     const current = this.read();
@@ -158,7 +162,8 @@ export class WorkspaceRegistryStore {
         [workspaceId]: {
           ...workspace,
           isCollapsed: input.isCollapsed ?? workspace.isCollapsed,
-          isOverflowExpanded: input.isOverflowExpanded ?? workspace.isOverflowExpanded
+          isOverflowExpanded: input.isOverflowExpanded ?? workspace.isOverflowExpanded,
+          sessionListMode: input.sessionListMode ?? workspace.sessionListMode
         }
       }
     });

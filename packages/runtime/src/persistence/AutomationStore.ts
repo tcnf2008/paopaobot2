@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type {
+  AutomationScheduleSnapshot,
   AutomationRunSnapshot,
   AutomationRunStatus,
   AutomationSessionStrategy,
@@ -21,7 +22,7 @@ type CreateAutomationInput = {
   name: string;
   prompt: string;
   kind: AutomationSnapshot["kind"];
-  intervalMinutes: number;
+  schedule: AutomationScheduleSnapshot;
   status?: AutomationStatus;
   sessionStrategy?: AutomationSessionStrategy;
 };
@@ -30,7 +31,7 @@ type UpdateAutomationInput = {
   name?: string;
   prompt?: string;
   status?: AutomationStatus;
-  intervalMinutes?: number;
+  schedule?: AutomationScheduleSnapshot;
   sessionStrategy?: AutomationSessionStrategy;
   lastRunAt?: string | null;
   nextRunAt?: string | null;
@@ -55,8 +56,43 @@ type UpdateAutomationRunInput = {
   completedAt?: string | null;
 };
 
-function computeNextRunAt(nowIso: string, intervalMinutes: number): string {
-  return new Date(new Date(nowIso).getTime() + intervalMinutes * 60_000).toISOString();
+function resolveNextOccurrenceAfter(reference: Date, schedule: AutomationScheduleSnapshot): Date {
+  const next = new Date(reference);
+  if (schedule.preset === "hourly" || schedule.preset === "custom") {
+    next.setTime(next.getTime() + schedule.intervalMinutes * 60_000);
+    return next;
+  }
+
+  next.setSeconds(0, 0);
+  next.setHours(schedule.hour, schedule.minute, 0, 0);
+
+  if (schedule.preset === "daily") {
+    if (next <= reference) {
+      next.setDate(next.getDate() + 1);
+    }
+    return next;
+  }
+
+  if (schedule.preset === "weekdays") {
+    if (next <= reference) {
+      next.setDate(next.getDate() + 1);
+    }
+    while (next.getDay() === 0 || next.getDay() === 6) {
+      next.setDate(next.getDate() + 1);
+    }
+    return next;
+  }
+
+  const daysUntilTarget = (schedule.weekday - next.getDay() + 7) % 7;
+  next.setDate(next.getDate() + daysUntilTarget);
+  if (daysUntilTarget === 0 && next <= reference) {
+    next.setDate(next.getDate() + 7);
+  }
+  return next;
+}
+
+function computeNextRunAt(nowIso: string, schedule: AutomationScheduleSnapshot): string {
+  return resolveNextOccurrenceAfter(new Date(nowIso), schedule).toISOString();
 }
 
 export class AutomationStore {
@@ -73,12 +109,9 @@ export class AutomationStore {
       kind: input.kind,
       status: input.status ?? "active",
       sessionStrategy: input.sessionStrategy ?? "new_session",
-      schedule: {
-        kind: input.kind,
-        intervalMinutes: input.intervalMinutes
-      },
+      schedule: input.schedule,
       lastRunAt: null,
-      nextRunAt: computeNextRunAt(now, input.intervalMinutes),
+      nextRunAt: computeNextRunAt(now, input.schedule),
       createdAt: now,
       updatedAt: now
     };
@@ -95,21 +128,22 @@ export class AutomationStore {
       throw new Error(`Automation not found: ${automationId}`);
     }
 
-    const nextInterval = update.intervalMinutes ?? current.schedule.intervalMinutes;
+    const nextSchedule = update.schedule ?? current.schedule;
+    const recomputedNextRunAt =
+      update.schedule !== undefined && update.nextRunAt === undefined
+        ? computeNextRunAt(this.options.nowIso(), nextSchedule)
+        : undefined;
     const next: AutomationSnapshot = {
       ...current,
       name: update.name === undefined ? current.name : update.name.trim() || current.name,
       prompt: update.prompt === undefined ? current.prompt : update.prompt.trim() || current.prompt,
       status: update.status ?? current.status,
       sessionStrategy: update.sessionStrategy ?? current.sessionStrategy,
-      schedule: {
-        kind: current.schedule.kind,
-        intervalMinutes: nextInterval
-      },
+      schedule: nextSchedule,
       lastRunAt: update.lastRunAt === undefined ? current.lastRunAt : update.lastRunAt,
       nextRunAt:
         update.nextRunAt === undefined
-          ? current.nextRunAt
+          ? recomputedNextRunAt ?? current.nextRunAt
           : update.nextRunAt,
       updatedAt: this.options.nowIso()
     };
@@ -125,6 +159,17 @@ export class AutomationStore {
       return null;
     }
     return JSON.parse(fs.readFileSync(filePath, "utf8")) as AutomationSnapshot;
+  }
+
+  deleteAutomation(automationId: string): void {
+    const filePath = this.options.storageLayout.getAutomationPath(automationId);
+    if (fs.existsSync(filePath)) {
+      fs.rmSync(filePath, { force: true });
+    }
+    const runsDir = this.options.storageLayout.getAutomationRunsDir(automationId);
+    if (fs.existsSync(runsDir)) {
+      fs.rmSync(runsDir, { recursive: true, force: true });
+    }
   }
 
   listAutomations(): AutomationSnapshot[] {
@@ -156,7 +201,7 @@ export class AutomationStore {
     }
     return this.updateAutomation(automationId, {
       lastRunAt: referenceIso,
-      nextRunAt: computeNextRunAt(referenceIso, current.schedule.intervalMinutes)
+      nextRunAt: computeNextRunAt(referenceIso, current.schedule)
     });
   }
 

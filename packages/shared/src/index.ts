@@ -196,6 +196,8 @@ export type SessionKind = "primary" | "sidechain";
 
 export type SessionTitleSource = "default" | "auto" | "manual";
 
+export type SessionOrigin = "user" | "automation";
+
 export type TaskStatus =
   | "pending"
   | "running"
@@ -272,12 +274,35 @@ export type AutomationStatus = "active" | "paused";
 
 export type AutomationSessionStrategy = "new_session" | "reuse_latest";
 
+export type AutomationSchedulePreset = "hourly" | "daily" | "weekdays" | "weekly" | "custom";
+
 export type AutomationScheduleSnapshot =
   | {
-      kind: "cron";
+      preset: "hourly";
+      kind: "heartbeat";
       intervalMinutes: number;
     }
   | {
+      preset: "daily";
+      kind: "heartbeat";
+      hour: number;
+      minute: number;
+    }
+  | {
+      preset: "weekdays";
+      kind: "heartbeat";
+      hour: number;
+      minute: number;
+    }
+  | {
+      preset: "weekly";
+      kind: "heartbeat";
+      weekday: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+      hour: number;
+      minute: number;
+    }
+  | {
+      preset: "custom";
       kind: "heartbeat";
       intervalMinutes: number;
     };
@@ -328,6 +353,7 @@ export type SessionSnapshot = {
   title: string;
   titleSource: SessionTitleSource;
   kind: SessionKind;
+  sessionOrigin?: SessionOrigin;
   status: SessionStatus;
   parentSessionId: string | null;
   taskId: string | null;
@@ -477,6 +503,7 @@ export type WorkspaceSidebarGroup = {
   currentSessionId: string | null;
   isCollapsed: boolean;
   isOverflowExpanded: boolean;
+  sessionListMode?: "default" | "automation";
 };
 
 export type SidebarSnapshot = {
@@ -586,6 +613,43 @@ export type SetWorkspaceCollapsedInput = {
 export type SetWorkspaceOverflowExpandedInput = {
   workspaceId: string;
   isOverflowExpanded: boolean;
+};
+
+export type SetWorkspaceSessionListModeInput = {
+  workspaceId: string;
+  sessionListMode: "default" | "automation";
+};
+
+export type ListAutomationsInput = {
+  workspaceId?: string | null;
+};
+
+export type GetAutomationInput = {
+  automationId: string;
+};
+
+export type CreateAutomationInput = {
+  workspaceId: string;
+  name: string;
+  prompt: string;
+  schedule: AutomationScheduleSnapshot;
+  status?: AutomationStatus;
+};
+
+export type UpdateAutomationInput = {
+  automationId: string;
+  name?: string;
+  prompt?: string;
+  schedule?: AutomationScheduleSnapshot;
+  status?: AutomationStatus;
+};
+
+export type DeleteAutomationInput = {
+  automationId: string;
+};
+
+export type TriggerAutomationInput = {
+  automationId: string;
 };
 
 export type OpenAttachmentInput = {
@@ -751,6 +815,14 @@ export interface DesktopApi {
   reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;
   setWorkspaceCollapsed(input: SetWorkspaceCollapsedInput): Promise<AppStateSnapshot>;
   setWorkspaceOverflowExpanded(input: SetWorkspaceOverflowExpandedInput): Promise<AppStateSnapshot>;
+  setWorkspaceSessionListMode(input: SetWorkspaceSessionListModeInput): Promise<AppStateSnapshot>;
+  listAutomations(input?: ListAutomationsInput): Promise<AutomationSnapshot[]>;
+  getAutomation(input: GetAutomationInput): Promise<AutomationSnapshot | null>;
+  createAutomation(input: CreateAutomationInput): Promise<AutomationSnapshot>;
+  updateAutomation(input: UpdateAutomationInput): Promise<AutomationSnapshot>;
+  deleteAutomation(input: DeleteAutomationInput): Promise<void>;
+  listAutomationRuns(input: GetAutomationInput): Promise<AutomationRunSnapshot[]>;
+  triggerAutomationNow(input: TriggerAutomationInput): Promise<AutomationRunSnapshot>;
   reloadSkills(input?: ReloadSkillsInput): Promise<AppStateSnapshot>;
   importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
   exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;

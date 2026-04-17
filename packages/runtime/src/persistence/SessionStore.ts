@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   SessionSnapshot,
   SessionContextUsageSnapshot,
+  SessionOrigin,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
@@ -79,6 +80,7 @@ export class SessionStore {
     return {
       ...parsed,
       titleSource: parsed.titleSource ?? "default",
+      sessionOrigin: parsed.sessionOrigin ?? "user",
       latestPromptId: parsed.latestPromptId ?? null,
       contextUsage: parsed.contextUsage ?? null
     };
@@ -101,6 +103,7 @@ export class SessionStore {
       title: recovery.title ?? SessionStore.DEFAULT_SESSION_TITLE,
       titleSource: recovery.title ? "auto" : "default",
       kind: recovery.kind,
+      sessionOrigin: "user",
       status: recovery.status,
       parentSessionId: locator?.parentSessionId ?? null,
       taskId: recovery.taskId,
@@ -153,6 +156,7 @@ export class SessionStore {
         stored?.titleSource ??
         (transcriptDerived.title ? "auto" : base.titleSource ?? "default"),
       kind: transcriptDerived.kind,
+      sessionOrigin: stored?.sessionOrigin ?? base.sessionOrigin ?? "user",
       status,
       parentSessionId: stored?.parentSessionId ?? locator?.parentSessionId ?? null,
       taskId: transcriptDerived.taskId ?? stored?.taskId ?? null,
@@ -294,6 +298,7 @@ export class SessionStore {
       title?: string;
       parentSessionId?: string | null;
       kind?: SessionSnapshot["kind"];
+      sessionOrigin?: SessionOrigin;
       taskId?: string | null;
       makeCurrent?: boolean;
     } = {}
@@ -305,6 +310,7 @@ export class SessionStore {
       title: input.title?.trim() || SessionStore.DEFAULT_SESSION_TITLE,
       titleSource: input.title?.trim() ? "manual" : "default",
       kind: input.kind ?? "primary",
+      sessionOrigin: input.sessionOrigin ?? "user",
       status: "idle",
       parentSessionId: input.parentSessionId ?? null,
       taskId: input.taskId ?? null,
@@ -374,6 +380,7 @@ export class SessionStore {
         update.parentSessionId === undefined ? current.parentSessionId : update.parentSessionId,
       taskId: update.taskId === undefined ? current.taskId : update.taskId,
       kind: current.kind,
+      sessionOrigin: current.sessionOrigin ?? "user",
       latestUserPrompt:
         update.latestUserPrompt === undefined
           ? current.latestUserPrompt

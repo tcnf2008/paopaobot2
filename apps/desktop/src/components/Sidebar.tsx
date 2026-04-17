@@ -29,6 +29,9 @@ import {
 type SidebarProps = {
   onOpenSettings: () => void;
   onOpenSkillsLibrary: () => void;
+  onOpenAutomation: () => void;
+  isAutomationView: boolean;
+  onOpenChatView: () => void;
 };
 
 type WorkspaceGroupItemProps = {
@@ -52,6 +55,7 @@ type WorkspaceGroupItemProps = {
   onOpenWorkspaceInFinder: (workspaceId: string) => void;
   onSetWorkspaceCollapsed: (workspaceId: string, isCollapsed: boolean) => void;
   onSetWorkspaceOverflowExpanded: (workspaceId: string, isExpanded: boolean) => void;
+  onSetWorkspaceSessionListMode: (workspaceId: string, mode: "default" | "automation") => void;
   setMenuWorkspaceId: React.Dispatch<React.SetStateAction<string | null>>;
   setPendingDeleteKey: React.Dispatch<React.SetStateAction<string | null>>;
   setSessionMenuKey: React.Dispatch<React.SetStateAction<string | null>>;
@@ -94,8 +98,9 @@ function formatRelativeTime(value: string): string {
   return new Date(value).toLocaleDateString();
 }
 
-
-
+function isAutomationSession(session: WorkspaceSidebarGroup["sessions"][number]): boolean {
+  return session.sessionOrigin === "automation";
+}
 function WorkspaceGroupItem({
   activeSessionId,
   activeWorkspaceId,
@@ -117,6 +122,7 @@ function WorkspaceGroupItem({
   onOpenWorkspaceInFinder,
   onSetWorkspaceCollapsed,
   onSetWorkspaceOverflowExpanded,
+  onSetWorkspaceSessionListMode,
   setMenuWorkspaceId,
   setPendingDeleteKey,
   setSessionMenuKey
@@ -134,14 +140,24 @@ function WorkspaceGroupItem({
   });
   const isActiveWorkspace = group.workspace.id === activeWorkspaceId;
   const isMenuOpen = menuWorkspaceId === group.workspace.id;
-  const sessionTree = useMemo(() => buildSidebarSessionTree(group.sessions), [group.sessions]);
+  const filteredSessions = useMemo(
+    () =>
+      group.sessions.filter((session) =>
+        group.sessionListMode === "automation" ? isAutomationSession(session) : !isAutomationSession(session)
+      ),
+    [group.sessionListMode, group.sessions]
+  );
+  const sessionTree = useMemo(() => buildSidebarSessionTree(filteredSessions), [filteredSessions]);
   const visibleSessionNodes = group.isOverflowExpanded
     ? sessionTree
     : sessionTree.slice(0, VISIBLE_SESSION_COUNT);
   const hiddenCount = Math.max(0, sessionTree.length - visibleSessionNodes.length);
 
   useEffect(() => {
-    const ancestorIds = collectSidebarAncestorSessionIds(group.sessions, isActiveWorkspace ? activeSessionId : null);
+    const ancestorIds = collectSidebarAncestorSessionIds(
+      filteredSessions,
+      isActiveWorkspace ? activeSessionId : null
+    );
     if (ancestorIds.length === 0) {
       return;
     }
@@ -157,7 +173,7 @@ function WorkspaceGroupItem({
       }
       return changed ? nextState : current;
     });
-  }, [activeSessionId, group.sessions, isActiveWorkspace]);
+  }, [activeSessionId, filteredSessions, isActiveWorkspace]);
 
   function renderSessionNode(node: SidebarSessionTreeNode, depth = 0): React.ReactNode {
     const item = node.session;
@@ -189,7 +205,7 @@ function WorkspaceGroupItem({
     return (
       <React.Fragment key={item.id}>
         <div
-          className={`session-row ${isActiveSession ? "active" : ""} ${hasActiveDescendant ? "branch-active" : ""} ${depth > 0 ? "child" : "root"}`}
+          className={`session-row ${item.sessionOrigin === "automation" ? "automation" : "common"} ${isActiveSession ? "active" : ""} ${hasActiveDescendant ? "branch-active" : ""} ${depth > 0 ? "child" : "root"}`}
           style={{
             marginLeft: `${depth * CHILD_SESSION_INDENT_PX}px`
           }}
@@ -352,6 +368,28 @@ function WorkspaceGroupItem({
           </button>
           <button
             type="button"
+            className={`icon-button mini-action ${group.sessionListMode === "automation" ? "active" : ""}`}
+            title={group.sessionListMode === "automation" ? "切换到常规会话列表" : "切换到自动化会话列表"}
+            onClick={() =>
+              onSetWorkspaceSessionListMode(
+                group.workspace.id,
+                group.sessionListMode === "automation" ? "default" : "automation"
+              )
+            }
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M12 2v4" />
+              <path d="M12 18v4" />
+              <path d="M2 12h4" />
+              <path d="M18 12h4" />
+              <path d="M5 5l3 3" />
+              <path d="M16 16l3 3" />
+              <path d="M5 19l3-3" />
+              <path d="M16 8l3-3" />
+            </svg>
+          </button>
+          <button
+            type="button"
             className="icon-button mini-action"
             title="Workspace 菜单"
             onClick={() => setMenuWorkspaceId(isMenuOpen ? null : group.workspace.id)}
@@ -419,7 +457,16 @@ function WorkspaceGroupItem({
 
       {!group.isCollapsed ? (
         <div className="workspace-session-list">
+          <div className="workspace-session-mode-label">
+            {group.sessionListMode === "automation" ? "自动化会话" : "常规会话"}
+          </div>
           {visibleSessionNodes.map((node) => renderSessionNode(node))}
+
+          {visibleSessionNodes.length === 0 ? (
+            <div className="workspace-session-empty">
+              {group.sessionListMode === "automation" ? "还没有自动化会话。" : "还没有常规会话。"}
+            </div>
+          ) : null}
 
           {hiddenCount > 0 ? (
             <button
@@ -431,7 +478,7 @@ function WorkspaceGroupItem({
             </button>
           ) : null}
 
-          {group.isOverflowExpanded && group.sessions.length > VISIBLE_SESSION_COUNT ? (
+          {group.isOverflowExpanded && filteredSessions.length > VISIBLE_SESSION_COUNT ? (
             <button
               type="button"
               className="session-overflow-button"
@@ -446,7 +493,13 @@ function WorkspaceGroupItem({
   );
 }
 
-export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
+export function Sidebar({
+  onOpenSettings,
+  onOpenSkillsLibrary,
+  onOpenAutomation,
+  isAutomationView,
+  onOpenChatView
+}: SidebarProps) {
   const sidebar = usePaopaoSelector((state) => state.sidebar);
   const workspace = usePaopaoSelector((state) => state.workspace);
   const session = usePaopaoSelector((state) => state.session);
@@ -544,11 +597,7 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
-        <div>
-          <div className="eyebrow">泡泡Bot</div>
-          <h1>Workspace Navigator</h1>
-          <p className="sidebar-copy">多个项目并列管理，任意 session 一跳切换。</p>
-        </div>
+        <div className="eyebrow">泡泡Bot</div>
         <div className="sidebar-header-actions">
           <button className="icon-button mini-action" onClick={onOpenSkillsLibrary} title="Skills Library">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -572,6 +621,12 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
           disabled={!!busyLabel}
         >
           Open Workspace
+        </button>
+        <button
+          className={`secondary-button sidebar-nav-button ${isAutomationView ? "active" : ""}`}
+          onClick={onOpenAutomation}
+        >
+          自动化
         </button>
         {busyLabel ? <div className="sidebar-banner">{busyLabel}</div> : null}
         {errorText ? <div className="error-text sidebar-error">{errorText}</div> : null}
@@ -604,7 +659,10 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                     editingTitle={editingTitle}
                     sessionMenuKey={sessionMenuKey}
                     onCreateSession={(workspaceId) => void actions.createSession(workspaceId)}
-                    onSelectSession={(workspaceId, sessionId) => void actions.selectSession(workspaceId, sessionId)}
+                    onSelectSession={(workspaceId, sessionId) => {
+                      onOpenChatView();
+                      void actions.selectSession(workspaceId, sessionId);
+                    }}
                     onBeginRename={(_workspaceId, sessionId, currentTitle) => {
                       setEditingSessionKey(`${group.workspace.id}:${sessionId}`);
                       setEditingTitle(currentTitle);
@@ -620,6 +678,9 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                     }
                     onSetWorkspaceOverflowExpanded={(workspaceId, isExpanded) =>
                       void actions.setWorkspaceOverflowExpanded(workspaceId, isExpanded)
+                    }
+                    onSetWorkspaceSessionListMode={(workspaceId, mode) =>
+                      void actions.setWorkspaceSessionListMode(workspaceId, mode)
                     }
                     setMenuWorkspaceId={setMenuWorkspaceId}
                     setPendingDeleteKey={setPendingDeleteKey}
@@ -651,6 +712,7 @@ export function Sidebar({ onOpenSettings, onOpenSkillsLibrary }: SidebarProps) {
                   onOpenWorkspaceInFinder={() => {}}
                   onSetWorkspaceCollapsed={() => {}}
                   onSetWorkspaceOverflowExpanded={() => {}}
+                  onSetWorkspaceSessionListMode={() => {}}
                   setMenuWorkspaceId={() => {}}
                   setPendingDeleteKey={() => {}}
                   setSessionMenuKey={() => {}}

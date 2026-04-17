@@ -5979,8 +5979,11 @@ test("runtime executes due automations and records automation runs", async () =>
     workspaceId: opened.workspace.id,
     name: "Heartbeat check",
     prompt: "Summarize the current workspace status.",
-    kind: "heartbeat",
-    intervalMinutes: 1
+    schedule: {
+      preset: "hourly",
+      kind: "heartbeat",
+      intervalMinutes: 60
+    }
   });
 
   const runs = await runtime.runDueAutomations("2099-01-01T00:00:00.000Z");

@@ -81,6 +81,32 @@ export const createMockApi = (): DesktopApi => {
     reorderWorkspaces: async () => mockAppState,
     setWorkspaceCollapsed: async () => mockAppState,
     setWorkspaceOverflowExpanded: async () => mockAppState,
+    setWorkspaceSessionListMode: async () => mockAppState,
+    listAutomations: async () => [],
+    getAutomation: async () => null,
+    createAutomation: async (input) => ({
+      id: "automation_mock",
+      workspaceId: input.workspaceId,
+      workspaceRoot: mockWorkspace.rootPath,
+      name: input.name,
+      prompt: input.prompt,
+      kind: "heartbeat",
+      status: input.status ?? "active",
+      sessionStrategy: "new_session",
+      schedule: input.schedule,
+      lastRunAt: null,
+      nextRunAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }),
+    updateAutomation: async () => {
+      throw new Error("Mock updateAutomation is not implemented");
+    },
+    deleteAutomation: async () => {},
+    listAutomationRuns: async () => [],
+    triggerAutomationNow: async () => {
+      throw new Error("Mock triggerAutomationNow is not implemented");
+    },
     reloadSkills: async (_input: ReloadSkillsInput = {}) => mockAppState,
     importSkill: async (_input: ImportSkillInput) => mockAppState,
     exportSkill: async (_input: ExportSkillInput) => mockAppState,

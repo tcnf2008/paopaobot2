@@ -10,8 +10,11 @@ import type {
   AttachmentAssetSnapshot,
   AppSettings,
   AppStateSnapshot,
+  CreateAutomationInput,
+  DeleteAutomationInput,
+  GetAutomationInput,
+  ListAutomationsInput,
   AutomationRunSnapshot,
-  AutomationSessionStrategy,
   AutomationSnapshot,
   BrowserSessionSnapshot,
   CancelSessionInput,
@@ -36,6 +39,7 @@ import type {
   SkillLibrarySnapshot,
   SetWorkspaceCollapsedInput,
   SetWorkspaceOverflowExpandedInput,
+  SetWorkspaceSessionListModeInput,
   SendMessageInput,
   SendMessageResult,
   SidebarSnapshot,
@@ -43,6 +47,8 @@ import type {
   TaskStatus,
   TaskSnapshot,
   TranscriptMessageSnapshot,
+  TriggerAutomationInput,
+  UpdateAutomationInput,
   WorkspaceSidebarGroup,
   WorkspaceSnapshot
 } from "@paopao/shared";
@@ -971,6 +977,13 @@ export class PaopaoRuntime {
     return this.buildAppStateSnapshot();
   }
 
+  setWorkspaceSessionListModeForApp(input: SetWorkspaceSessionListModeInput): AppStateSnapshot {
+    this.workspaceRegistryStore.setWorkspaceUiState(input.workspaceId, {
+      sessionListMode: input.sessionListMode
+    });
+    return this.buildAppStateSnapshot();
+  }
+
   reloadSkillsForApp(input: ReloadSkillsInput = {}): AppStateSnapshot {
     const workspaceRoot = input.workspaceId ? this.getWorkspaceRoot(input.workspaceId) : this.buildAppStateSnapshot().workspace?.rootPath ?? null;
     this.skillCatalogService.reload(workspaceRoot);
@@ -1150,35 +1163,80 @@ export class PaopaoRuntime {
     return this.appSettingsStore.write(input);
   }
 
-  createAutomation(input: {
-    workspaceId: string;
-    name: string;
-    prompt: string;
-    kind?: AutomationSnapshot["kind"];
-    intervalMinutes: number;
-    sessionStrategy?: AutomationSessionStrategy;
-  }): AutomationSnapshot {
+  createAutomation(input: CreateAutomationInput): AutomationSnapshot {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     return this.automationStore.createAutomation({
       workspaceId: input.workspaceId,
       workspaceRoot,
       name: input.name,
       prompt: input.prompt,
-      kind: input.kind ?? "heartbeat",
-      intervalMinutes: input.intervalMinutes,
-      sessionStrategy: input.sessionStrategy ?? "new_session"
+      kind: "heartbeat",
+      schedule: input.schedule,
+      status: input.status,
+      sessionStrategy: "new_session"
     });
   }
 
-  listAutomations(input?: { workspaceId?: string | null }): AutomationSnapshot[] {
+  createAutomationForApp(input: CreateAutomationInput): AutomationSnapshot {
+    return this.createAutomation(input);
+  }
+
+  updateAutomation(input: UpdateAutomationInput): AutomationSnapshot {
+    const current = this.automationStore.getAutomation(input.automationId);
+    if (!current) {
+      throw new Error(`Automation not found: ${input.automationId}`);
+    }
+
+    return this.automationStore.updateAutomation(input.automationId, {
+      name: input.name,
+      prompt: input.prompt,
+      schedule: input.schedule,
+      status: input.status,
+      sessionStrategy: "new_session"
+    });
+  }
+
+  updateAutomationForApp(input: UpdateAutomationInput): AutomationSnapshot {
+    return this.updateAutomation(input);
+  }
+
+  deleteAutomation(input: DeleteAutomationInput): void {
+    const current = this.automationStore.getAutomation(input.automationId);
+    if (!current) {
+      throw new Error(`Automation not found: ${input.automationId}`);
+    }
+    this.automationStore.deleteAutomation(input.automationId);
+  }
+
+  deleteAutomationForApp(input: DeleteAutomationInput): void {
+    this.deleteAutomation(input);
+  }
+
+  getAutomation(input: GetAutomationInput): AutomationSnapshot | null {
+    return this.automationStore.getAutomation(input.automationId);
+  }
+
+  getAutomationForApp(input: GetAutomationInput): AutomationSnapshot | null {
+    return this.getAutomation(input);
+  }
+
+  listAutomations(input?: ListAutomationsInput): AutomationSnapshot[] {
     const workspaceId = input?.workspaceId ?? null;
     return this.automationStore
       .listAutomations()
       .filter((automation) => !workspaceId || automation.workspaceId === workspaceId);
   }
 
-  listAutomationRuns(input: { automationId: string }): AutomationRunSnapshot[] {
+  listAutomationsForApp(input?: ListAutomationsInput): AutomationSnapshot[] {
+    return this.listAutomations(input);
+  }
+
+  listAutomationRuns(input: GetAutomationInput): AutomationRunSnapshot[] {
     return this.automationStore.listRuns(input.automationId);
+  }
+
+  listAutomationRunsForApp(input: GetAutomationInput): AutomationRunSnapshot[] {
+    return this.listAutomationRuns(input);
   }
 
   async triggerAutomationNow(automationId: string): Promise<AutomationRunSnapshot> {
@@ -1187,6 +1245,10 @@ export class PaopaoRuntime {
       throw new Error(`Automation not found: ${automationId}`);
     }
     return await this.executeAutomation(automation, "manual");
+  }
+
+  async triggerAutomationNowForApp(input: TriggerAutomationInput): Promise<AutomationRunSnapshot> {
+    return await this.triggerAutomationNow(input.automationId);
   }
 
   async listCapabilityManifests(): Promise<RuntimeCapabilityManifest[]> {
@@ -1725,7 +1787,8 @@ export class PaopaoRuntime {
         sessions: workspaceCache.sessions,
         currentSessionId: workspaceCache.currentSessionId,
         isCollapsed: registryWorkspace.isCollapsed,
-        isOverflowExpanded: registryWorkspace.isOverflowExpanded
+        isOverflowExpanded: registryWorkspace.isOverflowExpanded,
+        sessionListMode: registryWorkspace.sessionListMode
       });
     }
 
@@ -2475,16 +2538,13 @@ export class PaopaoRuntime {
 
       const workspace = this.sessionStore.upsertWorkspace(automation.workspaceRoot);
       this.ensureWorkspaceCache(automation.workspaceRoot);
-      let session = automation.sessionStrategy === "reuse_latest"
-        ? this.sessionStore.getOrCreateLatestSession(workspace)
-        : this.sessionStore.createSession(workspace, {
-            title: `Automation: ${automation.name}`
-          });
+      let session = this.sessionStore.createSession(workspace, {
+        title: `Automation: ${automation.name}`,
+        sessionOrigin: "automation",
+        makeCurrent: false
+      });
 
       this.upsertCachedSession(workspace.id, session);
-      if (automation.sessionStrategy === "new_session") {
-        this.setCachedCurrentSessionId(workspace.id, session.id);
-      }
 
       const sendResult = await this.appendUserMessageAndRun({
         workspaceId: workspace.id,
