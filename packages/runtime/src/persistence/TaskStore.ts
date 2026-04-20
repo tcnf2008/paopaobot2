@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type {
   TaskKind,
   TaskPlanStepSnapshot,
+  TaskResolutionSnapshot,
   TaskSnapshot,
   TaskStatus
 } from "@paopao/shared";
@@ -33,6 +34,7 @@ type UpdateTaskInput = {
   status?: TaskStatus;
   plan?: TaskPlanStepSnapshot[];
   errorText?: string | null;
+  resolution?: TaskResolutionSnapshot | null;
 };
 
 export class TaskStore {
@@ -43,12 +45,15 @@ export class TaskStore {
     return {
       ...task,
       status: rawStatus === "cancelled" || rawStatus === "abandoned" ? "blocked" : task.status,
-      plan: task.plan ?? createInitialTaskPlan({
-        kind: task.kind,
-        title: task.title,
-        prompt: task.input,
-        nowIso: task.updatedAt
-      })
+      plan:
+        task.plan ??
+        createInitialTaskPlan({
+          kind: task.kind,
+          title: task.title,
+          prompt: task.input,
+          nowIso: task.updatedAt
+        }),
+      resolution: task.resolution ?? null
     };
   }
 
@@ -79,6 +84,7 @@ export class TaskStore {
       latestSummary: null,
       status: "pending",
       errorText: null,
+      resolution: null,
       createdAt: now,
       updatedAt: now
     };
@@ -166,6 +172,7 @@ export class TaskStore {
       status: update.status ?? current.status,
       plan: update.plan ?? current.plan,
       errorText: update.errorText === undefined ? current.errorText : update.errorText,
+      resolution: update.resolution === undefined ? current.resolution : update.resolution,
       updatedAt: this.options.nowIso()
     };
 

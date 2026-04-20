@@ -118,7 +118,11 @@ export const TaskListTool = buildTool({
           task.parentTaskId ? `parent_task_id: ${task.parentTaskId}` : null,
           task.childSessionId ? `child_session_id: ${task.childSessionId}` : null,
           task.latestSummary ? `summary: ${task.latestSummary}` : null,
-          task.errorText ? `error: ${task.errorText}` : null
+          task.errorText ? `error: ${task.errorText}` : null,
+          task.resolution?.outcome ? `outcome: ${task.resolution.outcome}` : null,
+          task.resolution?.verification.length
+            ? `verification: ${task.resolution.verification.length}`
+            : null
         ].filter(Boolean).join("\n")).join("\n\n");
 
     return {

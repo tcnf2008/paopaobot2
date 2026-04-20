@@ -4,6 +4,7 @@ import type {
   ActiveSkillSnapshot,
   AppAccessPermission,
   ArtifactKind,
+  TaskResolutionSnapshot,
   SkillContentSnapshot,
   SkillListFilterInput,
   SkillLoadInput,
@@ -170,6 +171,7 @@ export type ToolExecutionContext = {
     plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
+    resolution?: TaskResolutionSnapshot | null;
   }) => TaskSnapshot;
   attachFile?: (input: {
     workspaceRoot: string;

@@ -5775,7 +5775,13 @@ test("runtime supports explicit task creation and management without linking tas
         }
       };
     }
-    assert.doesNotMatch(systemNotes, /Task id:/);
+    if (!hasToolCall(input.prompt.queryMessages, "TaskCreate")) {
+      assert.doesNotMatch(systemNotes, /Task id:/);
+    } else if (!hasToolCall(input.prompt.queryMessages, "TaskUpdate")) {
+      assert.match(systemNotes, /Task id:/);
+    } else {
+      assert.doesNotMatch(systemNotes, /Task id:/);
+    }
 
     if (!hasToolCall(input.prompt.queryMessages, "TaskCreate")) {
       return {
@@ -5848,7 +5854,21 @@ test("runtime supports explicit task creation and management without linking tas
           {
             task_id: taskId,
             status: "completed",
-            latest_summary: "Verified and finished."
+            latest_summary: "Verified and finished.",
+            resolution: {
+              outcome: "Verified and finished.",
+              verification: [
+                {
+                  kind: "command",
+                  label: "node verification",
+                  status: "passed",
+                  summary: "Command printed verified.",
+                  command: `node -e "console.log('verified')"`
+                }
+              ],
+              risks: ["Manual regression checks were not run."],
+              requires_user_action: false
+            }
           },
           { workspaceRoot }
         ),
@@ -5938,6 +5958,10 @@ test("runtime supports explicit task creation and management without linking tas
   assert.ok(task);
   assert.equal(task?.status, "completed");
   assert.equal(task?.latestSummary, "Verified and finished.");
+  assert.equal(task?.resolution?.outcome, "Verified and finished.");
+  assert.equal(task?.resolution?.verification.length, 1);
+  assert.equal(task?.resolution?.verification[0]?.status, "passed");
+  assert.deepEqual(task?.resolution?.risks, ["Manual regression checks were not run."]);
   assert.equal(task?.plan.length, 0);
 
   const selected = runtime.selectSession({
@@ -5949,6 +5973,200 @@ test("runtime supports explicit task creation and management without linking tas
   assert.equal(listedTasks.length, 1);
   assert.equal(listedTasks[0]?.id, task?.id);
   assert.match(taskListResult?.contentText ?? "", /status: completed/);
+  assert.match(taskListResult?.contentText ?? "", /outcome: Verified and finished\./);
+});
+
+test("query loop injects a task closure repair note before replying with a stale explicit task", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  let sawTaskClosureRepairNote = false;
+
+  const gateway = new ScriptedGateway((input) => {
+    const transcriptText = input.prompt.queryMessages
+      .map((message) => {
+        if (typeof message.content === "string") {
+          return message.content;
+        }
+        return JSON.stringify(message.content);
+      })
+      .join("\n");
+    const taskId = transcriptText.match(/Created task (task_[a-z0-9]+)\./i)?.[1] ?? null;
+
+    if (hasSystemNote(input.prompt.queryMessages, "# Task Closure Repair")) {
+      sawTaskClosureRepairNote = true;
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskCreate")) {
+      return {
+        plan: createToolPlanFromInput(
+          "TaskCreate",
+          {
+            title: "Close the explicit task",
+            input: "Track the implementation and verification before responding."
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "create-explicit-task-for-closure-guard",
+        finishReason: "tool_calls",
+        assistantText: "Create an explicit task for this work.",
+        toolCallId: "tool_create_explicit_task_for_closure_guard",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Create an explicit task for this work.",
+            selectedToolName: "TaskCreate",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "Bash")) {
+      return {
+        plan: createToolPlanFromInput(
+          "Bash",
+          {
+            command: `node -e "console.log('closure-guard')"`
+          },
+          { workspaceRoot }
+        ),
+        turnLabel: "run-substantive-work-before-closure-guard",
+        finishReason: "tool_calls",
+        assistantText: "Run a verification command before replying.",
+        toolCallId: "tool_bash_before_closure_guard",
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Run a verification command before replying.",
+            selectedToolName: "Bash",
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    if (!hasToolCall(input.prompt.queryMessages, "TaskUpdate")) {
+      if (hasSystemNote(input.prompt.queryMessages, "# Task Closure Repair")) {
+        assert.ok(taskId);
+        return {
+          plan: createToolPlanFromInput(
+            "TaskUpdate",
+            {
+              task_id: taskId,
+              status: "completed",
+              latest_summary: "Task updated after the closure repair note.",
+              resolution: {
+                outcome: "The explicit task was closed after the repair note forced a state update.",
+                verification: [
+                  {
+                    kind: "command",
+                    label: "closure guard command",
+                    status: "passed",
+                    summary: "Command printed closure-guard.",
+                    command: `node -e "console.log('closure-guard')"`
+                  }
+                ],
+                requires_user_action: false
+              }
+            },
+            { workspaceRoot }
+          ),
+          turnLabel: "repair-explicit-task-before-reply",
+          finishReason: "tool_calls",
+          assistantText: "Update the explicit task before replying.",
+          toolCallId: "tool_task_update_after_closure_guard",
+          trace: {
+            request: {} as any,
+            response: {
+              finishReason: "tool_calls",
+              assistantText: "Update the explicit task before replying.",
+              selectedToolName: "TaskUpdate",
+              selectedArgumentsJson: null,
+              streamed: false
+            }
+          }
+        };
+      }
+
+      return {
+        plan: null,
+        turnLabel: "premature-final-response-with-open-task",
+        finishReason: "stop",
+        assistantText: "The command finished and I can report back now.",
+        toolCallId: null,
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "stop",
+            assistantText: "The command finished and I can report back now.",
+            selectedToolName: null,
+            selectedArgumentsJson: null,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "closure-guard-finished",
+      finishReason: "stop",
+      assistantText: "The explicit task was closed before the final reply.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "The explicit task was closed before the final reply.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Do the work, but make sure the explicit task is updated before you reply."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  assert.equal(sawTaskClosureRepairNote, true);
+
+  const snapshot = runtime.openWorkspaceForApp(workspaceRoot);
+  const task = snapshot.tasks[0];
+  assert.ok(task);
+  assert.equal(task?.status, "completed");
+  assert.equal(task?.latestSummary, "Task updated after the closure repair note.");
+  assert.equal(
+    task?.resolution?.outcome,
+    "The explicit task was closed after the repair note forced a state update."
+  );
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  assert.equal(
+    selected.messages.some((message) => (message.contentText ?? "").includes("# Task Closure Repair")),
+    false
+  );
 });
 
 test("runtime executes due automations and records automation runs", async () => {

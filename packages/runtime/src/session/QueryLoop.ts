@@ -128,6 +128,7 @@ type QueryLoopOptions = {
     plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
+    resolution?: import("@paopao/shared").TaskResolutionSnapshot | null;
   }) => TaskSnapshot;
   consumeCancellationRequest: (sessionId: string) => string | null;
   listSkills: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
@@ -305,6 +306,8 @@ export class QueryLoop {
 
   private static readonly SESSION_MEMORY_UPDATE_MIN_MESSAGES = 8;
 
+  private static readonly TASK_CLOSURE_REPAIR_MAX_ATTEMPTS = 2;
+
   private readonly toolPipeline: ToolExecutionPipeline;
 
   constructor(private readonly options: QueryLoopOptions) {
@@ -343,6 +346,10 @@ export class QueryLoop {
 
   async run(input: RunInput): Promise<void> {
     let modelRetryCount = 0;
+    let substantiveWorkVersion = 0;
+    let lastTaskUpdateVersion = 0;
+    let taskClosureRepairCount = 0;
+    let taskClosureRepairNotes: string[] = [];
 
     try {
       for (let iteration = 1; iteration <= this.options.settings.maxIterations; iteration += 1) {
@@ -394,9 +401,11 @@ export class QueryLoop {
           status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
         });
 
-        const activeTask = refreshedSession.taskId
-          ? this.options.taskStore.getTask(input.workspace.rootPath, refreshedSession.taskId)
-          : null;
+        const activeTask = this.getActiveTaskForTurn(input.workspace.rootPath, refreshedSession);
+        if (!this.isTaskClosurePending(activeTask, substantiveWorkVersion, lastTaskUpdateVersion)) {
+          taskClosureRepairCount = 0;
+          taskClosureRepairNotes = [];
+        }
         const browserSession = this.options.getBrowserSession(
           input.workspace.rootPath,
           input.workspace.id,
@@ -479,22 +488,25 @@ export class QueryLoop {
           transcriptMessages: normalizedTranscript.messages,
           compaction: refreshedCompaction,
           agentDefinition,
-          contextNotes: this.buildContextNotes(
-            refreshedSession,
-            activeTask,
-            normalizedTranscript,
-            visibleRepair.hadTrailingUserMessage,
-            manifestNotes,
-            relevantMemories,
-            this.buildSkillDiscoveryDigest(
-              input.workspace.rootPath,
-              skillSelection.candidates,
-              finalizedActiveSkills
+          contextNotes: [
+            ...this.buildContextNotes(
+              refreshedSession,
+              activeTask,
+              normalizedTranscript,
+              visibleRepair.hadTrailingUserMessage,
+              manifestNotes,
+              relevantMemories,
+              this.buildSkillDiscoveryDigest(
+                input.workspace.rootPath,
+                skillSelection.candidates,
+                finalizedActiveSkills
+              ),
+              this.buildActiveSkillContentNotes(input.workspace.rootPath, finalizedActiveSkills),
+              finalizedActiveSkills,
+              browserSession
             ),
-            this.buildActiveSkillContentNotes(input.workspace.rootPath, finalizedActiveSkills),
-            finalizedActiveSkills,
-            browserSession
-          )
+            ...taskClosureRepairNotes
+          ]
         });
         const contextUsage = estimateQueryTurnContextUsage({
           messages: prompt.queryMessages,
@@ -574,20 +586,50 @@ export class QueryLoop {
           lastUserPrompt: input.initialUserPrompt,
           iterationNo: iteration,
           workspaceRoot: input.workspace.rootPath,
-          accessPermission: appSettings.accessPermission
+          accessPermission: appSettings.accessPermission,
+          session: refreshedSession,
+          activeTask,
+          hadSubstantiveWorkThisRun: substantiveWorkVersion > 0,
+          substantiveWorkVersion,
+          lastTaskUpdateVersion,
+          taskClosureRepairCount
         });
 
         if (evaluation.transition === "continue_with_tool") {
-          const toolOutcome = await this.executeTurnOperations(
+          const toolExecutionResult = await this.executeTurnOperations(
             input.workspace,
             refreshedSession,
             evaluation.operations,
             input.promptId,
             input.signal
           );
-          if (toolOutcome === "requires_action") {
+          for (const toolName of toolExecutionResult.executedToolNames) {
+            if (toolName === "TaskUpdate") {
+              lastTaskUpdateVersion = substantiveWorkVersion;
+              taskClosureRepairCount = 0;
+              taskClosureRepairNotes = [];
+            }
+            if (this.isSubstantiveToolName(toolName)) {
+              substantiveWorkVersion += 1;
+            }
+          }
+          if (toolExecutionResult.outcome === "requires_action") {
             return;
           }
+          continue;
+        }
+
+        if (evaluation.transition === "repair_task_closure") {
+          taskClosureRepairCount += 1;
+          taskClosureRepairNotes = [evaluation.repairNote];
+          this.options.logger.debug(
+            {
+              sessionId: refreshedSession.id,
+              taskId: activeTask?.id ?? null,
+              taskClosureRepairCount
+            },
+            "Injecting task closure repair note"
+          );
           continue;
         }
 
@@ -1027,6 +1069,22 @@ export class QueryLoop {
       };
     }
 
+    const taskClosureRepair = this.buildTaskClosureRepairNote(input);
+    if (taskClosureRepair) {
+      if (input.taskClosureRepairCount >= QueryLoop.TASK_CLOSURE_REPAIR_MAX_ATTEMPTS) {
+        return {
+          transition: "error",
+          errorText: `Active task ${input.activeTask?.id ?? "(unknown)"} was not updated before the assistant tried to finish the turn.`,
+          trace
+        };
+      }
+      return {
+        transition: "repair_task_closure",
+        repairNote: taskClosureRepair,
+        trace
+      };
+    }
+
     const looksBlocked =
       /need more|need a more specific|clarify|which file|which path|please provide|cannot continue/i.test(
         assistantText
@@ -1044,6 +1102,27 @@ export class QueryLoop {
       assistantText,
       trace
     };
+  }
+
+  private buildTaskClosureRepairNote(input: EvaluateTurnInput): string | null {
+    if (!this.isTaskClosurePending(input.activeTask, input.substantiveWorkVersion, input.lastTaskUpdateVersion)) {
+      return null;
+    }
+
+    const task = input.activeTask;
+    if (!task) {
+      return null;
+    }
+
+    return [
+      "# Task Closure Repair",
+      `当前显式 task ${task.id}（${task.title}）仍然是 ${task.status}，但本轮已经发生了实质性工作。`,
+      "- 在向用户回复之前，必须先使用 TaskUpdate，让 task 状态和真实进展对齐。",
+      "- 如果任务已经完成，更新 status=completed，并填写 latest_summary 与 resolution。resolution 至少应包含 outcome；有实际证据时补 changed_files、verification、risks、requires_user_action。",
+      "- 如果任务被阻塞或失败，更新 status=blocked/failed，并在 latest_summary 与 error_text 里写清原因；只要已经形成了明确结果，也可以一并写 resolution。",
+      "- 如果任务仍在推进中，保持 status=running，并更新 latest_summary 和必要的 plan steps，让 task 反映本轮新进展。",
+      "- 不要直接回复用户，也不要忽略这个修复要求。先把 task 更新到位，再决定下一步。"
+    ].join("\n");
   }
 
   private buildTurnOperations(input: EvaluateTurnInput): QueryLoopTurnOperation[] {
@@ -1227,9 +1306,13 @@ export class QueryLoop {
     operations: QueryLoopTurnOperation[],
     promptId: string | null,
     signal?: AbortSignal
-  ): Promise<"success" | "requires_action" | "error"> {
+  ): Promise<{
+    outcome: "success" | "requires_action" | "error";
+    executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]>;
+  }> {
     const pendingExecutions: QueryLoopToolExecution[] = [];
     let blockedReason: "requires_action" | "error" | null = null;
+    const executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]> = [];
 
     for (const operation of operations) {
       if (operation.type === "assistant_text") {
@@ -1276,6 +1359,7 @@ export class QueryLoop {
     }
 
     for (const [index, execution] of pendingExecutions.entries()) {
+      executedToolNames.push(execution.plan.toolName);
       const outcome = await this.toolPipeline.executePrepared(
         workspace,
         session,
@@ -1294,11 +1378,83 @@ export class QueryLoop {
             outcome
           );
         }
-        return outcome;
+        return {
+          outcome,
+          executedToolNames
+        };
       }
     }
 
-    return "success";
+    return {
+      outcome: "success",
+      executedToolNames
+    };
+  }
+
+  private getActiveTaskForTurn(
+    workspaceRoot: string,
+    session: SessionSnapshot
+  ): TaskSnapshot | null {
+    if (session.taskId) {
+      const linkedTask = this.options.taskStore.getTask(workspaceRoot, session.taskId);
+      if (linkedTask) {
+        return linkedTask;
+      }
+    }
+
+    const candidateTasks = this.options.taskStore
+      .listTasks(workspaceRoot)
+      .filter(
+        (task) =>
+          task.sessionId === session.id &&
+          task.kind === "user_request" &&
+          task.status !== "completed"
+      )
+      .sort((left, right) => {
+        const statusOrder = (status: TaskSnapshot["status"]): number => {
+          switch (status) {
+            case "running":
+              return 0;
+            case "pending":
+              return 1;
+            case "failed":
+              return 2;
+            case "blocked":
+              return 3;
+            case "completed":
+              return 4;
+            default:
+              return 5;
+          }
+        };
+        const statusDelta = statusOrder(left.status) - statusOrder(right.status);
+        if (statusDelta !== 0) {
+          return statusDelta;
+        }
+        return right.updatedAt.localeCompare(left.updatedAt);
+      });
+
+    return candidateTasks[0] ?? null;
+  }
+
+  private isSubstantiveToolName(toolName: QueryLoopToolExecution["plan"]["toolName"]): boolean {
+    return !["TaskCreate", "TaskUpdate", "TaskRead", "TaskList", "TaskCancel"].includes(toolName);
+  }
+
+  private isTaskClosurePending(
+    task: TaskSnapshot | null,
+    substantiveWorkVersion: number,
+    lastTaskUpdateVersion: number
+  ): boolean {
+    if (!task || task.kind !== "user_request") {
+      return false;
+    }
+
+    if (task.status !== "pending" && task.status !== "running") {
+      return false;
+    }
+
+    return substantiveWorkVersion > lastTaskUpdateVersion;
   }
 
   private buildContextNotes(
@@ -1323,6 +1479,13 @@ export class QueryLoop {
           `Task status: ${activeTask.status}.`,
           `Task input: ${activeTask.input}.`,
           activeTask.latestSummary ? `Task summary: ${activeTask.latestSummary}.` : null,
+          activeTask.resolution?.outcome ? `Task outcome: ${activeTask.resolution.outcome}.` : null,
+          activeTask.resolution?.verification.length
+            ? `Task verification: ${activeTask.resolution.verification.map((item) => `[${item.status}] ${item.label}`).join(" | ")}.`
+            : null,
+          activeTask.resolution?.risks.length
+            ? `Task risks: ${activeTask.resolution.risks.join(" | ")}.`
+            : null,
           activeTask.plan.length > 0
             ? `Task plan: ${activeTask.plan.map((step) => `[${step.status}] ${step.title}`).join(" | ")}.`
             : null

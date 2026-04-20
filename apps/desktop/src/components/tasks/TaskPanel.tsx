@@ -137,8 +137,34 @@ function getRiskBadgeTone(riskLevel: string | null | undefined): string {
   }
 }
 
+function getVerificationBadgeTone(
+  status: NonNullable<TaskSnapshot["resolution"]>["verification"][number]["status"]
+): string {
+  switch (status) {
+    case "passed":
+      return "succeeded";
+    case "failed":
+      return "failed";
+    default:
+      return "queued";
+  }
+}
+
+function formatVerificationStatus(
+  status: NonNullable<TaskSnapshot["resolution"]>["verification"][number]["status"]
+): string {
+  switch (status) {
+    case "passed":
+      return "Passed";
+    case "failed":
+      return "Failed";
+    default:
+      return "Not Run";
+  }
+}
+
 function getTaskPreview(task: TaskSnapshot): string {
-  return task.latestSummary ?? task.errorText ?? task.input;
+  return task.latestSummary ?? task.resolution?.outcome ?? task.errorText ?? task.input;
 }
 
 function buildTaskSections(tasks: TaskSnapshot[]): TaskSection[] {
@@ -482,6 +508,72 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                 <div className="detail-block">
                   <div className="section-label">Latest Summary</div>
                   <div className="task-summary">{selectedTask.latestSummary}</div>
+                </div>
+              ) : null}
+
+              {selectedTask.resolution ? (
+                <div className="detail-block">
+                  <div className="detail-row">
+                    <div>
+                      <div className="section-label">Resolution</div>
+                      <h4>Task Outcome</h4>
+                    </div>
+                    {selectedTask.resolution.requiresUserAction ? (
+                      <span className="badge badge-blocked">Needs Action</span>
+                    ) : null}
+                  </div>
+                  <p className="task-summary">{selectedTask.resolution.outcome}</p>
+
+                  {selectedTask.resolution.changedFiles.length > 0 ? (
+                    <div className="subagent-callout">
+                      <span className="section-label">Changed Files</span>
+                      <ul className="compact-list">
+                        {selectedTask.resolution.changedFiles.map((filePath) => (
+                          <li key={filePath}>{filePath}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {selectedTask.resolution.verification.length > 0 ? (
+                    <div className="subagent-callout">
+                      <span className="section-label">Verification</span>
+                      <div className="tool-list">
+                        {selectedTask.resolution.verification.map((item) => (
+                          <div key={`${item.kind}:${item.label}:${item.command ?? ""}`} className="tool-item">
+                            <div className="detail-row">
+                              <span>{item.label}</span>
+                              <span className={`badge badge-${getVerificationBadgeTone(item.status)}`}>
+                                {formatVerificationStatus(item.status)}
+                              </span>
+                            </div>
+                            <div className="tool-summary">
+                              {item.command ? `${item.command} · ` : ""}
+                              {item.summary}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {selectedTask.resolution.risks.length > 0 ? (
+                    <div className="subagent-callout subagent-callout-warning">
+                      <span className="section-label">Remaining Risks</span>
+                      <ul className="compact-list">
+                        {selectedTask.resolution.risks.map((risk) => (
+                          <li key={risk}>{risk}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  {selectedTask.resolution.requiresUserAction ? (
+                    <div className="subagent-callout subagent-callout-warning">
+                      <span className="section-label">Attention</span>
+                      <p>这个 task 还有待用户确认、补信息或接力动作，不能视为完全闭环。</p>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 

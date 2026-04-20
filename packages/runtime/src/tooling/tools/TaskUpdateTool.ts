@@ -1,6 +1,16 @@
-import type { TaskPlanStepSnapshot, TaskSnapshot } from "@paopao/shared";
+import type {
+  TaskPlanStepSnapshot,
+  TaskResolutionSnapshot,
+  TaskSnapshot,
+  TaskVerificationKind,
+  TaskVerificationStatus
+} from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
-import { coerceOptionalString, coerceRequiredString } from "../common.ts";
+import {
+  coerceOptionalBoolean,
+  coerceOptionalString,
+  coerceRequiredString
+} from "../common.ts";
 
 type TaskUpdateInput = {
   task_id: string;
@@ -9,6 +19,7 @@ type TaskUpdateInput = {
   steps?: TaskPlanStepSnapshot[];
   latest_summary?: string;
   error_text?: string;
+  resolution?: TaskResolutionSnapshot;
 };
 
 function isTaskStatus(value: string): value is TaskSnapshot["status"] {
@@ -17,6 +28,22 @@ function isTaskStatus(value: string): value is TaskSnapshot["status"] {
 
 function isTaskStepStatus(value: string): value is TaskPlanStepSnapshot["status"] {
   return ["pending", "running", "completed", "failed", "blocked"].includes(value);
+}
+
+function isTaskVerificationKind(value: string): value is TaskVerificationKind {
+  return ["command", "browser", "web", "subagent", "manual"].includes(value);
+}
+
+function isTaskVerificationStatus(value: string): value is TaskVerificationStatus {
+  return ["passed", "failed", "not_run"].includes(value);
+}
+
+function normalizeStringArray(value: unknown, fieldName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${fieldName} must be an array.`);
+  }
+
+  return value.map((item, index) => coerceRequiredString(item, `${fieldName}[${index}]`));
 }
 
 function normalizeSteps(value: unknown): TaskPlanStepSnapshot[] | undefined {
@@ -49,6 +76,65 @@ function normalizeSteps(value: unknown): TaskPlanStepSnapshot[] | undefined {
       acceptanceCriteria,
       notes: coerceOptionalString(record.notes, `steps[${index}].notes`) ?? null,
       updatedAt: now
+    };
+  });
+}
+
+function normalizeResolution(value: unknown): TaskResolutionSnapshot | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("resolution must be an object.");
+  }
+
+  const record = value as Record<string, unknown>;
+  const verification = record.verification === undefined
+    ? []
+    : normalizeVerification(record.verification);
+
+  return {
+    outcome: coerceRequiredString(record.outcome, "resolution.outcome"),
+    changedFiles:
+      record.changed_files === undefined
+        ? []
+        : normalizeStringArray(record.changed_files, "resolution.changed_files"),
+    verification,
+    risks:
+      record.risks === undefined ? [] : normalizeStringArray(record.risks, "resolution.risks"),
+    requiresUserAction:
+      coerceOptionalBoolean(record.requires_user_action, "resolution.requires_user_action") ?? false
+  };
+}
+
+function normalizeVerification(value: unknown): TaskResolutionSnapshot["verification"] {
+  if (!Array.isArray(value)) {
+    throw new Error("resolution.verification must be an array.");
+  }
+
+  return value.map((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`resolution.verification[${index}] must be an object.`);
+    }
+
+    const record = item as Record<string, unknown>;
+    const kind = coerceRequiredString(record.kind, `resolution.verification[${index}].kind`);
+    if (!isTaskVerificationKind(kind)) {
+      throw new Error(`resolution.verification[${index}].kind must be a valid verification kind.`);
+    }
+
+    const status = coerceRequiredString(record.status, `resolution.verification[${index}].status`);
+    if (!isTaskVerificationStatus(status)) {
+      throw new Error(`resolution.verification[${index}].status must be a valid verification status.`);
+    }
+
+    return {
+      kind,
+      label: coerceRequiredString(record.label, `resolution.verification[${index}].label`),
+      status,
+      summary: coerceRequiredString(record.summary, `resolution.verification[${index}].summary`),
+      command:
+        coerceOptionalString(record.command, `resolution.verification[${index}].command`) ?? null
     };
   });
 }
@@ -113,6 +199,69 @@ export const TaskUpdateTool = buildTool({
       error_text: {
         type: "string",
         description: "可选；失败或阻塞原因。"
+      },
+      resolution: {
+        type: "object",
+        description: "可选；当任务已经形成明确结果时，记录 outcome、验证证据、风险和后续动作。",
+        additionalProperties: false,
+        properties: {
+          outcome: {
+            type: "string",
+            description: "简洁描述当前任务已经产出的结果。完成、失败或部分完成时都可以填写。"
+          },
+          changed_files: {
+            type: "array",
+            description: "可选；这次任务涉及的关键文件路径。",
+            items: {
+              type: "string"
+            }
+          },
+          verification: {
+            type: "array",
+            description: "可选；真实执行过的验证证据。没有执行验证时也可以留空，或用 status=not_run 并说明原因。",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                kind: {
+                  type: "string",
+                  enum: ["command", "browser", "web", "subagent", "manual"],
+                  description: "验证方式。"
+                },
+                label: {
+                  type: "string",
+                  description: "验证项标题，例如“pnpm typecheck”或“登录页手工检查”。"
+                },
+                status: {
+                  type: "string",
+                  enum: ["passed", "failed", "not_run"],
+                  description: "验证结果。"
+                },
+                summary: {
+                  type: "string",
+                  description: "验证观察结果或未执行原因。"
+                },
+                command: {
+                  type: "string",
+                  description: "可选；如果是命令验证，填写实际命令。"
+                }
+              },
+              required: ["kind", "label", "status", "summary"]
+            }
+          },
+          risks: {
+            type: "array",
+            description: "可选；当前剩余风险、缺口或未覆盖项。",
+            items: {
+              type: "string"
+            }
+          },
+          requires_user_action: {
+            type: "boolean",
+            description: "可选；是否还需要用户补信息、确认或接力动作。"
+          }
+        },
+        required: ["outcome"]
       }
     },
     required: ["task_id"]
@@ -135,7 +284,8 @@ export const TaskUpdateTool = buildTool({
       status: rawStatus && isTaskStatus(rawStatus) ? rawStatus : undefined,
       steps: normalizeSteps(input.steps),
       latest_summary: coerceOptionalString(input.latest_summary, "latest_summary"),
-      error_text: coerceOptionalString(input.error_text, "error_text")
+      error_text: coerceOptionalString(input.error_text, "error_text"),
+      resolution: normalizeResolution(input.resolution)
     };
   },
   validateInput(input) {
@@ -145,6 +295,7 @@ export const TaskUpdateTool = buildTool({
       && input.steps === undefined
       && input.latest_summary === undefined
       && input.error_text === undefined
+      && input.resolution === undefined
     ) {
       return {
         result: false,
@@ -172,7 +323,8 @@ export const TaskUpdateTool = buildTool({
       status: input.status,
       plan: input.steps,
       latestSummary: input.latest_summary,
-      errorText: input.error_text
+      errorText: input.error_text,
+      resolution: input.resolution
     });
     const rawOutputText = [
       `Updated task ${task.id}.`,
@@ -180,7 +332,8 @@ export const TaskUpdateTool = buildTool({
       `status: ${task.status}`,
       task.plan.length > 0 ? `steps: ${task.plan.length}` : null,
       task.latestSummary ? `summary: ${task.latestSummary}` : null,
-      task.errorText ? `error: ${task.errorText}` : null
+      task.errorText ? `error: ${task.errorText}` : null,
+      task.resolution?.outcome ? `outcome: ${task.resolution.outcome}` : null
     ].filter(Boolean).join("\n");
     return {
       rawOutputText,

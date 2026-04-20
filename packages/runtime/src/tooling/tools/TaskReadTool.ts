@@ -73,6 +73,30 @@ export const TaskReadTool = buildTool({
             )
             .join("\n")
         : null,
+      task.resolution ? "" : null,
+      task.resolution ? "## Resolution" : null,
+      task.resolution ? `outcome: ${task.resolution.outcome}` : null,
+      task.resolution?.changedFiles.length
+        ? `changed_files: ${task.resolution.changedFiles.join(", ")}`
+        : null,
+      task.resolution?.verification.length
+        ? "verification:\n" +
+          task.resolution.verification
+            .map((item) =>
+              [
+                `- [${item.status}] ${item.label}`,
+                item.command ? `  command: ${item.command}` : null,
+                `  summary: ${item.summary}`
+              ]
+                .filter(Boolean)
+                .join("\n")
+            )
+            .join("\n")
+        : null,
+      task.resolution?.risks.length
+        ? `risks: ${task.resolution.risks.join(" | ")}`
+        : null,
+      task.resolution?.requiresUserAction ? "requires_user_action: true" : null,
       subagentMetadata?.handoff ? "" : null,
       subagentMetadata?.handoff ? "## Subagent Handoff" : null,
       subagentMetadata?.handoff ? JSON.stringify(subagentMetadata.handoff, null, 2) : null

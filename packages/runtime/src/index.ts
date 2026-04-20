@@ -429,7 +429,7 @@ export class PaopaoRuntime {
           plan
         }),
       listTasks: ({ workspaceRoot, visibleOnly }) => this.listWorkspaceTasks(workspaceRoot, visibleOnly ?? false),
-      updateTask: ({ workspaceRoot, taskId, title, status, plan, latestSummary, errorText }) =>
+      updateTask: ({ workspaceRoot, taskId, title, status, plan, latestSummary, errorText, resolution }) =>
         this.updateExplicitTask({
           workspaceRoot,
           taskId,
@@ -437,7 +437,8 @@ export class PaopaoRuntime {
           status,
           plan,
           latestSummary,
-          errorText
+          errorText,
+          resolution
         }),
       listSkills: (workspaceRoot, input) => this.skillCatalogService.listSkills(workspaceRoot, input),
       listDiscoverableSkills: (workspaceRoot, activeSkillIds, input) =>
@@ -2019,6 +2020,7 @@ export class PaopaoRuntime {
     plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
+    resolution?: import("@paopao/shared").TaskResolutionSnapshot | null;
   }): TaskSnapshot {
     const task = this.taskStore.getTask(input.workspaceRoot, input.taskId);
     if (!task) {
@@ -2031,7 +2033,8 @@ export class PaopaoRuntime {
       status: nextStatus,
       plan: input.plan,
       latestSummary: input.latestSummary === undefined ? task.latestSummary : input.latestSummary,
-      errorText: input.errorText === undefined ? task.errorText : input.errorText
+      errorText: input.errorText === undefined ? task.errorText : input.errorText,
+      resolution: input.resolution === undefined ? task.resolution : input.resolution
     });
 
     this.emitTaskUpdated(task.workspaceId, nextTask);

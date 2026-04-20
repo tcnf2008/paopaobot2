@@ -366,6 +366,9 @@ function buildTaskManagementOverlay(toolNames: string[]): string | null {
       ? "- 只有当工作真正完成，并且验证已经完成或验证缺口已经在摘要里说清楚时，才把 task 标成 completed。"
       : null,
     hasTaskUpdate
+      ? "- task 到达明确结果时，除了更新 latest_summary，还应尽量补充 resolution：记录 outcome、changed_files、verification、risks 和 requires_user_action。"
+      : null,
+    hasTaskUpdate
       ? "- 如果遇到阻塞、错误或部分完成，不要标 completed。更新 latest_summary、error_text 和 plan steps，并使用 running / failed / blocked 反映真实状态。"
       : null,
     hasTaskCreate

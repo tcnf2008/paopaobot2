@@ -60,6 +60,11 @@ export type QueryLoopTurnEvaluation =
       operations: QueryLoopTurnOperation[];
     }
   | {
+      transition: "repair_task_closure";
+      repairNote: string;
+      trace: QueryTurnTrace | null;
+    }
+  | {
       transition: "respond_to_user";
       assistantText: string;
       trace: QueryTurnTrace | null;
@@ -82,4 +87,10 @@ export type EvaluateTurnInput = {
   iterationNo: number;
   workspaceRoot: string;
   accessPermission: import("@paopao/shared").AppAccessPermission;
+  session: SessionSnapshot;
+  activeTask: import("@paopao/shared").TaskSnapshot | null;
+  hadSubstantiveWorkThisRun: boolean;
+  substantiveWorkVersion: number;
+  lastTaskUpdateVersion: number;
+  taskClosureRepairCount: number;
 };

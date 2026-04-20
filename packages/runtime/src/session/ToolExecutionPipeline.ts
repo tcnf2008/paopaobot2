@@ -244,6 +244,7 @@ type ToolExecutionPipelineOptions = {
     plan?: import("@paopao/shared").TaskPlanStepSnapshot[];
     latestSummary?: string | null;
     errorText?: string | null;
+    resolution?: import("@paopao/shared").TaskResolutionSnapshot | null;
   }) => TaskSnapshot;
   attachFile: (input: {
     workspaceRoot: string;

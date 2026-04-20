@@ -250,6 +250,31 @@ export type SubagentTaskSnapshot = {
   } | null;
 };
 
+export type TaskVerificationKind =
+  | "command"
+  | "browser"
+  | "web"
+  | "subagent"
+  | "manual";
+
+export type TaskVerificationStatus = "passed" | "failed" | "not_run";
+
+export type TaskVerificationSnapshot = {
+  kind: TaskVerificationKind;
+  label: string;
+  status: TaskVerificationStatus;
+  summary: string;
+  command: string | null;
+};
+
+export type TaskResolutionSnapshot = {
+  outcome: string;
+  changedFiles: string[];
+  verification: TaskVerificationSnapshot[];
+  risks: string[];
+  requiresUserAction: boolean;
+};
+
 export type TaskSnapshot = {
   id: string;
   workspaceId: string;
@@ -263,6 +288,7 @@ export type TaskSnapshot = {
   latestSummary: string | null;
   status: TaskStatus;
   errorText: string | null;
+  resolution: TaskResolutionSnapshot | null;
   subagent?: SubagentTaskSnapshot | null;
   createdAt: string;
   updatedAt: string;
