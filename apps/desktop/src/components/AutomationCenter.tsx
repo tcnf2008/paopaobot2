@@ -36,29 +36,29 @@ const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
   {
     id: "daily-status",
     title: "每日项目进展汇总",
-    description: "每天自动整理当前 workspace 进展，方便开工前快速回看。",
-    prompt: "请总结当前 workspace 最近的重要进展、待办和潜在风险，输出一份简洁的每日状态更新。",
+    description: "每天自动整理当前工作区进展，方便开工前快速回看。",
+    prompt: "请总结当前工作区最近的重要进展、待办和潜在风险，输出一份简洁的每日状态更新。",
     preset: "daily"
   },
   {
     id: "weekly-code",
     title: "每周代码变更摘要",
     description: "周期性整理本周代码改动、关键 PR 和风险项。",
-    prompt: "请汇总当前 workspace 最近一周的主要代码变更、关键文件、潜在风险和建议下一步动作。",
+    prompt: "请汇总当前工作区最近一周的主要代码变更、关键文件、潜在风险和建议下一步动作。",
     preset: "weekly"
   },
   {
     id: "log-triage",
     title: "日志巡检与问题归纳",
     description: "定期检查日志与异常线索，生成问题清单。",
-    prompt: "请检查当前 workspace 相关日志与异常线索，归纳值得关注的问题、可能原因和建议排查顺序。",
+    prompt: "请检查当前工作区相关日志与异常线索，归纳值得关注的问题、可能原因和建议排查顺序。",
     preset: "hourly"
   },
   {
     id: "docs-audit",
     title: "文档与技能资产整理",
-    description: "定期回顾 docs 与 skills，识别过期内容。",
-    prompt: "请检查当前 workspace 的文档和技能资产，找出过期、冲突或缺失的信息，并给出整理建议。",
+    description: "定期回顾文档与技能资产，识别过期内容。",
+    prompt: "请检查当前工作区的文档和技能资产，找出过期、冲突或缺失的信息，并给出整理建议。",
     preset: "weekdays"
   }
 ];
@@ -223,6 +223,29 @@ function formatSchedule(schedule: AutomationScheduleSnapshot): string {
   return `每周 ${weekdayLabels[schedule.weekday]} ${time}`;
 }
 
+function formatAutomationStatus(status: AutomationStatus): string {
+  return status === "active" ? "运行中" : "已暂停";
+}
+
+function formatAutomationRunStatus(status: AutomationRunSnapshot["status"]): string {
+  switch (status) {
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "running":
+      return "运行中";
+    case "cancelled":
+      return "已取消";
+    default:
+      return status;
+  }
+}
+
+function formatAutomationRunTrigger(trigger: AutomationRunSnapshot["trigger"]): string {
+  return trigger === "manual" ? "手动触发" : "定时触发";
+}
+
 function AutomationEditor({
   workspaces,
   initialState,
@@ -255,11 +278,11 @@ function AutomationEditor({
       >
         <div className="skills-library-header">
           <div>
-            <div className="eyebrow">Automation</div>
+            <div className="eyebrow">自动化</div>
             <h2 id="automation-editor-title">{title}</h2>
-            <p className="skills-library-copy">首期自动化每次运行都会新建一条自动化 session。</p>
+            <p className="skills-library-copy">首期自动化每次运行都会新建一条自动化会话。</p>
           </div>
-          <button className="icon-button" type="button" aria-label="Close automation editor" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="关闭自动化编辑器" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -279,7 +302,7 @@ function AutomationEditor({
           </label>
 
           <label className="settings-field">
-            <span className="settings-field-label">所属 Workspace</span>
+            <span className="settings-field-label">所属工作区</span>
             <select
               className="settings-input settings-select"
               value={form.workspaceId}
@@ -511,9 +534,9 @@ export function AutomationCenter({ onOpenSession }: AutomationCenterProps) {
     <section className="panel automation-center">
       <div className="panel-header automation-center-header">
         <div>
-          <div className="eyebrow">Automation</div>
+          <div className="eyebrow">自动化</div>
           <h2>自动化</h2>
-          <p className="automation-center-copy">通过定时唤醒 agent，持续处理重复性任务。</p>
+          <p className="automation-center-copy">通过定时唤醒智能体，持续处理重复性任务。</p>
         </div>
         <button
           type="button"
@@ -577,8 +600,8 @@ export function AutomationCenter({ onOpenSession }: AutomationCenterProps) {
               >
                 <div className="automation-list-title-row">
                   <span className="automation-list-title">{automation.name}</span>
-                  <span className={`settings-badge ${automation.status === "active" ? "active" : "planned"}`}>
-                    {automation.status === "active" ? "运行中" : "已暂停"}
+                    <span className={`settings-badge ${automation.status === "active" ? "active" : "planned"}`}>
+                    {formatAutomationStatus(automation.status)}
                   </span>
                 </div>
                 <div className="automation-list-meta">
@@ -586,7 +609,7 @@ export function AutomationCenter({ onOpenSession }: AutomationCenterProps) {
                   <span>{formatSchedule(automation.schedule)}</span>
                 </div>
                 <div className="automation-list-footer">
-                  <span>下次执行：{formatDateTime(automation.nextRunAt)}</span>
+                    <span>下次执行：{formatDateTime(automation.nextRunAt)}</span>
                 </div>
               </button>
             ))
@@ -665,9 +688,9 @@ export function AutomationCenter({ onOpenSession }: AutomationCenterProps) {
                         <div className="automation-run-top">
                           <div className="automation-run-meta">
                             <span className={`settings-badge ${run.status === "completed" ? "active" : run.status === "failed" ? "danger" : "planned"}`}>
-                              {run.status}
+                              {formatAutomationRunStatus(run.status)}
                             </span>
-                            <span>{run.trigger === "manual" ? "手动触发" : "定时触发"}</span>
+                            <span>{formatAutomationRunTrigger(run.trigger)}</span>
                             <span>{formatDateTime(run.createdAt)}</span>
                           </div>
                           {run.sessionId ? (

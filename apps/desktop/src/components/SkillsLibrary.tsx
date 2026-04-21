@@ -9,9 +9,9 @@ type SkillsLibraryProps = {
 type SkillFilter = "all" | SkillScope;
 
 const FILTER_OPTIONS: Array<{ id: SkillFilter; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "user", label: "Global" },
-  { id: "builtin", label: "Builtin" }
+  { id: "all", label: "全部" },
+  { id: "user", label: "全局" },
+  { id: "builtin", label: "内置" }
 ];
 
 function formatRelativeDate(value: string | null): string {
@@ -64,6 +64,28 @@ function matchesQuery(skill: SkillSnapshot, query: string): boolean {
     .includes(normalized);
 }
 
+function formatSkillStatus(status: SkillSnapshot["status"]): string {
+  switch (status) {
+    case "enabled":
+      return "已启用";
+    case "disabled":
+      return "未启用";
+    default:
+      return status;
+  }
+}
+
+function formatSkillScope(scope: SkillScope): string {
+  switch (scope) {
+    case "user":
+      return "全局";
+    case "builtin":
+      return "内置";
+    default:
+      return scope;
+  }
+}
+
 export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
   const workspace = usePaopaoSelector((state) => state.workspace);
   const busyLabel = usePaopaoSelector((state) => state.busyLabel);
@@ -114,13 +136,13 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
       >
         <div className="skills-library-header">
           <div>
-            <div className="eyebrow">Skill Catalog</div>
-            <h2 id="skills-library-title">Skills Library</h2>
+            <div className="eyebrow">技能目录</div>
+            <h2 id="skills-library-title">技能库</h2>
             <p className="skills-library-copy">
-              查看全局 skills 和 builtin skills。
+              查看全局技能和内置技能。
             </p>
           </div>
-          <button className="icon-button" type="button" aria-label="Close skills library" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="关闭技能库" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -131,7 +153,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
         <div className="skills-library-toolbar">
           <input
             className="skills-search-input"
-            placeholder="搜索 skill 名称、描述或 tag"
+            placeholder="搜索技能名称、描述或标签"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -142,7 +164,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               onClick={() => void actions.reloadSkills(workspace?.id)}
               disabled={!!busyLabel}
             >
-              Reload
+              重新加载
             </button>
             <button
               type="button"
@@ -150,7 +172,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               onClick={() => void actions.importSkill({ scope: "user", workspaceId: workspace?.id })}
               disabled={!!busyLabel}
             >
-              Import Global Skill
+              导入全局技能
             </button>
             <button
               type="button"
@@ -165,7 +187,7 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               }
               disabled={!selectedSkill || !!busyLabel}
             >
-              Export Selected
+              导出选中技能
             </button>
           </div>
         </div>
@@ -182,14 +204,14 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
             </button>
           ))}
           <div className="skills-summary">
-            {skillLibrary.skills.length} skills
+            {skillLibrary.skills.length} 个技能
           </div>
         </div>
 
         <div className="skills-library-grid">
           <div className="skills-list-pane">
             {filteredSkills.length === 0 ? (
-              <div className="empty-inline">没有匹配的 skill。</div>
+              <div className="empty-inline">没有匹配的技能。</div>
             ) : (
               filteredSkills.map((skill) => {
                 return (
@@ -205,15 +227,15 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                           <span className="skill-list-item-title">{skill.title}</span>
                         </div>
                         <div className="skill-list-item-meta">
-                          <span>{skill.scope}</span>
-                          <span>{skill.status}</span>
+                          <span>{formatSkillScope(skill.scope)}</span>
+                          <span>{formatSkillStatus(skill.status)}</span>
                         </div>
                       </div>
                       <span className={`skill-status-dot ${skill.status}`} />
                     </div>
                     <p>{skill.description}</p>
                     <div className="skill-list-item-footer">
-                      <span>{skill.tags.slice(0, 3).join(" · ") || "无 tags"}</span>
+                      <span>{skill.tags.slice(0, 3).join(" · ") || "无标签"}</span>
                       <span>{formatRelativeDate(skill.lastUsedAt)}</span>
                     </div>
                   </button>
@@ -227,14 +249,14 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
               <>
                 <div className="skill-detail-header">
                   <div>
-                    <div className="section-label">Skill Detail</div>
+                      <div className="section-label">技能详情</div>
                     <h3>{selectedSkill.title}</h3>
                   </div>
                   <div className="skill-detail-badges">
                     <span className={`settings-badge ${selectedSkill.status === "enabled" ? "active" : "planned"}`}>
-                      {selectedSkill.status}
+                      {formatSkillStatus(selectedSkill.status)}
                     </span>
-                    <span className="settings-badge planned">{selectedSkill.scope}</span>
+                    <span className="settings-badge planned">{formatSkillScope(selectedSkill.scope)}</span>
                   </div>
                 </div>
 
@@ -242,9 +264,9 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
 
                 <div className="skill-detail-metadata">
                   <div className="detail-chip">ID: {selectedSkill.id}</div>
-                  <div className="detail-chip">Version: {selectedSkill.version ?? "unspecified"}</div>
-                  <div className="detail-chip">Schema: v{selectedSkill.schemaVersion}</div>
-                  <div className="detail-chip">Last Used: {formatRelativeDate(selectedSkill.lastUsedAt)}</div>
+                  <div className="detail-chip">版本: {selectedSkill.version ?? "未指定"}</div>
+                  <div className="detail-chip">结构版本: v{selectedSkill.schemaVersion}</div>
+                  <div className="detail-chip">最近使用: {formatRelativeDate(selectedSkill.lastUsedAt)}</div>
                 </div>
 
                 {selectedSkill.tags.length > 0 ? (
@@ -259,50 +281,50 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
 
                 <div className="skills-detail-sections">
                   <section className="skills-detail-card">
-                    <div className="section-label">Use When</div>
+                    <div className="section-label">适用场景</div>
                     {selectedSkill.useWhen.length > 0 ? (
                       selectedSkill.useWhen.map((item) => <div key={item} className="detail-list-item">{item}</div>)
                     ) : (
-                      <div className="empty-inline">未声明 Use When。</div>
+                      <div className="empty-inline">未声明适用场景。</div>
                     )}
                   </section>
 
                   <section className="skills-detail-card">
-                    <div className="section-label">Avoid When</div>
+                    <div className="section-label">避免场景</div>
                     {selectedSkill.avoidWhen.length > 0 ? (
                       selectedSkill.avoidWhen.map((item) => <div key={item} className="detail-list-item">{item}</div>)
                     ) : (
-                      <div className="empty-inline">未声明 Avoid When。</div>
+                      <div className="empty-inline">未声明避免场景。</div>
                     )}
                   </section>
 
                   <section className="skills-detail-card">
-                    <div className="section-label">Quick Start</div>
+                    <div className="section-label">快速开始</div>
                     {selectedSkill.quickStart.length > 0 ? (
                       selectedSkill.quickStart.map((item) => <div key={item} className="detail-list-item">{item}</div>)
                     ) : (
-                      <div className="empty-inline">未声明 Quick Start。</div>
+                      <div className="empty-inline">未声明快速开始。</div>
                     )}
                   </section>
 
                   <section className="skills-detail-card">
-                    <div className="section-label">Compatibility</div>
+                    <div className="section-label">兼容性</div>
                     <div className="detail-list-item">
-                      preferred agents: {selectedSkill.compatibility.preferredAgents.join(", ") || "none"}
+                      首选智能体: {selectedSkill.compatibility.preferredAgents.join(", ") || "无"}
                     </div>
                     <div className="detail-list-item">
-                      recommended tools: {selectedSkill.compatibility.recommendedTools.join(", ") || "none"}
+                      推荐工具: {selectedSkill.compatibility.recommendedTools.join(", ") || "无"}
                     </div>
                     <div className="detail-list-item">
-                      required tools: {selectedSkill.compatibility.requiredTools.join(", ") || "none"}
+                      必需工具: {selectedSkill.compatibility.requiredTools.join(", ") || "无"}
                     </div>
                     <div className="detail-list-item">
-                      file patterns: {selectedSkill.compatibility.filePatterns.join(", ") || "none"}
+                      文件模式: {selectedSkill.compatibility.filePatterns.join(", ") || "无"}
                     </div>
                   </section>
 
                   <section className="skills-detail-card">
-                    <div className="section-label">Resources</div>
+                    <div className="section-label">资源</div>
                     {selectedSkill.resourceIndex.length > 0 ? (
                       selectedSkill.resourceIndex.map((resource) => (
                         <div key={resource.relativePath} className="detail-list-item">
@@ -316,20 +338,20 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                   </section>
 
                   <section className="skills-detail-card">
-                    <div className="section-label">Usage</div>
+                    <div className="section-label">使用信息</div>
                     <div className="detail-list-item">
-                      indexed: {formatRelativeDate(selectedSkill.lastIndexedAt)}
+                      索引时间: {formatRelativeDate(selectedSkill.lastIndexedAt)}
                     </div>
-                    <div className="detail-list-item">entry: {selectedSkill.entryPath}</div>
-                    <div className="detail-list-item">root: {selectedSkill.rootDir}</div>
+                    <div className="detail-list-item">入口: {selectedSkill.entryPath}</div>
+                    <div className="detail-list-item">根目录: {selectedSkill.rootDir}</div>
                   </section>
                 </div>
               </>
             ) : (
               <div className="empty-state premium-empty">
                 <div className="sparkle-icon">§</div>
-                <h3>选择一个 Skill</h3>
-                <p>左侧列表会展示全局可用的 skill，详情区展示它的使用时机和附加资源。</p>
+                <h3>选择一个技能</h3>
+                <p>左侧列表会展示全局可用的技能，详情区展示它的使用时机和附加资源。</p>
               </div>
             )}
           </div>

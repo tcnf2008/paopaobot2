@@ -298,7 +298,7 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
             className="composer-action-button composer-action-button-attach"
             onClick={() => fileInputRef.current?.click()}
             disabled={disabled || isSending}
-            title="选择附件"
+              title="选择附件"
           >
             ＋
           </button>
@@ -321,7 +321,7 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
                 void handleSend();
               }}
               disabled={!canSend}
-              title="Send"
+              title="发送"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M22 2L11 13" />

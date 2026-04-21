@@ -173,6 +173,14 @@ export type AppSettings = {
   isTaskPanelCollapsed: boolean;
 };
 
+export function isAppSettingsConfigured(settings: AppSettings): boolean {
+  return (
+    settings.llmBaseUrl.trim().length > 0 &&
+    settings.llmApiKey.trim().length > 0 &&
+    settings.llmModel.trim().length > 0
+  );
+}
+
 export type SessionContextUsageSnapshot = {
   usedTokens: number;
   limitTokens: number;

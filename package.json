@@ -13,6 +13,9 @@
     "dev": "corepack pnpm --filter @paopao/desktop dev",
     "start:app": "node ./scripts/start-app.mjs",
     "build": "corepack pnpm --filter @paopao/desktop build",
+    "dist:desktop": "corepack pnpm --filter @paopao/desktop run dist",
+    "dist:win": "corepack pnpm --filter @paopao/desktop run dist:win",
+    "pack:desktop": "corepack pnpm --filter @paopao/desktop run pack",
     "typecheck": "corepack pnpm --filter @paopao/desktop typecheck",
     "test:runtime": "tsx --tsconfig tsconfig.json --test packages/shared/src/*.test.ts packages/shared/src/**/*.test.ts packages/runtime/src/*.test.ts packages/runtime/src/**/*.test.ts"
   },

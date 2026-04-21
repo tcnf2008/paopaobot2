@@ -46,37 +46,37 @@ export function CommandPalette({
 
   const items = useMemo<CommandItem[]>(() => {
     const commandItems: CommandItem[] = [
-      {
-        id: "open-workspace",
-        title: "打开 Workspace",
-        subtitle: "选择一个新的代码目录",
-        keywords: "open workspace project folder finder",
-        group: "actions",
-        badge: "Action",
+        {
+          id: "open-workspace",
+          title: "打开工作区",
+          subtitle: "选择一个新的代码目录",
+          keywords: "open workspace project folder finder",
+          group: "actions",
+          badge: "操作",
         run: () => {
           onClose();
           void actions.openWorkspace();
         }
       },
-      {
-        id: "open-settings",
-        title: "打开 Settings",
-        subtitle: "调整应用级策略",
-        keywords: "settings preferences config access permission",
-        group: "actions",
-        badge: "Action",
+        {
+          id: "open-settings",
+          title: "打开设置",
+          subtitle: "调整应用级策略",
+          keywords: "settings preferences config access permission",
+          group: "actions",
+          badge: "操作",
         run: () => {
           onClose();
           onOpenSettings();
         }
       },
-      {
-        id: "open-skills-library",
-        title: "打开 Skills Library",
-        subtitle: "查看全局和 builtin skills",
-        keywords: "skills library catalog reload import export active",
-        group: "actions",
-        badge: "Action",
+        {
+          id: "open-skills-library",
+          title: "打开技能库",
+          subtitle: "查看全局和内置技能",
+          keywords: "skills library catalog reload import export active",
+          group: "actions",
+          badge: "操作",
         run: () => {
           onClose();
           onOpenSkillsLibrary();
@@ -92,7 +92,7 @@ export function CommandPalette({
           subtitle: workspace.name,
           keywords: `new create session ${workspace.name}`,
           group: "actions",
-          badge: "Current",
+          badge: "当前",
           run: () => {
             onClose();
             void actions.createSession(workspace.id);
@@ -100,11 +100,11 @@ export function CommandPalette({
         },
         {
           id: `reveal-workspace:${workspace.id}`,
-          title: "在 Finder 中打开当前 Workspace",
+          title: "在访达中打开当前工作区",
           subtitle: workspace.rootPath,
           keywords: `finder reveal workspace ${workspace.name} ${workspace.rootPath}`,
           group: "actions",
-          badge: "Current",
+          badge: "当前",
           run: () => {
             onClose();
             void actions.openWorkspaceInFinder(workspace.id);
@@ -112,11 +112,11 @@ export function CommandPalette({
         },
         {
           id: `reload-skills:${workspace.id}`,
-          title: "重新扫描当前 Skills",
+          title: "重新加载当前技能",
           subtitle: workspace.name,
           keywords: `reload skills ${workspace.name} skill catalog`,
           group: "actions",
-          badge: "Current",
+          badge: "当前",
           run: () => {
             onClose();
             void actions.reloadSkills(workspace.id);
@@ -127,7 +127,7 @@ export function CommandPalette({
 
     for (const group of sidebar.groups) {
       const workspaceBadge =
-        group.workspace.id === workspace?.id ? "Current" : group.workspace.name;
+        group.workspace.id === workspace?.id ? "当前" : group.workspace.name;
       for (const item of group.sessions) {
         commandItems.push({
           id: `session:${group.workspace.id}:${item.id}`,
@@ -230,10 +230,10 @@ export function CommandPalette({
         <div className="command-palette-header">
           <div>
             <div className="eyebrow">命令面板</div>
-            <h2 id="command-palette-title">Command Palette</h2>
-            <p className="command-palette-copy">优先处理当前 workspace 与最近会话，适合纯键盘切换。</p>
+            <h2 id="command-palette-title">命令面板</h2>
+            <p className="command-palette-copy">优先处理当前工作区与最近会话，适合纯键盘切换。</p>
           </div>
-          <button className="icon-button" type="button" aria-label="Close command palette" onClick={onClose}>
+          <button className="icon-button" type="button" aria-label="关闭命令面板" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -244,7 +244,7 @@ export function CommandPalette({
         <input
           ref={inputRef}
           className="command-palette-input"
-          placeholder="搜索命令、Workspace 或会话"
+          placeholder="搜索命令、工作区或会话"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -277,7 +277,7 @@ export function CommandPalette({
 
         <div ref={listRef} className="command-palette-list">
           {filteredItems.length === 0 ? (
-            <div className="empty-inline">没有匹配项。</div>
+          <div className="empty-inline">没有匹配项。</div>
           ) : (
             sections.map((section) => (
               <section key={section.id} className="command-palette-section">

@@ -21,7 +21,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("ErrorBoundary caught an error:", error, errorInfo);
+    console.error("ErrorBoundary 捕获到错误：", error, errorInfo);
   }
 
   public render() {
@@ -36,7 +36,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
           }}
         >
           <h3 style={{ color: "#ff9595", marginTop: 0 }}>
-            {this.props.fallbackName ? `${this.props.fallbackName} Crashed` : "Something went wrong."}
+            {this.props.fallbackName ? `${this.props.fallbackName} 出错了` : "出现了问题。"}
           </h3>
           <div 
             className="error-text" 
@@ -56,7 +56,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
             style={{ marginTop: 12, background: "rgba(248, 113, 113, 0.2)", color: "#ff9595", border: "1px solid rgba(248, 113, 113, 0.4)" }}
             onClick={() => this.setState({ hasError: false, error: null })}
           >
-            尝试恢复 (Try again)
+            重试
           </button>
         </div>
       );

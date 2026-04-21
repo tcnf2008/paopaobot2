@@ -98,6 +98,7 @@ type RuntimeOptions = {
   repoRoot?: string;
   dataRoot?: string;
   skillsRoot?: string;
+  builtinSkillsRoot?: string;
   appSettingsPath?: string;
   llm?: ModelGatewayOptions["llm"];
   queryLoop?: QueryLoopSettingsOverrides;
@@ -259,6 +260,11 @@ export class PaopaoRuntime {
       new WebFetchService();
     const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const skillsRoot = path.resolve(options.skillsRoot ?? path.join(this.dataRoot, "skills"));
+    const builtinSkillsRoot = options.builtinSkillsRoot
+      ? path.resolve(options.builtinSkillsRoot)
+      : options.repoRoot
+        ? path.join(options.repoRoot, "packages", "runtime", "skills", "builtin")
+        : null;
     const legacySkillRoots = options.dataRoot ? [] : [path.join(os.homedir(), "paopao", "skills")];
     const storageLayout = new StorageLayout({
       dataRoot: this.dataRoot,
@@ -283,9 +289,7 @@ export class PaopaoRuntime {
       nowIso
     });
     this.skillCatalogService = new SkillCatalogService({
-      builtinRoots: options.repoRoot
-        ? [path.join(options.repoRoot, "packages", "runtime", "skills", "builtin")]
-        : [],
+      builtinRoots: builtinSkillsRoot && fs.existsSync(builtinSkillsRoot) ? [builtinSkillsRoot] : [],
       userRoot: storageLayout.getSkillsDir(),
       legacyUserRoots: legacySkillRoots,
       storageLayout,

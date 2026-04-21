@@ -571,7 +571,7 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       target ? `${isError ? "写入失败" : "已写入"} ${target}` : isError ? "写入失败" : "已写入文件",
-      isError ? failureDetail : bytesWritten ? `${bytesWritten} bytes` : null,
+      isError ? failureDetail : bytesWritten ? `${bytesWritten} 字节` : null,
       isError ? "error" : "success",
       toolResult.createdAt
     );
@@ -971,8 +971,8 @@ const MessageCard = React.memo(function MessageCard({
           <div className="subagent-completion-card">
             <div className="subagent-completion-header">
               <div>
-                <div className="section-label">Background Subagent</div>
-                <h3>{subagentCompletion.agentType}</h3>
+                <div className="section-label">后台子代理</div>
+                <h3>{formatAgentTypeLabel(subagentCompletion.agentType)}</h3>
               </div>
               <span className={`badge badge-${
                 subagentCompletion.status === "failed"
@@ -981,18 +981,18 @@ const MessageCard = React.memo(function MessageCard({
                     ? "cancelled"
                     : "succeeded"
               }`}>
-                {subagentCompletion.status}
+                {formatSubagentStatus(subagentCompletion.status)}
               </span>
             </div>
             <p>{subagentCompletion.summary}</p>
             <div className="subagent-completion-meta">
-              <span>task: {subagentCompletion.taskId}</span>
-              <span>session: {subagentCompletion.childSessionId}</span>
-              {subagentCompletion.riskLevel ? <span>risk: {subagentCompletion.riskLevel}</span> : null}
+              <span>任务: {subagentCompletion.taskId}</span>
+              <span>会话: {subagentCompletion.childSessionId}</span>
+              {subagentCompletion.riskLevel ? <span>风险: {subagentCompletion.riskLevel}</span> : null}
             </div>
             {subagentCompletion.changedFiles.length > 0 ? (
               <div className="subagent-completion-section">
-                <span className="section-label">Changed Files</span>
+                <span className="section-label">变更文件</span>
                 <ul>
                   {subagentCompletion.changedFiles.map((filePath) => (
                     <li key={filePath}>{filePath}</li>
@@ -1002,7 +1002,7 @@ const MessageCard = React.memo(function MessageCard({
             ) : null}
             {subagentCompletion.verification.length > 0 ? (
               <div className="subagent-completion-section">
-                <span className="section-label">Verification</span>
+                <span className="section-label">验证</span>
                 <ul>
                   {subagentCompletion.verification.map((command) => (
                     <li key={command}>{command}</li>
@@ -1037,8 +1037,67 @@ const MessageCard = React.memo(function MessageCard({
 });
 
 function formatFileChangeSummary(change: TranscriptFileChangeDisplay): string {
-  const verb = change.action === "created" ? "Created" : "Edited";
+  const verb = change.action === "created" ? "新建" : "修改";
   return `${verb} ${change.displayPath}`;
+}
+
+function formatSessionStatus(status: string | null | undefined): string {
+  switch (status) {
+    case "idle":
+      return "空闲";
+    case "resuming":
+      return "恢复中";
+    case "querying_model":
+      return "请求模型中";
+    case "executing_tool":
+      return "执行工具中";
+    case "compacting":
+      return "整理上下文中";
+    case "retrying":
+      return "重试中";
+    case "running":
+      return "运行中";
+    default:
+      return status ?? "未知状态";
+  }
+}
+
+function formatSubagentStatus(status: string): string {
+  switch (status) {
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "cancelled":
+      return "已取消";
+    case "running":
+      return "运行中";
+    default:
+      return status;
+  }
+}
+
+function formatAgentTypeLabel(agentType: string): string {
+  const knownLabels: Record<string, string> = {
+    "browser-operator": "浏览器操作员",
+    "browser-form-filler": "浏览器表单填写器",
+    "bug-triage": "缺陷分流器",
+    "find-skills": "技能查找器",
+    "release-readiness": "发布就绪检查器",
+    "repo-onboarding": "仓库上手助手",
+    "skill-creator": "技能创建器",
+    "memory-extractor": "记忆提取器"
+  };
+
+  const normalized = agentType.toLowerCase();
+  if (knownLabels[normalized]) {
+    return knownLabels[normalized];
+  }
+
+  return agentType
+    .split("-")
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(" ");
 }
 
 export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
@@ -1274,7 +1333,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         setCopiedSessionId((current) => (current === session.id ? null : current));
       }, 1_500);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "复制 session id 失败。");
+      toast.error(error instanceof Error ? error.message : "复制会话 ID 失败。");
     }
   }
 
@@ -1502,24 +1561,20 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         <div className="chat-panel-header-row">
           <div className="chat-panel-header-main">
             {onToggleSidebar ? (
-              <button
-                onClick={onToggleSidebar}
-                className="icon-button"
-                title="Toggle Sidebar (Cmd+B)"
-              >
+              <button onClick={onToggleSidebar} className="icon-button" title="切换侧边栏（Cmd+B）">
                 <PanelLeftIcon />
               </button>
             ) : null}
             <div className="chat-panel-title-block">
-              <div className="section-label">Session</div>
-              <h2>{session?.title ?? "Conversation"}</h2>
+              <div className="section-label">会话</div>
+              <h2>{session?.title ?? "对话"}</h2>
               {session?.id ? (
                 <div className="session-id-row">
                   <button
                     type="button"
                     className="session-id-button"
                     onClick={() => void handleCopySessionId()}
-                    title="复制 Session ID"
+                    title="复制会话 ID"
                   >
                     <span className="session-id-label">ID</span>
                     <span className="session-id-value">{session.id}</span>
@@ -1532,7 +1587,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
             </div>
           </div>
             <div className="chat-panel-header-meta">
-              <div className="section-label">{session?.status ?? "idle"}</div>
+              <div className="section-label">{formatSessionStatus(session?.status)}</div>
             {contextUsage ? (
               <div
                 className={`context-usage-pill context-usage-${getContextUsageTone(
@@ -1541,13 +1596,13 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
                 title={[
                   `上下文已用 ${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(
                     contextUsage.limitTokens
-                  )} tokens`,
+                  )} 令牌`,
                   `占用率 ${formatUsagePercent(contextUsage.usagePercent)}`,
-                  `安全输入预算 ${formatTokenCount(contextUsage.effectiveWindowTokens)} tokens`,
-                  `预留输出 ${formatTokenCount(contextUsage.reservedOutputTokens)} tokens`
+                  `安全输入预算 ${formatTokenCount(contextUsage.effectiveWindowTokens)} 令牌`,
+                  `预留输出 ${formatTokenCount(contextUsage.reservedOutputTokens)} 令牌`
                 ].join("\n")}
               >
-                <span className="context-usage-pill-label">CTX</span>
+                <span className="context-usage-pill-label">上下文</span>
                 <span className="context-usage-pill-value">
                   {formatUsagePercent(contextUsage.usagePercent)}
                 </span>
@@ -1568,7 +1623,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         {renderListItems.length === 0 ? (
           <div className="empty-state premium-empty">
             <div className="sparkle-icon">✨</div>
-            <h3>欢迎使用 泡泡Bot</h3>
+            <h3>欢迎使用泡泡Bot</h3>
             <p>打开一个工作区，开启 AI 协作之旅。您可以试试：</p>
             <div className="empty-suggestions">
               <code>Read README.md</code>

@@ -27,6 +27,8 @@ type StreamingPreviewState = {
 
 type PaopaoState = {
   appSettings: AppSettings;
+  appSettingsLoaded: boolean;
+  bootstrapLoaded: boolean;
   sidebar: SidebarSnapshot;
   workspace: WorkspaceSnapshot | null;
   session: SessionSnapshot | null;
@@ -55,6 +57,8 @@ const INITIAL_STATE: PaopaoState = {
     llmMaxOutputTokens: 8_192,
     isTaskPanelCollapsed: false
   },
+  appSettingsLoaded: false,
+  bootstrapLoaded: false,
   sidebar: {
     groups: [],
     activeWorkspaceId: null,
@@ -273,6 +277,7 @@ class PaopaoStore {
     const nextState = this.resetStreamingState({
       ...this.state,
       appSettings,
+      bootstrapLoaded: true,
       sidebar: snapshot.sidebar,
       workspace: snapshot.workspace,
       session: snapshot.session,
@@ -474,12 +479,34 @@ class PaopaoStore {
     }
 
     this.bootstrapStarted = true;
-    void Promise.all([window.paopao.getAppSettings(), window.paopao.bootstrapApp()])
-      .then(([settings, snapshot]) => {
-        this.hydrateAppState(snapshot, settings);
+    void window.paopao
+      .getAppSettings()
+      .then((settings) => {
+        this.setState((current) => ({
+          ...current,
+          appSettings: settings,
+          appSettingsLoaded: true
+        }));
       })
       .catch((error) => {
-        this.setError(error instanceof Error ? error.message : "Failed to bootstrap app.");
+        this.setState((current) => ({
+          ...current,
+          appSettingsLoaded: true,
+          errorText: error instanceof Error ? error.message : "Failed to load app settings."
+        }));
+      });
+
+    void window.paopao
+      .bootstrapApp()
+      .then((snapshot) => {
+        this.hydrateAppState(snapshot);
+      })
+      .catch((error) => {
+        this.setState((current) => ({
+          ...current,
+          bootstrapLoaded: true,
+          errorText: error instanceof Error ? error.message : "Failed to bootstrap app."
+        }));
       });
   }
 

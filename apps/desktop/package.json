@@ -2,27 +2,62 @@
   "name": "@paopao/desktop",
   "private": true,
   "version": "0.1.0",
+  "description": "PaopaoBot desktop app",
+  "author": "wanghaipeng",
   "productName": "泡泡Bot",
   "main": "dist-electron/main.js",
   "build": {
     "appId": "com.paopao.bot",
     "productName": "泡泡Bot",
     "directories": {
-      "buildResources": "build"
+      "buildResources": "build",
+      "output": "release"
     },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "build/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../packages/runtime/skills/builtin",
+        "to": "builtin-skills"
+      }
+    ],
     "mac": {
       "icon": "build/icon.icns"
     },
     "win": {
-      "icon": "build/icon.ico"
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "linux": {
       "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
     }
   },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "dist": "pnpm build && electron-builder",
+    "dist:win": "pnpm build && electron-builder --win",
+    "pack": "pnpm build && electron-builder --dir",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "generate:icons": "node ../../scripts/generate-app-icons.mjs"
   },
@@ -34,7 +69,6 @@
     "@paopao/runtime": "workspace:*",
     "@paopao/shared": "workspace:*",
     "@tanstack/react-virtual": "^3.13.12",
-    "electron": "^35.0.0",
     "puppeteer": "^24.40.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -49,6 +83,8 @@
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.8.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.1",
     "vite-plugin-electron": "^0.29.0"

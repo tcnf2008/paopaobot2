@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Toaster, toast } from "sonner";
+import { isAppSettingsConfigured } from "@paopao/shared";
 import { Sidebar } from "./components/Sidebar";
+import { OnboardingPanel } from "./components/OnboardingPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { LandingPanel } from "./components/chat/LandingPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -46,7 +48,7 @@ function PanelLoadingFallback({
   return (
     <section className="panel panel-loading">
       <div className="panel-loading-content">
-        <div className="panel-loading-eyebrow">Loading</div>
+        <div className="panel-loading-eyebrow">加载中</div>
         <h2>{title}</h2>
         <p>{copy}</p>
       </div>
@@ -59,7 +61,10 @@ export function App() {
   const workspace = usePaopaoSelector((state) => state.workspace);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
   const errorText = usePaopaoSelector((state) => state.errorText);
+  const appSettingsLoaded = usePaopaoSelector((state) => state.appSettingsLoaded);
+  const bootstrapLoaded = usePaopaoSelector((state) => state.bootstrapLoaded);
   const isTaskPanelCollapsed = usePaopaoSelector((state) => state.appSettings.isTaskPanelCollapsed);
+  const needsOnboarding = usePaopaoSelector((state) => !isAppSettingsConfigured(state.appSettings));
   const actions = usePaopaoActions();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -73,8 +78,14 @@ export function App() {
     }
   }, [errorText]);
 
+  const isStartupReady = appSettingsLoaded && bootstrapLoaded;
+
   useEffect(() => {
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (!isStartupReady || needsOnboarding) {
+        return;
+      }
+
       if (event.key === "b" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setIsSidebarOpen((current) => !current);
@@ -109,7 +120,31 @@ export function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [actions, isCommandPaletteOpen, isSkillsLibraryOpen, workspaceId]);
+  }, [actions, isCommandPaletteOpen, isSkillsLibraryOpen, needsOnboarding, isStartupReady, workspaceId]);
+
+  if (!isStartupReady) {
+    return (
+      <>
+        <Toaster theme="dark" position="bottom-right" />
+        <div className="startup-screen">
+          <PanelLoadingFallback
+            title="正在启动泡泡Bot"
+            copy="先读取应用配置并恢复本地会话状态，再进入首启引导或主工作台。"
+          />
+        </div>
+      </>
+    );
+  }
+
+  if (needsOnboarding) {
+    return (
+      <>
+        <Toaster theme="dark" position="bottom-right" />
+        <OnboardingPanel onOpenSettings={() => setIsSettingsOpen(true)} />
+        {isSettingsOpen ? <SettingsPanel onClose={() => setIsSettingsOpen(false)} /> : null}
+      </>
+    );
+  }
 
   return (
     <>
@@ -126,7 +161,7 @@ export function App() {
         <main className="main-grid">
           {workspace ? (
             activeView === "automation" ? (
-              <ErrorBoundary fallbackName="Automation Center">
+              <ErrorBoundary fallbackName="自动化中心">
                 <Suspense
                   fallback={
                     <PanelLoadingFallback
@@ -144,7 +179,7 @@ export function App() {
               </ErrorBoundary>
             ) : (
               <div className={`workspace-panels ${isTaskPanelCollapsed ? "tasks-collapsed" : ""}`}>
-                <ErrorBoundary fallbackName="Chat Panel">
+                <ErrorBoundary fallbackName="聊天区">
                   <Suspense
                     fallback={
                       <PanelLoadingFallback
@@ -157,7 +192,7 @@ export function App() {
                   </Suspense>
                 </ErrorBoundary>
 
-                <ErrorBoundary fallbackName="Task Panel">
+                <ErrorBoundary fallbackName="任务区">
                   <Suspense
                     fallback={
                       <PanelLoadingFallback

@@ -53,32 +53,94 @@ function sortTasksForDisplay(tasks: TaskSnapshot[]): TaskSnapshot[] {
 function formatTaskStatus(status: TaskSnapshot["status"]): string {
   switch (status) {
     case "running":
-      return "Running";
+      return "运行中";
     case "completed":
-      return "Completed";
+      return "已完成";
     case "failed":
-      return "Failed";
+      return "失败";
     case "blocked":
-      return "Blocked";
+      return "已阻塞";
     default:
-      return "Pending";
+      return "待处理";
   }
 }
 
 function formatTaskKind(kind: TaskSnapshot["kind"]): string {
   switch (kind) {
     case "subagent":
-      return "Subagent";
+      return "子代理";
     case "user_request":
-      return "Task";
+      return "任务";
     default:
       return kind;
   }
 }
 
+function formatSessionStatus(status: string | null | undefined): string {
+  switch (status) {
+    case "idle":
+      return "空闲";
+    case "running":
+      return "运行中";
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "blocked":
+      return "已阻塞";
+    case "pending":
+      return "待处理";
+    case "paused":
+      return "已暂停";
+    case "cancelled":
+      return "已取消";
+    case "resuming":
+      return "恢复中";
+    case "querying_model":
+      return "请求模型中";
+    case "executing_tool":
+      return "执行工具中";
+    case "compacting":
+      return "整理上下文中";
+    case "retrying":
+      return "重试中";
+    default:
+      return status ?? "未知状态";
+  }
+}
+
+function formatRiskLevel(riskLevel: string | null | undefined): string {
+  switch (riskLevel) {
+    case "low":
+      return "低";
+    case "medium":
+      return "中";
+    case "high":
+      return "高";
+    default:
+      return riskLevel ?? "未知";
+  }
+}
+
 function formatAgentType(agentType: string | null | undefined): string {
   if (!agentType) {
-    return "Unknown Agent";
+    return "未知智能体";
+  }
+
+  const knownLabels: Record<string, string> = {
+    "browser-operator": "浏览器操作员",
+    "browser-form-filler": "浏览器表单填写器",
+    "bug-triage": "缺陷分流器",
+    "find-skills": "技能查找器",
+    "release-readiness": "发布就绪检查器",
+    "repo-onboarding": "仓库上手助手",
+    "skill-creator": "技能创建器",
+    "memory-extractor": "记忆提取器"
+  };
+
+  const normalized = agentType.toLowerCase();
+  if (knownLabels[normalized]) {
+    return knownLabels[normalized];
   }
 
   return agentType
@@ -90,26 +152,26 @@ function formatAgentType(agentType: string | null | undefined): string {
 function formatContextMode(mode: string | null | undefined): string {
   switch (mode) {
     case "none":
-      return "No Parent Context";
+      return "无父级上下文";
     case "summary":
-      return "Summary Context";
+      return "摘要上下文";
     case "recent":
-      return "Recent Context";
+      return "最近上下文";
     case "fork":
-      return "Fork Context";
+      return "分叉上下文";
     default:
-      return "Context Unknown";
+      return "上下文未知";
   }
 }
 
 function formatExecutionMode(mode: string | null | undefined): string {
   switch (mode) {
     case "background":
-      return "Background";
+      return "后台";
     case "sync":
-      return "Sync";
+      return "同步";
     default:
-      return "Execution Unknown";
+      return "执行方式未知";
   }
 }
 
@@ -159,11 +221,11 @@ function formatVerificationStatus(
 ): string {
   switch (status) {
     case "passed":
-      return "Passed";
+      return "通过";
     case "failed":
-      return "Failed";
+      return "失败";
     default:
-      return "Not Run";
+      return "未执行";
   }
 }
 
@@ -176,31 +238,31 @@ function buildTaskSections(tasks: TaskSnapshot[]): TaskSection[] {
   const sections: TaskSection[] = [
     {
       key: "pending",
-      title: "Pending",
+      title: "待处理",
       description: "已创建但尚未开始推进的任务。",
       tasks: []
     },
     {
       key: "running",
-      title: "Running",
-      description: "当前会话正在推进的显式任务和相关 sidechain。",
+      title: "运行中",
+      description: "当前会话正在推进的显式任务和相关侧链。",
       tasks: []
     },
     {
       key: "completed",
-      title: "Completed",
+      title: "已完成",
       description: "已完成并保留给当前会话参考的工作项。",
       tasks: []
     },
     {
       key: "failed",
-      title: "Failed",
+      title: "失败",
       description: "执行失败、需要修复后再推进的工作项。",
       tasks: []
     },
     {
       key: "blocked",
-      title: "Blocked",
+      title: "已阻塞",
       description: "因依赖、上下文或外部条件被阻塞的工作项。",
       tasks: []
     }
@@ -261,14 +323,14 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
     return (
       <section className="panel panel-tasks panel-tasks-collapsed">
-        <button
-          type="button"
-          className="task-panel-toggle task-panel-toggle-collapsed"
-          onClick={onToggleCollapsed}
-          aria-expanded="false"
-          title="展开 Tasks And Subagents"
-        >
-          <span className="task-panel-toggle-label">Tasks</span>
+          <button
+            type="button"
+            className="task-panel-toggle task-panel-toggle-collapsed"
+            onClick={onToggleCollapsed}
+            aria-expanded="false"
+            title="展开任务与子代理"
+          >
+          <span className="task-panel-toggle-label">任务</span>
           {activeCount > 0 ? <span className="task-panel-collapsed-count">{activeCount}</span> : null}
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <polyline points="9 18 15 12 9 6" />
@@ -280,19 +342,19 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
   return (
     <section className="panel panel-tasks">
-      <div className="panel-header">
-        <div className="task-panel-header-row">
-          <div>
-            <div className="section-label">Tasks And Subagents</div>
-            <h2>Workboard</h2>
+        <div className="panel-header">
+          <div className="task-panel-header-row">
+            <div>
+              <div className="section-label">任务与子代理</div>
+              <h2>任务看板</h2>
           </div>
           <button
-            type="button"
-            className="task-panel-toggle"
-            onClick={onToggleCollapsed}
-            aria-expanded="true"
-            title="收起 Tasks And Subagents"
-          >
+          type="button"
+          className="task-panel-toggle"
+          onClick={onToggleCollapsed}
+          aria-expanded="true"
+          title="收起任务与子代理"
+        >
             <span>收起</span>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <polyline points="6 9 12 15 18 9" />
@@ -303,30 +365,30 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
       <div className="task-panel-summary">
         <div className="task-summary-card">
-          <span className="section-label">Pending</span>
+          <span className="section-label">待处理</span>
           <strong>{summary.pending}</strong>
         </div>
         <div className="task-summary-card">
-          <span className="section-label">Running</span>
+          <span className="section-label">运行中</span>
           <strong>{summary.running}</strong>
         </div>
         <div className="task-summary-card">
-          <span className="section-label">Completed</span>
+          <span className="section-label">已完成</span>
           <strong>{summary.completed}</strong>
         </div>
         <div className="task-summary-card">
-          <span className="section-label">Failed</span>
+          <span className="section-label">失败</span>
           <strong>{summary.failed}</strong>
         </div>
         <div className="task-summary-card">
-          <span className="section-label">Blocked</span>
+          <span className="section-label">已阻塞</span>
           <strong>{summary.blocked}</strong>
         </div>
       </div>
 
       {displayTasks.length === 0 ? (
-        <div className="task-panel-empty empty-state">
-          当前会话还没有需要跟踪的 task。模型创建 task、触发 subagent，或当前会话关联的 sidechain
+              <div className="task-panel-empty empty-state">
+          当前会话还没有需要跟踪的任务。模型创建任务、触发子代理，或当前会话关联的侧链
           开始执行后，这里会显示对应工作项。
         </div>
       ) : (
@@ -382,14 +444,14 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
           {selectedTask ? (
             <article className="task-detail">
               <div className="detail-block">
-                <div className="section-label">Task Detail</div>
+                <div className="section-label">任务详情</div>
                 <h3>{selectedTask.title}</h3>
                 <p className="task-goal">{selectedTask.input}</p>
               </div>
 
               <div className="task-detail-metrics">
                 <div className="task-metric-card">
-                  <span className="section-label">Kind</span>
+                  <span className="section-label">类型</span>
                   <strong>
                     {selectedSubagent
                       ? formatAgentType(selectedSubagent.agentType)
@@ -397,54 +459,58 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                   </strong>
                 </div>
                 <div className="task-metric-card">
-                  <span className="section-label">Status</span>
+                  <span className="section-label">状态</span>
                   <strong>{formatTaskStatus(selectedTask.status)}</strong>
                 </div>
                 <div className="task-metric-card">
-                  <span className="section-label">Steps</span>
+                  <span className="section-label">步骤</span>
                   <strong>{selectedTask.plan.length}</strong>
                 </div>
               </div>
 
-              {selectedSubagent ? (
+                  {selectedSubagent ? (
                 <div className="detail-block subagent-briefing-card">
-                  <div className="section-label">Subagent Briefing</div>
+                  <div className="section-label">子代理说明</div>
                   <div className="subagent-meta-grid">
                     <div className="subagent-meta-item">
-                      <span>Context</span>
+                      <span>上下文</span>
                       <strong>{formatContextMode(selectedSubagent.contextMode)}</strong>
                     </div>
                     <div className="subagent-meta-item">
-                      <span>Execution</span>
+                      <span>执行方式</span>
                       <strong>{formatExecutionMode(selectedSubagent.executionMode)}</strong>
                     </div>
                     <div className="subagent-meta-item">
-                      <span>Scope</span>
-                      <strong>{selectedSubagent.readOnly ? "Read-only" : "Can edit"}</strong>
+                      <span>权限范围</span>
+                      <strong>{selectedSubagent.readOnly ? "只读" : "可编辑"}</strong>
                     </div>
                     <div className="subagent-meta-item">
-                      <span>Lifecycle</span>
-                      <strong>{selectedSubagent.lifecycleStatus ?? selectedTask.status}</strong>
+                      <span>生命周期</span>
+                      <strong>
+                        {selectedSubagent.lifecycleStatus
+                          ? formatSessionStatus(selectedSubagent.lifecycleStatus)
+                          : formatSessionStatus(selectedTask.status)}
+                      </strong>
                     </div>
                   </div>
 
                   {selectedSubagent.reason ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Why delegated</span>
+                      <span className="section-label">委派原因</span>
                       <p>{selectedSubagent.reason}</p>
                     </div>
                   ) : null}
 
                   {selectedSubagent.expectedOutput ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Expected Output</span>
+                      <span className="section-label">预期输出</span>
                       <p>{selectedSubagent.expectedOutput}</p>
                     </div>
                   ) : null}
 
                   {selectedSubagent.acceptanceCriteria.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Acceptance Criteria</span>
+                      <span className="section-label">验收标准</span>
                       <ul className="compact-list">
                         {selectedSubagent.acceptanceCriteria.map((criterion) => (
                           <li key={criterion}>{criterion}</li>
@@ -455,7 +521,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedSubagent.outputContract.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Output Contract</span>
+                      <span className="section-label">输出约定</span>
                       <ul className="compact-list">
                         {selectedSubagent.outputContract.map((contractItem) => (
                           <li key={contractItem}>{contractItem}</li>
@@ -466,22 +532,22 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                 </div>
               ) : null}
 
-              {selectedHandoff ? (
+                  {selectedHandoff ? (
                 <div className="detail-block subagent-handoff-card">
                   <div className="detail-row">
                     <div>
-                      <div className="section-label">Subagent Handoff</div>
-                      <h4>{selectedHandoff.status}</h4>
+                      <div className="section-label">子代理交接</div>
+                      <h4>{formatSessionStatus(selectedHandoff.status)}</h4>
                     </div>
                     <span className={`badge badge-${getRiskBadgeTone(selectedHandoff.riskLevel)}`}>
-                      risk: {selectedHandoff.riskLevel}
+                      风险: {formatRiskLevel(selectedHandoff.riskLevel)}
                     </span>
                   </div>
                   <p className="task-summary">{selectedHandoff.summary}</p>
 
                   {selectedHandoff.changedFiles.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Changed Files</span>
+                      <span className="section-label">变更文件</span>
                       <ul className="compact-list">
                         {selectedHandoff.changedFiles.map((filePath) => (
                           <li key={filePath}>{filePath}</li>
@@ -492,7 +558,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedHandoff.verification.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Verification</span>
+                      <span className="section-label">验证</span>
                       <ul className="compact-list">
                         {selectedHandoff.verification.map((command) => (
                           <li key={command}>{command}</li>
@@ -503,8 +569,8 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedHandoff.requiresAction || selectedHandoff.riskNotes ? (
                     <div className="subagent-callout subagent-callout-warning">
-                      <span className="section-label">Attention</span>
-                      <p>{selectedHandoff.riskNotes ?? "Subagent needs follow-up action before this work can be considered complete."}</p>
+                      <span className="section-label">注意</span>
+                      <p>{selectedHandoff.riskNotes ?? "子代理在这项工作被视为完成前还需要进一步跟进。"}</p>
                     </div>
                   ) : null}
                 </div>
@@ -512,7 +578,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
               {selectedTask.latestSummary ? (
                 <div className="detail-block">
-                  <div className="section-label">Latest Summary</div>
+                  <div className="section-label">最新摘要</div>
                   <div className="task-summary">{selectedTask.latestSummary}</div>
                 </div>
               ) : null}
@@ -521,18 +587,18 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                 <div className="detail-block">
                   <div className="detail-row">
                     <div>
-                      <div className="section-label">Resolution</div>
-                      <h4>Task Outcome</h4>
+                      <div className="section-label">处理结果</div>
+                      <h4>任务结果</h4>
                     </div>
                     {selectedTask.resolution.requiresUserAction ? (
-                      <span className="badge badge-blocked">Needs Action</span>
+                      <span className="badge badge-blocked">需处理</span>
                     ) : null}
                   </div>
                   <p className="task-summary">{selectedTask.resolution.outcome}</p>
 
                   {selectedTask.resolution.changedFiles.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Changed Files</span>
+                      <span className="section-label">变更文件</span>
                       <ul className="compact-list">
                         {selectedTask.resolution.changedFiles.map((filePath) => (
                           <li key={filePath}>{filePath}</li>
@@ -543,7 +609,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedTask.resolution.verification.length > 0 ? (
                     <div className="subagent-callout">
-                      <span className="section-label">Verification</span>
+                      <span className="section-label">验证</span>
                       <div className="tool-list">
                         {selectedTask.resolution.verification.map((item) => (
                           <div key={`${item.kind}:${item.label}:${item.command ?? ""}`} className="tool-item">
@@ -565,7 +631,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedTask.resolution.risks.length > 0 ? (
                     <div className="subagent-callout subagent-callout-warning">
-                      <span className="section-label">Remaining Risks</span>
+                      <span className="section-label">剩余风险</span>
                       <ul className="compact-list">
                         {selectedTask.resolution.risks.map((risk) => (
                           <li key={risk}>{risk}</li>
@@ -576,8 +642,8 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
                   {selectedTask.resolution.requiresUserAction ? (
                     <div className="subagent-callout subagent-callout-warning">
-                      <span className="section-label">Attention</span>
-                      <p>这个 task 还有待用户确认、补信息或接力动作，不能视为完全闭环。</p>
+                      <span className="section-label">注意</span>
+                      <p>这个任务还有待用户确认、补充信息或接力操作，不能视为完全闭环。</p>
                     </div>
                   ) : null}
                 </div>
@@ -585,14 +651,14 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
               {selectedTask.errorText ? (
                 <div className="detail-block">
-                  <div className="section-label">Error</div>
+                  <div className="section-label">错误</div>
                   <div className="error-text">{selectedTask.errorText}</div>
                 </div>
               ) : null}
 
               {selectedTask.plan.length > 0 ? (
                 <div className="detail-block">
-                  <div className="section-label">Plan</div>
+                  <div className="section-label">计划</div>
                   <ol className="detail-list">
                     {selectedTask.plan.map((step) => (
                       <li key={step.id}>
@@ -607,8 +673,8 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                                   ? "failed"
                                   : step.status === "blocked"
                                     ? "blocked"
-                                    : "pending"
-                          )}`}>{step.status}</span>
+                                : "pending"
+                          )}`}>{formatSessionStatus(step.status)}</span>
                         </div>
                         {step.notes ? <div className="detail-summary">{step.notes}</div> : null}
                         {step.acceptanceCriteria.length > 0 ? (
@@ -625,18 +691,18 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
               ) : null}
 
               <div className="detail-block">
-                <div className="section-label">Related Work</div>
+                <div className="section-label">关联工作</div>
                 <div className="tool-list">
                   {parentTask ? (
                     <div className="tool-item">
                       <div className="detail-row">
-                        <span>Parent Task</span>
+                        <span>父任务</span>
                         <button
                           type="button"
                           className="mini-link-button"
                           onClick={() => setSelectedTaskId(parentTask.id)}
                         >
-                          Open
+                          打开
                         </button>
                       </div>
                       <div className="tool-summary">{parentTask.title}</div>
@@ -646,7 +712,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                   {taskSession ? (
                     <div className="tool-item">
                       <div className="detail-row">
-                        <span>Main Session</span>
+                        <span>主会话</span>
                         <button
                           type="button"
                           className="mini-link-button"
@@ -656,11 +722,11 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                             }
                           }}
                         >
-                          Open
+                          打开
                         </button>
                       </div>
                       <div className="tool-summary">
-                        {taskSession.title} · {taskSession.status}
+                        {taskSession.title} · {formatSessionStatus(taskSession.status)}
                       </div>
                     </div>
                   ) : null}
@@ -668,7 +734,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                   {childSession ? (
                     <div className="tool-item">
                       <div className="detail-row">
-                        <span>Sidechain Session</span>
+                        <span>侧链会话</span>
                         <button
                           type="button"
                           className="mini-link-button"
@@ -678,24 +744,24 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
                             }
                           }}
                         >
-                          Open
+                          打开
                         </button>
                       </div>
                       <div className="tool-summary">
-                        {childSession.title} · {childSession.status}
+                        {childSession.title} · {formatSessionStatus(childSession.status)}
                       </div>
                     </div>
                   ) : null}
 
                   {!parentTask && !taskSession && !childSession ? (
-                    <div className="empty-inline">这个 task 暂时没有可跳转的关联工作项。</div>
+                    <div className="empty-inline">这个任务暂时没有可跳转的关联工作项。</div>
                   ) : null}
                 </div>
               </div>
             </article>
           ) : (
             <div className="task-detail">
-              <div className="empty-inline">选择一个 task 查看详情。</div>
+              <div className="empty-inline">选择一个任务查看详情。</div>
             </div>
           )}
         </div>

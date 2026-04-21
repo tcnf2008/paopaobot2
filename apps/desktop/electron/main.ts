@@ -9,7 +9,13 @@ import {
   resolveLogFilePath,
   setupProcessLogging
 } from "../../../packages/runtime/src/logging/logger";
-import { APP_BUNDLE_ID, APP_DESCRIPTION, APP_DISPLAY_NAME } from "../src/appMetadata";
+import {
+  APP_AUTHOR,
+  APP_BUNDLE_ID,
+  APP_CONTACT,
+  APP_DESCRIPTION,
+  APP_DISPLAY_NAME
+} from "../src/appMetadata";
 import type {
   AppSettings,
   CreateAutomationInput,
@@ -37,7 +43,6 @@ import type {
   UpdateAutomationInput
 } from "@paopao/shared";
 
-const repoRoot = path.resolve(__dirname, "../../..");
 const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
   scope: "desktop-main"
 });
@@ -55,11 +60,23 @@ protocol.registerSchemesAsPrivileged([
   }
 ]);
 
-const runtime = createPaopaoRuntime({ repoRoot });
+let runtime: ReturnType<typeof createPaopaoRuntime>;
 
 let mainWindow: BrowserWindow | null = null;
 
+function resolveRepoRoot(): string {
+  return app.isPackaged ? app.getAppPath() : path.resolve(__dirname, "../../..");
+}
+
+function resolveBuiltinSkillsRoot(): string {
+  const repoRoot = resolveRepoRoot();
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "builtin-skills")
+    : path.join(repoRoot, "packages", "runtime", "skills", "builtin");
+}
+
 function resolveDesktopAssetPath(...relativePath: string[]): string | null {
+  const repoRoot = resolveRepoRoot();
   const candidates = [
     path.join(app.getAppPath(), ...relativePath),
     path.join(app.getAppPath(), "dist", ...relativePath),
@@ -183,7 +200,7 @@ app.whenReady().then(async () => {
     applicationVersion: app.getVersion(),
     version: app.getVersion(),
     copyright: `${new Date().getFullYear()} ${APP_DISPLAY_NAME}`,
-    credits: APP_DESCRIPTION
+    credits: [APP_DESCRIPTION, `作者：${APP_AUTHOR}`, `联系方式: ${APP_CONTACT}`].join("\n")
   });
   if (process.platform === "darwin" && app.dock && appIcon) {
     app.dock.setIcon(appIcon);
@@ -192,12 +209,16 @@ app.whenReady().then(async () => {
   logger.info(
     {
       logFile: resolveLogFilePath(),
-      repoRoot,
+      repoRoot: resolveRepoRoot(),
       runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
       maxToolIterationsEnv: process.env.PAOPAO_MAX_TOOL_ITERATIONS ?? null
     },
     `${APP_DISPLAY_NAME} app ready`
   );
+  runtime = createPaopaoRuntime({
+    repoRoot: resolveRepoRoot(),
+    builtinSkillsRoot: resolveBuiltinSkillsRoot()
+  });
   broadcastRuntimeEvent();
 
   handleIpc("paopao:workspace-open", async (rootPath?: string) => {
