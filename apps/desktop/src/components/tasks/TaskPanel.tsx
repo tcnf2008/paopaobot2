@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from "react";
 import type { TaskSnapshot } from "@paopao/shared";
-import { usePaopaoActions, usePaopaoSelector } from "../../state/paopaoStore";
+import {
+  selectCurrentSessionTasks,
+  usePaopaoActions,
+  usePaopaoSelector
+} from "../../state/paopaoStore";
 
 type TaskPanelProps = {
   collapsed: boolean;
@@ -179,7 +183,7 @@ function buildTaskSections(tasks: TaskSnapshot[]): TaskSection[] {
     {
       key: "running",
       title: "Running",
-      description: "正在推进的显式任务和 sidechain。",
+      description: "当前会话正在推进的显式任务和相关 sidechain。",
       tasks: []
     },
     {
@@ -210,7 +214,8 @@ function buildTaskSections(tasks: TaskSnapshot[]): TaskSection[] {
 }
 
 export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
-  const tasks = usePaopaoSelector((state) => state.tasks);
+  const tasks = usePaopaoSelector(selectCurrentSessionTasks);
+  const allTasks = usePaopaoSelector((state) => state.tasks);
   const sessions = usePaopaoSelector((state) => state.sessions);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
   const actions = usePaopaoActions();
@@ -227,7 +232,7 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
     ? sessions.find((session) => session.id === selectedTask.childSessionId) ?? null
     : null;
   const parentTask = selectedTask?.parentTaskId
-    ? tasks.find((task) => task.id === selectedTask.parentTaskId) ?? null
+    ? allTasks.find((task) => task.id === selectedTask.parentTaskId) ?? null
     : null;
   const selectedSubagent = selectedTask?.subagent ?? null;
   const selectedHandoff = selectedSubagent?.handoff ?? null;
@@ -321,7 +326,8 @@ export function TaskPanel({ collapsed, onToggleCollapsed }: TaskPanelProps) {
 
       {displayTasks.length === 0 ? (
         <div className="task-panel-empty empty-state">
-          还没有显式 task。模型创建 task、触发 subagent，或后续 automation 产生工作项后，这里会显示当前会话真正需要跟踪的工作板。
+          当前会话还没有需要跟踪的 task。模型创建 task、触发 subagent，或当前会话关联的 sidechain
+          开始执行后，这里会显示对应工作项。
         </div>
       ) : (
         <div className="task-workboard">

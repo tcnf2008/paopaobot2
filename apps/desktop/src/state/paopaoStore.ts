@@ -81,6 +81,10 @@ function shouldExposeTask(task: TaskSnapshot): boolean {
   return true;
 }
 
+function isTaskRelatedToSession(task: TaskSnapshot, sessionId: string): boolean {
+  return task.sessionId === sessionId || task.childSessionId === sessionId;
+}
+
 function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPreviewState {
   const toolName = state.toolName;
   const toolArguments = state.toolArguments;
@@ -807,6 +811,26 @@ export function usePaopaoSelector<T>(selector: (state: PaopaoState) => T): T {
 export function usePaopaoActions() {
   return paopaoStore.actions;
 }
+
+export const selectCurrentSessionTasks = (() => {
+  let previousTasks: TaskSnapshot[] | null = null;
+  let previousSessionId: string | null = null;
+  let previousResult: TaskSnapshot[] = [];
+
+  return (state: PaopaoState): TaskSnapshot[] => {
+    const sessionId = state.session?.id ?? null;
+    if (previousTasks === state.tasks && previousSessionId === sessionId) {
+      return previousResult;
+    }
+
+    previousTasks = state.tasks;
+    previousSessionId = sessionId;
+    previousResult = sessionId
+      ? state.tasks.filter((task) => isTaskRelatedToSession(task, sessionId))
+      : [];
+    return previousResult;
+  };
+})();
 
 export function selectDisabled(state: PaopaoState): boolean {
   const disabledStatuses = new Set([
