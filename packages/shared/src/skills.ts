@@ -60,6 +60,7 @@ export type SkillSnapshot = {
   scope: SkillScope;
   status: SkillStatus;
   rootDir: string;
+  skillDir: string;
   entryPath: string;
   tags: string[];
   compatibility: SkillCompatibilitySnapshot;
@@ -78,6 +79,7 @@ export type SkillSnapshot = {
 export type SkillContentSnapshot = {
   skillId: string;
   loadLevel: SkillLoadLevel;
+  skillDir: string;
   entryPath: string;
   sections: SkillDocumentSectionSnapshot[];
   resources: SkillResourceEntrySnapshot[];

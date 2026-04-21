@@ -10,6 +10,7 @@ function createSkill(input: Partial<SkillSnapshot> & Pick<SkillSnapshot, "id" | 
     scope: "user",
     status: "enabled",
     rootDir: "D:/skills",
+    skillDir: "D:/skills",
     entryPath: "D:/skills/SKILL.md",
     tags: [],
     compatibility: {

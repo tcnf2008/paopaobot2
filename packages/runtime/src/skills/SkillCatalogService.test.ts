@@ -112,6 +112,7 @@ test("SkillCatalogService migrates workspace skills into the global user root", 
   assert.equal(migratedSkill.status, "enabled");
   assert.equal(builtinSkill.status, "shadowed");
   assert.equal(builtinSkill.shadowedBySkillId, migratedSkill.id);
+  assert.equal(migratedSkill.skillDir, path.join(userRoot, "shared-skill"));
   assert.equal(migratedSkill.resourceIndex[0]?.relativePath, "scripts/check.sh");
   assert.ok(fs.existsSync(path.join(userRoot, "shared-skill", "SKILL.md")));
   assert.equal(skills.some((skill) => (skill.scope as string) === "workspace"), false);
@@ -132,6 +133,7 @@ test("SkillCatalogService migrates workspace skills into the global user root", 
     resourcePath: "scripts/check.sh"
   });
   assert.ok(resource);
+  assert.equal(resource.skillDir, migratedSkill.skillDir);
   assert.equal(resource.resources.length, 1);
   assert.equal(resource.resources[0]?.kind, "script");
 });

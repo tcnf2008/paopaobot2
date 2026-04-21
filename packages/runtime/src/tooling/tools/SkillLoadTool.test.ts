@@ -101,6 +101,7 @@ test("SkillLoadTool returns the full SKILL.md content and absolute skill directo
         return {
           skillId: fixture.skillId,
           loadLevel: "full",
+          skillDir: fixture.skillDir,
           entryPath: fixture.skillPath,
           sections: [
             {

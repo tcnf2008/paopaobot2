@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import { buildTool } from "../buildTool.ts";
 import { coerceRequiredString } from "../common.ts";
 
@@ -49,7 +48,7 @@ export const SkillLoadTool = buildTool({
     if (!content) {
       throw new Error(`Skill not found: ${input.skill_id}`);
     }
-    const skillDir = path.dirname(content.entryPath);
+    const skillDir = content.skillDir;
     const skillMarkdown = fs.readFileSync(content.entryPath, "utf8");
 
     context.activateSkill?.({

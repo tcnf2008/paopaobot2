@@ -370,6 +370,7 @@ export class SkillCatalogService {
       scope: input.scope,
       status: "enabled",
       rootDir: input.skillDir,
+      skillDir: input.skillDir,
       entryPath: skillPath,
       tags: input.document.frontmatter.tags,
       compatibility: {
@@ -506,6 +507,7 @@ export class SkillCatalogService {
           const content: SkillContentSnapshot = {
             skillId,
             loadLevel: "full",
+            skillDir: skill.skillDir,
             entryPath: skill.entryPath,
             sections: document.sections,
             resources: skill.resourceIndex,

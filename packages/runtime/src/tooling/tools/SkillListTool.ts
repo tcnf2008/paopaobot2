@@ -76,6 +76,7 @@ export const SkillListTool = buildTool({
           .map((skill) => [
             `# ${skill.title}`,
             `skill_id: ${skill.id}`,
+            `skill_dir: ${skill.skillDir}`,
             `scope: ${skill.scope}`,
             `status: ${skill.status}`,
             `conditional: ${skill.conditional ? "yes" : "no"}`,
@@ -101,6 +102,7 @@ export const SkillListTool = buildTool({
           status: skill.status,
           conditional: skill.conditional,
           tags: skill.tags,
+          skillDir: skill.skillDir,
           rootPath: skill.rootDir
         }))
       }
