@@ -310,7 +310,7 @@ function buildSkillRoutingOverlay(toolNames: string[]): string | null {
       ? "- 如果本地没有合适的 skill，但任务明显像是一个可安装能力，且 find-skills 这类 skill 可用，就优先使用该 skill 搜索候选技能，再把候选项推荐给用户。"
       : null,
     hasSkillLoad
-      ? "- 不要默认加载大量 skill 内容。只有在确认某个 skill 与当前任务相关后，才按需用 SkillLoad 加载 overview 或 full。"
+      ? "- 只有在确认某个 skill 与当前任务相关后，才使用 SkillLoad。它会返回完整 SKILL.md 和 skill 根目录绝对路径；需要读取 references/templates/examples 等额外文件时，再基于返回路径使用 Read，执行 scripts 时再用 SkillRun。"
       : null,
     hasSkillRun
       ? "- 只有当 skill 明确提供 scripts 且脚本对当前任务必要时，才使用 SkillRun。"
@@ -663,9 +663,9 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
           skillsUsed.push(skillId);
         }
         if (toolName === "SkillLoad") {
-          const mode = typeof llmContent?.mode === "string" ? llmContent.mode : null;
-          if (skillId && mode) {
-            skillConstraints.push(`${skillId} loaded as ${mode}`);
+          const skillDir = typeof llmContent?.skill_dir === "string" ? llmContent.skill_dir : null;
+          if (skillId && skillDir) {
+            skillConstraints.push(`${skillId} loaded from ${skillDir}`);
           }
         }
         if (toolName === "SkillRun") {

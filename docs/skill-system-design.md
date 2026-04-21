@@ -330,7 +330,7 @@ Skill 不能一次性全量塞进模型上下文。建议按 4 级加载：
 边界：
 
 - `SkillList`：发现 skill
-- `SkillLoad`：按需深读 skill 内容
+- `SkillLoad`：读取完整 `SKILL.md`，并返回 skill 根目录绝对路径
 - 真正执行仍然走现有 `Read / Edit / Write / Bash / Web*`
 
 不建议增加 `SkillExecute`。Skill 不是执行器，而是方法论资产。

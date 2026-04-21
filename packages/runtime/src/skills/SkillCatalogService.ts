@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  SkillContentLoadRequest,
   SkillContentSnapshot,
   SkillDocumentSectionSnapshot,
   SkillLibrarySnapshot,
   SkillListFilterInput,
-  SkillLoadInput,
   SkillResourceEntrySnapshot,
   SkillResourceKind,
   SkillScope,
@@ -672,7 +672,7 @@ export class SkillCatalogService {
     );
   }
 
-  load(workspaceRoot: string | null, input: SkillLoadInput): SkillContentSnapshot | null {
+  load(workspaceRoot: string | null, input: SkillContentLoadRequest): SkillContentSnapshot | null {
     const content = this.ensureContextCache(workspaceRoot).contentBySkillId.get(input.skillId);
     if (!content) {
       return null;

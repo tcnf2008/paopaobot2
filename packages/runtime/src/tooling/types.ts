@@ -4,10 +4,10 @@ import type {
   ActiveSkillSnapshot,
   AppAccessPermission,
   ArtifactKind,
+  SkillContentLoadRequest,
   TaskResolutionSnapshot,
   SkillContentSnapshot,
   SkillListFilterInput,
-  SkillLoadInput,
   SkillSnapshot,
   ToolName,
   TranscriptDisplayPayload
@@ -89,7 +89,7 @@ export type ToolExecutionContext = {
   webFetchService?: WebFetchServiceLike;
   skillUsageStore?: SkillUsageStore;
   listSkills?: (workspaceRoot: string, input?: SkillListFilterInput) => SkillSnapshot[];
-  loadSkill?: (workspaceRoot: string, input: SkillLoadInput) => SkillContentSnapshot | null;
+  loadSkill?: (workspaceRoot: string, input: SkillContentLoadRequest) => SkillContentSnapshot | null;
   runSkillScript?: (input: {
     workspaceRoot: string;
     skillId: string;

@@ -5,9 +5,9 @@ import type {
   BrowserSessionSnapshot,
   SessionCompactionSnapshot,
   SessionSnapshot,
+  SkillContentLoadRequest,
   SkillLoadLevel,
   SkillListFilterInput,
-  SkillLoadInput,
   SkillSelectionCandidateSnapshot,
   SkillSnapshot,
   TaskSnapshot,
@@ -155,7 +155,7 @@ type QueryLoopOptions = {
     candidates: SkillSelectionCandidateSnapshot[];
     autoActivatedSkillIds: string[];
   };
-  loadSkill: (workspaceRoot: string, input: SkillLoadInput) => import("@paopao/shared").SkillContentSnapshot | null;
+  loadSkill: (workspaceRoot: string, input: SkillContentLoadRequest) => import("@paopao/shared").SkillContentSnapshot | null;
   listActiveSkills: (workspaceRoot: string, sessionId: string) => ActiveSkillSnapshot[];
   activateSkill: (input: {
     rootPath: string;

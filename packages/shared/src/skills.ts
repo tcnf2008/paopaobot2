@@ -122,7 +122,8 @@ export type SkillListFilterInput = {
   enabledOnly?: boolean;
 };
 
-export type SkillLoadInput = {
+// Internal content-loading request used by runtime services. Public tool input lives elsewhere.
+export type SkillContentLoadRequest = {
   skillId: string;
   mode: SkillLoadLevel;
   resourcePath?: string;

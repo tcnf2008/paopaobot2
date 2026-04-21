@@ -1,9 +1,9 @@
 import type {
   ActiveSkillSnapshot,
   SkillContentSnapshot,
+  SkillContentLoadRequest,
   SkillLibrarySnapshot,
   SkillListFilterInput,
-  SkillLoadInput,
   SkillLoadLevel,
   SkillScope,
   SkillSectionName,
@@ -83,7 +83,7 @@ export interface SkillCatalogReader {
 }
 
 export interface SkillContentReader {
-  load(workspaceRoot: string | null, input: SkillLoadInput): SkillContentSnapshot | null;
+  load(workspaceRoot: string | null, input: SkillContentLoadRequest): SkillContentSnapshot | null;
 }
 
 export interface SkillUsageReader {

@@ -1,4 +1,4 @@
-import type { SkillContentSnapshot, SkillLoadInput } from "@paopao/shared";
+import type { SkillContentSnapshot, SkillContentLoadRequest } from "@paopao/shared";
 import { type SkillCatalogService } from "./SkillCatalogService.ts";
 import type { SkillLoaderOptions } from "./types.ts";
 
@@ -22,7 +22,7 @@ export class SkillLoader {
     this.maxFullSections = options.maxFullSections ?? 12;
   }
 
-  load(workspaceRoot: string | null, input: SkillLoadInput): SkillContentSnapshot | null {
+  load(workspaceRoot: string | null, input: SkillContentLoadRequest): SkillContentSnapshot | null {
     const content = this.catalogService.load(workspaceRoot, input);
     if (!content) {
       return null;

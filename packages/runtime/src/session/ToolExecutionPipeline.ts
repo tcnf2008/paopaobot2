@@ -163,7 +163,7 @@ type ToolExecutionPipelineOptions = {
   ) => void;
   onTaskUpdated: (workspaceId: string, task: TaskSnapshot) => void;
   listSkills: (workspaceRoot: string, input?: import("@paopao/shared").SkillListFilterInput) => import("@paopao/shared").SkillSnapshot[];
-  loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillLoadInput) => import("@paopao/shared").SkillContentSnapshot | null;
+  loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillContentLoadRequest) => import("@paopao/shared").SkillContentSnapshot | null;
   activateSkill: (input: {
     rootPath: string;
     workspaceId: string;
@@ -580,7 +580,7 @@ export class ToolExecutionPipeline {
         subagentStore: this.options.subagentStore,
         listSkills: (workspaceRoot: string, input?: import("@paopao/shared").SkillListFilterInput) =>
           this.options.listSkills(workspaceRoot, input),
-        loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillLoadInput) =>
+        loadSkill: (workspaceRoot: string, input: import("@paopao/shared").SkillContentLoadRequest) =>
           this.options.loadSkill(workspaceRoot, input),
         activateSkill: this.options.activateSkill,
         recordSkillLoad: this.options.recordSkillLoad,
