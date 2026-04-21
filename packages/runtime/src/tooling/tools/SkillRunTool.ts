@@ -19,7 +19,8 @@ function normalizeArgs(value: unknown): string[] | undefined {
 
 export const SkillRunTool = buildTool({
   name: "SkillRun",
-  description: "受控执行某个 skill 的 scripts/ 目录下脚本资源。",
+  description:
+    "受控执行某个 skill 的 scripts/ 目录下脚本资源。脚本默认在当前 session 的 scratch 目录中执行，并可通过环境变量获取 output/data 目录。",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -74,6 +75,7 @@ export const SkillRunTool = buildTool({
 
     const result = await context.runSkillScript({
       workspaceRoot: context.workspaceRoot,
+      sessionId: context.sessionId,
       skillId: input.skill_id,
       scriptPath: input.script_path,
       args: input.args
@@ -96,6 +98,7 @@ export const SkillRunTool = buildTool({
 
     const rawOutputText = [
       `command: ${result.command}`,
+      `cwd: ${result.cwd}`,
       `exit_code: ${result.exitCode}`,
       result.stdout ? `stdout:\n${result.stdout}` : null,
       result.stderr ? `stderr:\n${result.stderr}` : null
@@ -113,6 +116,7 @@ export const SkillRunTool = buildTool({
         script_path: input.script_path,
         args: input.args ?? [],
         command: result.command,
+        cwd: result.cwd,
         exit_code: result.exitCode,
         stdout: result.stdout,
         stderr: result.stderr

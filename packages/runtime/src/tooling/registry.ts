@@ -33,7 +33,8 @@ import type {
   RuntimeToolAny,
   ToolCallPlan,
   ToolExecutionContext,
-  ToolExecutionOutput
+  ToolExecutionOutput,
+  ToolPathScope
 } from "./types.ts";
 export type { ToolCallPlan } from "./types.ts";
 
@@ -102,12 +103,16 @@ export function createToolPlanFromInput(
   context: {
     workspaceRoot: string;
     accessPermission?: import("@paopao/shared").AppAccessPermission;
-  }
+  } & ToolPathScope
 ): ToolCallPlan {
   const tool = getToolByName(toolName);
   const normalizedInput = tool.normalizeInput(input, {
     workspaceRoot: context.workspaceRoot,
-    accessPermission: context.accessPermission ?? "workspace_only"
+    accessPermission: context.accessPermission ?? "workspace_only",
+    allowedRoots: context.allowedRoots,
+    sessionDataDir: context.sessionDataDir,
+    sessionOutputDir: context.sessionOutputDir,
+    sessionScratchDir: context.sessionScratchDir
   });
 
   return {
@@ -137,7 +142,7 @@ export function planToolPrompt(
   context: {
     workspaceRoot: string;
     accessPermission?: import("@paopao/shared").AppAccessPermission;
-  }
+  } & ToolPathScope
 ): ToolCallPlan | null {
   const command = splitLeadingCommand(prompt);
   if (!command) {
@@ -151,7 +156,11 @@ export function planToolPrompt(
 
   const input = tool.parseCommand(command.argsText, {
     workspaceRoot: context.workspaceRoot,
-    accessPermission: context.accessPermission ?? "workspace_only"
+    accessPermission: context.accessPermission ?? "workspace_only",
+    allowedRoots: context.allowedRoots,
+    sessionDataDir: context.sessionDataDir,
+    sessionOutputDir: context.sessionOutputDir,
+    sessionScratchDir: context.sessionScratchDir
   });
 
   if (!input) {

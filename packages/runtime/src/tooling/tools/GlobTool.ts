@@ -12,7 +12,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules"]);
+const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules", ".paopao"]);
 
 async function listFilesRecursively(root: string): Promise<string[]> {
   const entries = await fs.readdir(root, { withFileTypes: true });
@@ -80,7 +80,7 @@ export const GlobTool = buildTool({
 用法：
 - 当你在读取或编辑前需要先找到候选文件路径时，优先使用 Glob。
 - pattern 接受 ripgrep --glob 语法，例如 '*.ts' 或 '**/*.tsx'。
-- path 可以把搜索根目录缩小到 workspace 的某个子目录。
+- path 可以把搜索根目录缩小到 workspace 或当前 session 目录中的某个子目录。
 - 大型文件列表使用 offset 和 head_limit 分页。`,
   inputSchema: {
     type: "object",
@@ -125,7 +125,8 @@ export const GlobTool = buildTool({
         ? ensurePathInsideWorkspace(
           context.workspaceRoot,
           coerceOptionalString(input.path, "path") ?? "",
-          context.accessPermission
+          context.accessPermission,
+          { allowedRoots: context.allowedRoots }
         )
         : undefined,
       head_limit: coerceOptionalInteger(input.head_limit, "head_limit"),

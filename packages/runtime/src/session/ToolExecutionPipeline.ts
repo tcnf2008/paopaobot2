@@ -24,7 +24,11 @@ import type {
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
 import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
-import { ToolExecutionError, type ToolExecutionOutput } from "../tooling/types.ts";
+import {
+  ToolExecutionError,
+  type SessionWorkingDirectories,
+  type ToolExecutionOutput
+} from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type { ToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
@@ -182,6 +186,7 @@ type ToolExecutionPipelineOptions = {
   }) => ActiveSkillSnapshot | null;
   runSkillScript: (input: {
     workspaceRoot: string;
+    sessionId: string;
     skillId: string;
     scriptPath: string;
     args?: string[];
@@ -190,7 +195,13 @@ type ToolExecutionPipelineOptions = {
     stderr: string;
     exitCode: number;
     command: string;
+    cwd: string;
   }>;
+  getSessionWorkingDirectories: (input: {
+    workspaceRoot: string;
+    sessionId: string;
+    toolWorkspaceRoot?: string;
+  }) => SessionWorkingDirectories;
   getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
   openBrowserPage: (input: {
     workspaceRoot: string;
@@ -549,6 +560,11 @@ export class ToolExecutionPipeline {
       signal?.throwIfAborted();
       const agentType = this.resolveSessionAgentType(workspace, session);
       const toolWorkspaceRoot = this.resolveToolWorkspaceRoot(workspace, session, agentType);
+      const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
+        workspaceRoot: workspace.rootPath,
+        sessionId: session.id,
+        toolWorkspaceRoot
+      });
       if (session.kind === "sidechain") {
         const allowedTools = getAllowedToolsForAgent(agentType);
         if (!allowedTools.has(execution.plan.toolName)) {
@@ -569,6 +585,10 @@ export class ToolExecutionPipeline {
         workspaceRoot: toolWorkspaceRoot,
         workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
+        allowedRoots: sessionWorkingDirectories.allowedRoots,
+        sessionDataDir: sessionWorkingDirectories.sessionDataDir,
+        sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
+        sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
         appSettings: this.options.getAppSettings(),
         sessionId: session.id,
         signal,

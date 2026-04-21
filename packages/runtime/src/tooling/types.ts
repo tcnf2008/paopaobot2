@@ -48,10 +48,24 @@ export type ModelToolDefinition = {
   input_schema: JsonSchema;
 };
 
+export type ToolPathScope = {
+  allowedRoots?: string[];
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
+};
+
+export type SessionWorkingDirectories = {
+  allowedRoots: string[];
+  sessionDataDir: string;
+  sessionOutputDir: string;
+  sessionScratchDir: string;
+};
+
 export type ToolCommandParseContext = {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
-};
+} & ToolPathScope;
 
 export type ToolExecutionContext = {
   workspaceRoot: string;
@@ -92,6 +106,7 @@ export type ToolExecutionContext = {
   loadSkill?: (workspaceRoot: string, input: SkillContentLoadRequest) => SkillContentSnapshot | null;
   runSkillScript?: (input: {
     workspaceRoot: string;
+    sessionId: string;
     skillId: string;
     scriptPath: string;
     args?: string[];
@@ -100,6 +115,7 @@ export type ToolExecutionContext = {
     stderr: string;
     exitCode: number;
     command: string;
+    cwd: string;
   }>;
   getBrowserSession?: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
   openBrowserPage?: (input: {
@@ -180,7 +196,7 @@ export type ToolExecutionContext = {
     filePath: string;
     source: import("@paopao/shared").AttachmentSource;
   }) => import("@paopao/shared").AttachmentAssetSnapshot;
-};
+} & ToolPathScope;
 
 export type ToolValidationResult =
   | {

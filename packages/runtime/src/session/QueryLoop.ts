@@ -50,7 +50,7 @@ import type {
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
 import { createToolPlanFromInput, planToolPrompt } from "../tooling/registry.ts";
-import type { ToolCallPlan } from "../tooling/types.ts";
+import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
@@ -175,6 +175,7 @@ type QueryLoopOptions = {
   }) => ActiveSkillSnapshot | null;
   runSkillScript: (input: {
     workspaceRoot: string;
+    sessionId: string;
     skillId: string;
     scriptPath: string;
     args?: string[];
@@ -183,7 +184,13 @@ type QueryLoopOptions = {
     stderr: string;
     exitCode: number;
     command: string;
+    cwd: string;
   }>;
+  getSessionWorkingDirectories: (input: {
+    workspaceRoot: string;
+    sessionId: string;
+    toolWorkspaceRoot?: string;
+  }) => SessionWorkingDirectories;
   getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
   openBrowserPage: (input: {
     workspaceRoot: string;
@@ -331,6 +338,7 @@ export class QueryLoop {
       activateSkill: options.activateSkill,
       recordSkillLoad: options.recordSkillLoad,
       runSkillScript: options.runSkillScript,
+      getSessionWorkingDirectories: options.getSessionWorkingDirectories,
       getBrowserSession: options.getBrowserSession,
       openBrowserPage: options.openBrowserPage,
       inspectBrowserPage: options.inspectBrowserPage,
@@ -479,9 +487,16 @@ export class QueryLoop {
           agentType
         );
         const appSettings = this.options.getAppSettings();
+        const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
+          workspaceRoot: input.workspace.rootPath,
+          sessionId: refreshedSession.id
+        });
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
           accessPermission: appSettings.accessPermission,
+          sessionDataDir: sessionWorkingDirectories.sessionDataDir,
+          sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
+          sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
           iterationNo: iteration,
           session: refreshedSession,
           activeTask,
@@ -524,6 +539,10 @@ export class QueryLoop {
               prompt,
               workspaceRoot: input.workspace.rootPath,
               accessPermission: appSettings.accessPermission,
+              allowedRoots: sessionWorkingDirectories.allowedRoots,
+              sessionDataDir: sessionWorkingDirectories.sessionDataDir,
+              sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
+              sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
               sessionId: input.sessionId,
               signal: input.signal
             })) {
@@ -579,9 +598,13 @@ export class QueryLoop {
           fallbackPlan:
             iteration === 1
               ? planToolPrompt(input.initialUserPrompt, {
-                workspaceRoot: input.workspace.rootPath,
-                accessPermission: appSettings.accessPermission
-              })
+                  workspaceRoot: input.workspace.rootPath,
+                  accessPermission: appSettings.accessPermission,
+                  allowedRoots: sessionWorkingDirectories.allowedRoots,
+                  sessionDataDir: sessionWorkingDirectories.sessionDataDir,
+                  sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
+                  sessionScratchDir: sessionWorkingDirectories.sessionScratchDir
+                })
               : null,
           lastUserPrompt: input.initialUserPrompt,
           iterationNo: iteration,

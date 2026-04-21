@@ -88,6 +88,7 @@ type BashToolInput = {
   command: string;
   timeout?: number;
   description?: string;
+  cwd_mode?: "workspace_root" | "session_output" | "session_scratch" | "session_data";
   run_in_background?: boolean;
   dangerouslyDisableSandbox?: boolean;
 };
@@ -97,7 +98,11 @@ const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令。
 用法：
 - 当 shell、git、构建、测试或其他命令行操作更适合用终端表达时，使用 Bash。
 - command 应该是你要执行的精确 shell 命令。
-- 命令会以 workspace root 作为当前工作目录执行。
+- 默认会以 workspace root 作为当前工作目录执行。
+- 当命令主要用于生成临时脚本或中间产物时，优先把 cwd_mode 设为 session_scratch。
+- 当命令主要用于落最终交付文件时，优先把 cwd_mode 设为 session_output。
+- 需要访问 runtime sidecar 数据时，才使用 cwd_mode=session_data。
+- Bash 环境中会注入 \`PAOPAO_WORKSPACE_ROOT\`、\`PAOPAO_SESSION_OUTPUT_DIR\`、\`PAOPAO_SESSION_SCRATCH_DIR\`、\`PAOPAO_SESSION_DATA_DIR\`、\`PAOPAO_SESSION_DIR\`。
 - 在 win32 上，这个工具实际通过 PowerShell 执行，而不是通过 GNU bash 执行。
 - 因此在 win32 上只能使用 PowerShell 兼容命令；不要使用 \`find\`, \`head\`, \`tail\`, \`ls -la\`, \`grep\`, \`chmod\` 等 Unix-only 命令或 bash 专属语法。
 - 在 win32 上优先使用 \`Get-ChildItem\`, \`Select-Object\`, \`Where-Object\`, \`Select-String\`, \`Get-Content\`, \`Set-Content\` 等 PowerShell 命令。
@@ -116,6 +121,7 @@ function parseBashCommand(argsText: string): BashToolInput | null {
   const tokens = tokenizeArgs(trimmed);
   let timeout: number | undefined;
   let description: string | undefined;
+  let cwdMode: BashToolInput["cwd_mode"];
   let runInBackground = false;
   let disableSandbox = false;
   let commandStartIndex = 0;
@@ -133,6 +139,11 @@ function parseBashCommand(argsText: string): BashToolInput | null {
     }
     if (token === "--description") {
       description = tokens[commandStartIndex + 1];
+      commandStartIndex += 2;
+      continue;
+    }
+    if (token === "--cwd-mode") {
+      cwdMode = normalizeCwdMode(tokens[commandStartIndex + 1]);
       commandStartIndex += 2;
       continue;
     }
@@ -158,9 +169,31 @@ function parseBashCommand(argsText: string): BashToolInput | null {
     command,
     timeout,
     description,
+    cwd_mode: cwdMode,
     run_in_background: runInBackground || undefined,
     dangerouslyDisableSandbox: disableSandbox || undefined
   };
+}
+
+function normalizeCwdMode(
+  value: unknown
+): BashToolInput["cwd_mode"] | undefined {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+
+  if (
+    value === "workspace_root" ||
+    value === "session_output" ||
+    value === "session_scratch" ||
+    value === "session_data"
+  ) {
+    return value;
+  }
+
+  throw new Error(
+    "cwd_mode must be one of: workspace_root, session_output, session_scratch, session_data."
+  );
 }
 
 function assertSafeBashCommand(command: string): void {
@@ -207,7 +240,7 @@ export const BashTool = buildTool({
       command: {
         type: "string",
         description:
-          "要在 workspace root 中执行的精确 shell 命令。"
+          "要执行的精确 shell 命令。默认在 workspace root 中运行；可通过 cwd_mode 切换到当前 session 的 output/scratch/data 目录。"
       },
       timeout: {
         type: "integer",
@@ -219,6 +252,12 @@ export const BashTool = buildTool({
         type: "string",
         description:
           "用主动语态简短说明该命令要做什么。简单命令保持简洁；当命令本身不易一眼看懂时再填写。"
+      },
+      cwd_mode: {
+        type: "string",
+        enum: ["workspace_root", "session_output", "session_scratch", "session_data"],
+        description:
+          "可选的工作目录模式。默认是 workspace_root；生成临时文件时优先用 session_scratch，落最终交付文件时优先用 session_output。"
       },
       run_in_background: {
         type: "boolean",
@@ -245,6 +284,7 @@ export const BashTool = buildTool({
       command: coerceRequiredString(input.command, "command"),
       timeout: coerceOptionalInteger(input.timeout, "timeout"),
       description: coerceOptionalString(input.description, "description"),
+      cwd_mode: normalizeCwdMode(coerceOptionalString(input.cwd_mode, "cwd_mode")),
       run_in_background: coerceOptionalBoolean(input.run_in_background, "run_in_background"),
       dangerouslyDisableSandbox: coerceOptionalBoolean(
         input.dangerouslyDisableSandbox,
@@ -253,7 +293,8 @@ export const BashTool = buildTool({
     };
   },
   getInputSummary(input): string {
-    return input.description ? `${input.description}: ${input.command}` : input.command;
+    const summary = input.description ? `${input.description}: ${input.command}` : input.command;
+    return input.cwd_mode ? `${summary} [cwd_mode=${input.cwd_mode}]` : summary;
   },
   getStepTitle(input): string {
     return `Run shell command: ${input.command}`;
@@ -272,10 +313,26 @@ export const BashTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
+    const workingDirectory =
+      input.cwd_mode === "session_output"
+        ? context.sessionOutputDir
+        : input.cwd_mode === "session_scratch"
+          ? context.sessionScratchDir
+          : input.cwd_mode === "session_data"
+            ? context.sessionDataDir
+            : context.workspaceRoot;
+    if (!workingDirectory) {
+      throw new Error(`cwd_mode ${input.cwd_mode ?? "workspace_root"} is not available in this session.`);
+    }
+
     assertCommandWithinAccessPolicy(
       input.command,
       context.workspaceRoot,
-      context.accessPermission
+      context.accessPermission,
+      {
+        allowedRoots: context.allowedRoots,
+        resolveRelativeTo: workingDirectory
+      }
     );
     assertSafeBashCommand(input.command);
 
@@ -285,6 +342,23 @@ export const BashTool = buildTool({
 
     let stdout = "";
     let stderr = "";
+    const environment = {
+      ...process.env,
+      PAOPAO_WORKSPACE_ROOT: context.workspaceRoot,
+      ...(context.sessionId ? { PAOPAO_SESSION_ID: context.sessionId } : {}),
+      ...(context.sessionOutputDir
+        ? { PAOPAO_SESSION_OUTPUT_DIR: context.sessionOutputDir }
+        : {}),
+      ...(context.sessionScratchDir
+        ? { PAOPAO_SESSION_SCRATCH_DIR: context.sessionScratchDir }
+        : {}),
+      ...(context.sessionDataDir
+        ? {
+            PAOPAO_SESSION_DATA_DIR: context.sessionDataDir,
+            PAOPAO_SESSION_DIR: context.sessionDataDir
+          }
+        : {})
+    };
 
     if (process.platform === "win32") {
       const shellPath = resolveWindowsShell();
@@ -292,11 +366,12 @@ export const BashTool = buildTool({
         shellPath,
         buildWindowsPowerShellArgs(shellPath, input.command),
         {
-          cwd: context.workspaceRoot,
+          cwd: workingDirectory,
           timeout: input.timeout ?? 15_000,
           maxBuffer: 8 * 1024 * 1024,
           encoding: "utf8",
           windowsHide: true,
+          env: environment,
           signal: context.signal
         }
       );
@@ -304,10 +379,11 @@ export const BashTool = buildTool({
       stderr = result.stderr;
     } else {
       const result = await execAsync(input.command, {
-        cwd: context.workspaceRoot,
+        cwd: workingDirectory,
         timeout: input.timeout ?? 15_000,
         maxBuffer: 8 * 1024 * 1024,
         shell: resolveShell(),
+        env: environment,
         signal: context.signal
       });
       stdout = result.stdout;
@@ -326,6 +402,8 @@ export const BashTool = buildTool({
         stderr: stderr.trimEnd(),
         interrupted: false,
         background_task_id: null,
+        cwd: workingDirectory,
+        cwd_mode: input.cwd_mode ?? "workspace_root",
         dangerously_disable_sandbox: input.dangerouslyDisableSandbox ?? false,
         no_output_expected: false
       },
@@ -334,6 +412,8 @@ export const BashTool = buildTool({
         stderr: null,
         interrupted: false,
         background_task_id: null,
+        cwd: workingDirectory,
+        cwd_mode: input.cwd_mode ?? "workspace_root",
         dangerously_disable_sandbox: input.dangerouslyDisableSandbox ?? false,
         no_output_expected: false,
         persisted_output: {

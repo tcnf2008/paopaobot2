@@ -22,6 +22,18 @@ test("ensurePathInsideWorkspace allows outside paths in full_disk_access mode", 
   );
 });
 
+test("ensurePathInsideWorkspace allows configured session directories in workspace_only mode", () => {
+  const sessionScratchDir = path.resolve("/tmp/paopao/workspaces/ws_test/sessions/session_1/scratchpad");
+  const targetPath = path.join(sessionScratchDir, "artifact.txt");
+
+  assert.equal(
+    ensurePathInsideWorkspace(workspaceRoot, targetPath, "workspace_only", {
+      allowedRoots: [sessionScratchDir]
+    }),
+    targetPath
+  );
+});
+
 test("assertCommandWithinAccessPolicy rejects shell commands that escape the workspace", () => {
   assert.throws(
     () => assertCommandWithinAccessPolicy("cat /tmp/elsewhere/file.txt", workspaceRoot, "workspace_only"),
@@ -32,5 +44,17 @@ test("assertCommandWithinAccessPolicy rejects shell commands that escape the wor
 test("assertCommandWithinAccessPolicy allows shell commands within full disk access", () => {
   assert.doesNotThrow(() =>
     assertCommandWithinAccessPolicy("cat /tmp/elsewhere/file.txt", workspaceRoot, "full_disk_access")
+  );
+});
+
+test("assertCommandWithinAccessPolicy resolves parent traversals from the command cwd", () => {
+  const sessionScratchDir = path.resolve("/tmp/paopao/workspaces/ws_test/sessions/session_1/scratchpad");
+  const commandCwd = path.join(sessionScratchDir, "nested");
+
+  assert.doesNotThrow(() =>
+    assertCommandWithinAccessPolicy("cat ../artifact.txt", workspaceRoot, "workspace_only", {
+      allowedRoots: [sessionScratchDir],
+      resolveRelativeTo: commandCwd
+    })
   );
 });

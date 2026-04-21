@@ -254,6 +254,7 @@ export const EditTool = buildTool({
 
 用法：
 - Edit 使用 Claude Code 风格参数：file_path、old_string、new_string、replace_all。
+- file_path 可以位于 workspace 内，或当前 session 的受控运行目录内。
 - 在当前 session 中，使用 Edit 前必须先完整 Read 该文件。
 - 默认情况下，old_string 必须且只能精确匹配一次。
 - 只有当每一处匹配都应该按同样方式修改时，才设置 replace_all。`,
@@ -292,7 +293,8 @@ export const EditTool = buildTool({
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
         coerceRequiredString(input.file_path, "file_path"),
-        context.accessPermission
+        context.accessPermission,
+        { allowedRoots: context.allowedRoots }
       ),
       old_string: typeof input.old_string === "string" ? input.old_string : "",
       new_string: typeof input.new_string === "string" ? input.new_string : "",

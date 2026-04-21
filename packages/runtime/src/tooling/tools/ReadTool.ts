@@ -26,6 +26,7 @@ const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 
 用法：
 - file_path 必须是绝对路径，不能是相对路径。
+- file_path 可以位于 workspace 内，或当前 session 的受控运行目录内。
 - 默认会从文件开头最多读取 ${DEFAULT_LIMIT} 行。
 - 如果你需要显式读取完整文件，设置 read_all=true，不要自己猜测 limit。
 - 当你已经知道需要哪个区段时，用 offset 和 limit 进行定向读取。
@@ -105,7 +106,8 @@ export const ReadTool = buildTool({
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
         filePathToken,
-        context.accessPermission
+        context.accessPermission,
+        { allowedRoots: context.allowedRoots }
       ),
       offset,
       limit,
@@ -117,7 +119,8 @@ export const ReadTool = buildTool({
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
         coerceRequiredString(input.file_path, "file_path"),
-        context.accessPermission
+        context.accessPermission,
+        { allowedRoots: context.allowedRoots }
       ),
       offset: coerceOptionalInteger(input.offset, "offset"),
       limit: coerceOptionalInteger(input.limit, "limit"),

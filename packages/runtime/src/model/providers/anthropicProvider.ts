@@ -346,6 +346,10 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     return buildQueryTurnDecisionFromToolCalls({
       workspaceRoot: input.workspaceRoot,
       accessPermission: input.accessPermission,
+      allowedRoots: input.allowedRoots,
+      sessionDataDir: input.sessionDataDir,
+      sessionOutputDir: input.sessionOutputDir,
+      sessionScratchDir: input.sessionScratchDir,
       toolCalls,
       assistantText,
       finishReason: mapStopReason(response.parsed.stop_reason),

@@ -18,7 +18,7 @@ export const AttachFileTool = buildTool({
   description: `Publish an existing workspace file as a chat attachment for the user.
 
 Use this after creating or updating a file that should be delivered in the chat UI.
-- file_path must be an absolute path inside the workspace.
+- file_path must be an absolute path inside the workspace or current session directories.
 - The file must already exist.
 - message is an optional short assistant note shown above the attachment card.`,
   inputSchema: {
@@ -48,7 +48,8 @@ Use this after creating or updating a file that should be delivered in the chat 
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
         coerceRequiredString(input.file_path, "file_path"),
-        context.accessPermission
+        context.accessPermission,
+        { allowedRoots: context.allowedRoots }
       ),
       message: coerceOptionalString(input.message, "message")
     };

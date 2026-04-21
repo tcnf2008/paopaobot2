@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 function sanitizeProjectPath(rootPath: string): string {
@@ -75,6 +76,39 @@ export class StorageLayout {
 
   getLegacyWorkspaceSkillsDir(rootPath: string): string {
     return path.join(rootPath, ".paopao", "skills");
+  }
+
+  getWorkspaceRuntimeDir(rootPath: string): string {
+    return path.join(rootPath, ".paopao");
+  }
+
+  getWorkspaceSessionsDir(rootPath: string): string {
+    return path.join(this.getWorkspaceRuntimeDir(rootPath), "sessions");
+  }
+
+  getWorkspaceSessionDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getWorkspaceSessionsDir(rootPath), sessionId);
+  }
+
+  getSessionOutputDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getWorkspaceSessionDir(rootPath, sessionId), "outputs");
+  }
+
+  getWorkspaceTempDir(rootPath: string): string {
+    return path.join(
+      os.tmpdir(),
+      "paopao",
+      "workspaces",
+      this.options.workspaceIdFromRoot(rootPath)
+    );
+  }
+
+  getSessionTempDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getWorkspaceTempDir(rootPath), "sessions", sessionId);
+  }
+
+  getSessionScratchDir(rootPath: string, sessionId: string): string {
+    return path.join(this.getSessionTempDir(rootPath, sessionId), "scratchpad");
   }
 
   getSessionSkillsPath(rootPath: string, sessionId: string): string {

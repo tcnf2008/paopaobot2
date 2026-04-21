@@ -139,18 +139,31 @@ export function splitLeadingCommand(prompt: string): { commandName: string; args
 export function ensurePathInsideWorkspace(
   workspaceRoot: string,
   targetPath: string,
-  accessPermission: AppAccessPermission = "workspace_only"
+  accessPermission: AppAccessPermission = "workspace_only",
+  options: {
+    allowedRoots?: readonly string[];
+    resolveRelativeTo?: string;
+  } = {}
 ): string {
+  const baseRoot = path.resolve(options.resolveRelativeTo ?? workspaceRoot);
   const resolved = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
-    : path.resolve(workspaceRoot, targetPath);
+    : path.resolve(baseRoot, targetPath);
   if (accessPermission === "full_disk_access") {
     return resolved;
   }
-  const relative = path.relative(workspaceRoot, resolved);
 
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error(`Path is outside the workspace: ${targetPath}`);
+  const allowedRoots = [...new Set([
+    path.resolve(workspaceRoot),
+    ...(options.allowedRoots ?? []).map((root) => path.resolve(root))
+  ])];
+  const isAllowed = allowedRoots.some((root) => {
+    const relative = path.relative(root, resolved);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  });
+
+  if (!isAllowed) {
+    throw new Error(`Path is outside the workspace or allowed session directories: ${targetPath}`);
   }
 
   return resolved;
@@ -180,7 +193,11 @@ function collectSuspiciousShellPaths(command: string): string[] {
 export function assertCommandWithinAccessPolicy(
   command: string,
   workspaceRoot: string,
-  accessPermission: AppAccessPermission
+  accessPermission: AppAccessPermission,
+  options: {
+    allowedRoots?: readonly string[];
+    resolveRelativeTo?: string;
+  } = {}
 ): void {
   if (accessPermission === "full_disk_access") {
     return;
@@ -191,7 +208,7 @@ export function assertCommandWithinAccessPolicy(
     const normalizedCandidate = candidate.startsWith("~/")
       ? path.join(process.env.HOME ?? "", candidate.slice(2))
       : candidate;
-    ensurePathInsideWorkspace(workspaceRoot, normalizedCandidate, accessPermission);
+    ensurePathInsideWorkspace(workspaceRoot, normalizedCandidate, accessPermission, options);
   }
 }
 

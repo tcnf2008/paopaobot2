@@ -153,6 +153,12 @@ function parseToolPlans(
   workspaceRoot: string,
   toolCalls: QueryTurnToolCall[],
   accessPermission: AppAccessPermission,
+  toolPathScope: {
+    allowedRoots?: string[];
+    sessionDataDir?: string;
+    sessionOutputDir?: string;
+    sessionScratchDir?: string;
+  },
   finishReason: string | null
 ) {
   const plans: ReturnType<typeof createToolPlanFromInput>[] = [];
@@ -228,9 +234,13 @@ function parseToolPlans(
 
     try {
       const plan = createToolPlanFromInput(toolName as ToolName, parsedArguments, {
-          workspaceRoot,
-          accessPermission
-        });
+        workspaceRoot,
+        accessPermission,
+        allowedRoots: toolPathScope.allowedRoots,
+        sessionDataDir: toolPathScope.sessionDataDir,
+        sessionOutputDir: toolPathScope.sessionOutputDir,
+        sessionScratchDir: toolPathScope.sessionScratchDir
+      });
       plans.push(plan);
       plannedToolCalls.push({
         toolCallIndex: index,
@@ -287,6 +297,10 @@ function mergeTrace(
 export function buildQueryTurnDecisionFromToolCalls(input: {
   workspaceRoot: string;
   accessPermission?: AppAccessPermission;
+  allowedRoots?: string[];
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
   toolCalls: AggregatedToolCall[] | undefined;
   assistantText: string | null;
   finishReason: string | null;
@@ -304,6 +318,12 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
     input.workspaceRoot,
     toolCalls,
     input.accessPermission ?? "workspace_only",
+    {
+      allowedRoots: input.allowedRoots,
+      sessionDataDir: input.sessionDataDir,
+      sessionOutputDir: input.sessionOutputDir,
+      sessionScratchDir: input.sessionScratchDir
+    },
     input.finishReason
   );
   const trace = mergeTrace(
@@ -333,6 +353,10 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
 export function buildQueryTurnDecisionFromToolCall(input: {
   workspaceRoot: string;
   accessPermission?: AppAccessPermission;
+  allowedRoots?: string[];
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
   toolCall: AggregatedToolCall | undefined;
   assistantText: string | null;
   finishReason: string | null;
@@ -342,6 +366,10 @@ export function buildQueryTurnDecisionFromToolCall(input: {
   return buildQueryTurnDecisionFromToolCalls({
     workspaceRoot: input.workspaceRoot,
     accessPermission: input.accessPermission ?? "workspace_only",
+    allowedRoots: input.allowedRoots,
+    sessionDataDir: input.sessionDataDir,
+    sessionOutputDir: input.sessionOutputDir,
+    sessionScratchDir: input.sessionScratchDir,
     toolCalls: input.toolCall ? [input.toolCall] : [],
     assistantText: input.assistantText,
     finishReason: input.finishReason,

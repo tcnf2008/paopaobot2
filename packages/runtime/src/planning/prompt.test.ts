@@ -155,6 +155,32 @@ test("buildQueryTurnPrompt requires real AttachFile delivery before claiming a d
   assert.match(prompt.systemPrompt, /不要把附件交付写成口头承诺/);
 });
 
+test("buildQueryTurnPrompt teaches the session output and scratch directory strategy", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    sessionOutputDir: "/tmp/workspace/.paopao/sessions/session_1/outputs",
+    sessionScratchDir: "/tmp/paopao/workspaces/ws_1/sessions/session_1/scratchpad",
+    sessionDataDir: "/tmp/home/.paopao/projects/workspace/session_1",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Session directory prompt"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  assert.match(prompt.systemPrompt, /Session output dir：\/tmp\/workspace\/\.paopao\/sessions\/session_1\/outputs/);
+  assert.match(prompt.systemPrompt, /Session scratch dir：\/tmp\/paopao\/workspaces\/ws_1\/sessions\/session_1\/scratchpad/);
+  assert.match(prompt.systemPrompt, /Session data dir：\/tmp\/home\/\.paopao\/projects\/workspace\/session_1/);
+  assert.match(prompt.systemPrompt, /最终交付文件默认放在 session output dir/);
+  assert.match(prompt.systemPrompt, /临时脚本和中间产物默认放在 session scratch dir/);
+  assert.match(prompt.systemPrompt, /PAOPAO_SESSION_OUTPUT_DIR/);
+});
+
 test("buildQueryTurnPrompt includes prompt injection and file editing discipline guidance", () => {
   const prompt = buildQueryTurnPrompt({
     workspaceRoot: "/tmp/workspace",

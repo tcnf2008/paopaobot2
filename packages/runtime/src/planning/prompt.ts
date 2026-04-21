@@ -138,6 +138,9 @@ function buildRuntimeContractOverlay(input: {
   toolNames: string[];
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
 }): string {
   const shellPlatformOverlay =
     os.platform() === "win32"
@@ -151,16 +154,36 @@ function buildRuntimeContractOverlay(input: {
   const accessPolicyDescription =
     input.accessPermission === "full_disk_access"
       ? "访问范围：full disk access。只有在任务确实需要时，你才可以读取或修改 workspace root 之外的文件，但仍要严格控制范围，避免无关的系统变更。"
-      : "访问范围：仅限 workspace。文件工具只能访问 workspace root 内的路径，目标指向外部路径的 shell 命令可能会被阻止。";
+      : "访问范围：仅限 workspace + 当前 session 受控目录。文件工具可以访问 workspace root，以及当前 session 的 scratch/data 目录；其它外部路径的 shell 命令可能会被阻止。";
+  const sessionDirectoryStrategy = [
+    input.sessionOutputDir
+      ? `- 最终交付文件默认放在 session output dir：${input.sessionOutputDir}。`
+      : null,
+    input.sessionScratchDir
+      ? `- 临时脚本和中间产物默认放在 session scratch dir：${input.sessionScratchDir}。`
+      : null,
+    input.sessionDataDir
+      ? `- runtime 持久 sidecar 数据位于 session data dir：${input.sessionDataDir}。除非任务明确需要，否则不要把最终交付物放这里。`
+      : null,
+    "- 修改 repo 源码、配置和用户明确点名的项目文件时，仍以 Workspace root 为准。",
+    "- 使用 Bash 或 SkillRun 时，可直接使用环境变量 `PAOPAO_SESSION_OUTPUT_DIR`、`PAOPAO_SESSION_SCRATCH_DIR`、`PAOPAO_SESSION_DATA_DIR`、`PAOPAO_SESSION_DIR`。",
+    "- 如果某个生成流程先在 scratch 目录产出结果，再把最终文件移动到 output 目录后再交付。"
+  ]
+    .filter(Boolean)
+    .join("\n");
   const sections = [
     "# 环境",
     `平台：${os.platform()}`,
     `操作系统版本：${os.platform() === "win32" ? `${os.version()} ${os.release()}` : `${os.type()} ${os.release()}`}`,
     `架构：${os.arch()}`,
     `Workspace root：${input.workspaceRoot}。`,
+    input.sessionOutputDir ? `Session output dir：${input.sessionOutputDir}。` : null,
+    input.sessionScratchDir ? `Session scratch dir：${input.sessionScratchDir}。` : null,
+    input.sessionDataDir ? `Session data dir：${input.sessionDataDir}。` : null,
     accessPolicyDescription,
     "所有文件路径都必须是绝对路径。禁止使用 './file.ts' 这类相对路径。",
     "默认假设本地 workspace 里已经存在相关状态和未完成工作。",
+    sessionDirectoryStrategy ? ["当前 session 目录策略：", sessionDirectoryStrategy].join("\n") : null,
 
     "# 工具策略",
     "- 只要适合任务，就优先使用 Read/Edit/Write/Glob/Grep 这类专用工具，而不是 shell 命令。",
@@ -456,6 +479,11 @@ function buildQuerySystemPrompt(
   toolNames: string[],
   workspaceRoot: string,
   accessPermission: AppAccessPermission,
+  sessionDirectories: {
+    sessionDataDir?: string;
+    sessionOutputDir?: string;
+    sessionScratchDir?: string;
+  },
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
   agentDefinition: AgentDefinition | null
@@ -469,7 +497,10 @@ function buildQuerySystemPrompt(
     buildRuntimeContractOverlay({
       toolNames,
       workspaceRoot,
-      accessPermission
+      accessPermission,
+      sessionDataDir: sessionDirectories.sessionDataDir,
+      sessionOutputDir: sessionDirectories.sessionOutputDir,
+      sessionScratchDir: sessionDirectories.sessionScratchDir
     }),
     buildFileEditingDisciplineOverlay(toolNames),
     buildLargeWriteSafetyOverlay(toolNames),
@@ -514,6 +545,9 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
 export function buildQueryTurnPrompt(input: {
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
   iterationNo: number;
   session: Pick<SessionSnapshot, "kind" | "title">;
   activeTask: TaskSnapshot | null;
@@ -532,6 +566,11 @@ export function buildQueryTurnPrompt(input: {
     availableToolNames,
     input.workspaceRoot,
     input.accessPermission,
+    {
+      sessionDataDir: input.sessionDataDir,
+      sessionOutputDir: input.sessionOutputDir,
+      sessionScratchDir: input.sessionScratchDir
+    },
     input.session,
     input.activeTask,
     input.agentDefinition ?? null

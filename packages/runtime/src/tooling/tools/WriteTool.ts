@@ -174,11 +174,11 @@ function formatReadProgress(readProgress: ReadProgress | null): string {
 
 export const WriteTool = buildTool({
   name: "Write",
-  description: `Write a complete file inside the workspace.
+  description: `Write a complete file inside the workspace or current session directories.
 
 Usage:
 - Use Write when you need to create a new file, or when you intentionally want to replace the full contents of an existing file.
-- file_path must be an absolute path inside the workspace.
+- file_path must be an absolute path inside the workspace, or inside the current session's allowed runtime directories.
 - content must be the complete final contents of the file.
 - Set create_directories when the parent directory does not exist yet.
 - For large outputs, do not send one huge Write payload by default. Write a small valid skeleton first, then use Edit to add the remaining content in smaller steps.
@@ -214,7 +214,8 @@ Usage:
       file_path: ensurePathInsideWorkspace(
         context.workspaceRoot,
         coerceRequiredString(input.file_path, "file_path"),
-        context.accessPermission
+        context.accessPermission,
+        { allowedRoots: context.allowedRoots }
       ),
       content: typeof input.content === "string" ? input.content : "",
       create_directories: coerceOptionalBoolean(input.create_directories, "create_directories")

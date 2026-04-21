@@ -92,6 +92,7 @@ import {
 import { BrowserSessionManager } from "./browser/index.ts";
 import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
+import type { SessionWorkingDirectories } from "./tooling/types.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -215,6 +216,8 @@ export class PaopaoRuntime {
 
   private readonly browserSessionManager: BrowserSessionManager;
 
+  private readonly storageLayout: StorageLayout;
+
   private readonly workspaceRoots = new Map<string, string>();
 
   private readonly workspaceCache = new Map<string, WorkspaceCache>();
@@ -262,6 +265,7 @@ export class PaopaoRuntime {
       skillsRoot,
       workspaceIdFromRoot
     });
+    this.storageLayout = storageLayout;
     this.workspaceRegistryStore = new WorkspaceRegistryStore({
       path: storageLayout.getWorkspaceRegistryPath()
     });
@@ -490,6 +494,7 @@ export class PaopaoRuntime {
         return activeSkill;
       },
       runSkillScript: (input) => this.runSkillScript(input),
+      getSessionWorkingDirectories: (input) => this.getSessionWorkingDirectories(input),
       getBrowserSession: (workspaceRoot, workspaceId, sessionId) =>
         this.browserSessionManager.readSession(workspaceRoot, workspaceId, sessionId),
       openBrowserPage: async (input) => {
@@ -1886,6 +1891,7 @@ export class PaopaoRuntime {
 
   private async runSkillScript(input: {
     workspaceRoot: string;
+    sessionId: string;
     skillId: string;
     scriptPath: string;
     args?: string[];
@@ -1894,6 +1900,7 @@ export class PaopaoRuntime {
     stderr: string;
     exitCode: number;
     command: string;
+    cwd: string;
   }> {
     const skill = this.skillCatalogService.getSkill(input.workspaceRoot, input.skillId);
     if (!skill) {
@@ -1914,6 +1921,11 @@ export class PaopaoRuntime {
 
     const extension = path.extname(script.absolutePath).toLowerCase();
     const args = input.args ?? [];
+    const sessionWorkingDirectories = this.getSessionWorkingDirectories({
+      workspaceRoot: input.workspaceRoot,
+      sessionId: input.sessionId
+    });
+    const cwd = sessionWorkingDirectories.sessionScratchDir;
     let command: string;
     let commandArgs: string[];
 
@@ -1932,10 +1944,15 @@ export class PaopaoRuntime {
 
     try {
       const { stdout, stderr } = await execFileAsync(command, commandArgs, {
-        cwd: input.workspaceRoot,
+        cwd,
         env: {
           ...process.env,
           PAOPAO_WORKSPACE_ROOT: input.workspaceRoot,
+          PAOPAO_SESSION_ID: input.sessionId,
+          PAOPAO_SESSION_OUTPUT_DIR: sessionWorkingDirectories.sessionOutputDir,
+          PAOPAO_SESSION_SCRATCH_DIR: sessionWorkingDirectories.sessionScratchDir,
+          PAOPAO_SESSION_DATA_DIR: sessionWorkingDirectories.sessionDataDir,
+          PAOPAO_SESSION_DIR: sessionWorkingDirectories.sessionDataDir,
           PAOPAO_SKILL_ID: input.skillId
         },
         maxBuffer: 1024 * 1024
@@ -1944,7 +1961,8 @@ export class PaopaoRuntime {
         stdout,
         stderr,
         exitCode: 0,
-        command: [command, ...commandArgs].join(" ")
+        command: [command, ...commandArgs].join(" "),
+        cwd
       };
     } catch (error) {
       const executionError = error as {
@@ -1956,9 +1974,37 @@ export class PaopaoRuntime {
         stdout: executionError.stdout ?? "",
         stderr: executionError.stderr ?? "",
         exitCode: typeof executionError.code === "number" ? executionError.code : 1,
-        command: [command, ...commandArgs].join(" ")
+        command: [command, ...commandArgs].join(" "),
+        cwd
       };
     }
+  }
+
+  private getSessionWorkingDirectories(input: {
+    workspaceRoot: string;
+    sessionId: string;
+    toolWorkspaceRoot?: string;
+  }): SessionWorkingDirectories {
+    const toolWorkspaceRoot = path.resolve(input.toolWorkspaceRoot ?? input.workspaceRoot);
+    const sessionDataDir = path.resolve(
+      this.storageLayout.getSessionDir(input.workspaceRoot, input.sessionId)
+    );
+    const sessionOutputDir = path.resolve(
+      this.storageLayout.getSessionOutputDir(input.workspaceRoot, input.sessionId)
+    );
+    const sessionScratchDir = path.resolve(
+      this.storageLayout.getSessionScratchDir(input.workspaceRoot, input.sessionId)
+    );
+    for (const dirPath of [sessionDataDir, sessionOutputDir, sessionScratchDir]) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+
+    return {
+      allowedRoots: [...new Set([toolWorkspaceRoot, sessionDataDir, sessionScratchDir])],
+      sessionDataDir,
+      sessionOutputDir,
+      sessionScratchDir
+    };
   }
 
   private consumeCancellationRequest(sessionId: string): string | null {

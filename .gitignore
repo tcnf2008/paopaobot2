@@ -14,6 +14,7 @@ __pycache__/
 .agents/skills/
 *.egg-info/
 .vscode/
+.paopao/
 .paopaobot/
 .qoder/
 .trae/

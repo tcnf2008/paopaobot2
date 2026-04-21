@@ -16,7 +16,7 @@ import {
 } from "../common.ts";
 
 const execFileAsync = promisify(execFile);
-const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules"]);
+const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules", ".paopao"]);
 const TYPE_EXTENSION_MAP: Record<string, string[]> = {
   ts: [".ts", ".tsx", ".cts", ".mts"],
   js: [".js", ".jsx", ".cjs", ".mjs"],
@@ -202,7 +202,7 @@ const GREP_TOOL_DESCRIPTION = `基于 ripgrep 的强力搜索工具，用于在 
 用法：
 - 做代码库搜索时，始终优先使用 Grep，而不是通过 Bash 运行 grep 或 rg。
 - pattern 使用兼容 ripgrep 的正则语法。
-- 提供 path 时，必须是 workspace 内的绝对路径。
+- 提供 path 时，必须是 workspace 或当前 session 目录内的绝对路径。
 - 在读取文件前，优先使用 glob 或 type 缩小搜索范围。
 - output_mode 控制结果形态：content 返回匹配行，files_with_matches 只返回匹配文件路径，count 返回匹配数量。
 - 对于大型结果集，用 head_limit 和 offset 做分页。
@@ -336,7 +336,8 @@ export const GrepTool = buildTool({
         input.path = ensurePathInsideWorkspace(
           context.workspaceRoot,
           patternTokens.remaining[index + 1] ?? "",
-          context.accessPermission
+          context.accessPermission,
+          { allowedRoots: context.allowedRoots }
         );
         index += 1;
         continue;
@@ -417,7 +418,8 @@ export const GrepTool = buildTool({
         ? ensurePathInsideWorkspace(
           context.workspaceRoot,
           coerceRequiredString(input.path, "path"),
-          context.accessPermission
+          context.accessPermission,
+          { allowedRoots: context.allowedRoots }
         )
         : undefined,
       glob: coerceOptionalString(input.glob, "glob"),

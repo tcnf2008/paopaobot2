@@ -436,6 +436,8 @@ export class SessionStore {
     const resolvedCompactionPath = this.options.storageLayout.resolveCompactionPath(rootPath, sessionId);
     const sessionMemoryPath = this.options.storageLayout.getSessionMemoryPath(rootPath, sessionId);
     const sessionDir = this.options.storageLayout.getSessionDir(rootPath, sessionId);
+    const workspaceSessionDir = this.options.storageLayout.getWorkspaceSessionDir(rootPath, sessionId);
+    const sessionTempDir = this.options.storageLayout.getSessionTempDir(rootPath, sessionId);
     const legacySessionPath = this.options.storageLayout.getLegacySessionStatePath(rootPath, sessionId);
     const legacyTranscriptPath = this.options.storageLayout.getLegacyTranscriptPath(rootPath, sessionId);
     const legacyCompactionPath = this.options.storageLayout.getLegacyCompactionPath(rootPath, sessionId);
@@ -466,8 +468,10 @@ export class SessionStore {
       }
     }
 
-    if (fs.existsSync(sessionDir)) {
-      fs.rmSync(sessionDir, { recursive: true, force: true });
+    for (const directoryPath of [sessionDir, workspaceSessionDir, sessionTempDir]) {
+      if (fs.existsSync(directoryPath)) {
+        fs.rmSync(directoryPath, { recursive: true, force: true });
+      }
     }
 
     this.writeWorkspaceState(rootPath, {

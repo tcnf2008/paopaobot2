@@ -61,6 +61,31 @@ test("buildQueryTurnDecisionFromToolCall maps a parsed tool call into a tool pla
   });
 });
 
+test("buildQueryTurnDecisionFromToolCall allows session scratch paths when configured", () => {
+  const sessionScratchFile = path.resolve(
+    "/tmp/paopao/workspaces/ws_test/sessions/session_1/scratchpad/output.txt"
+  );
+  const decision = buildQueryTurnDecisionFromToolCall({
+    workspaceRoot,
+    allowedRoots: [path.dirname(sessionScratchFile)],
+    toolCall: {
+      id: "tool_1",
+      type: "function",
+      function: {
+        name: "Read",
+        arguments: JSON.stringify({ file_path: sessionScratchFile })
+      }
+    },
+    assistantText: "Inspecting scratch output",
+    finishReason: "tool_calls",
+    turnLabel: "provider",
+    trace
+  });
+
+  assert.equal(decision.plan?.toolName, "Read");
+  assert.equal((decision.plan?.input as { file_path: string }).file_path, sessionScratchFile);
+});
+
 test("buildQueryTurnDecisionFromToolCall recovers invalid tool argument JSON", () => {
   const decision = buildQueryTurnDecisionFromToolCall({
     workspaceRoot,

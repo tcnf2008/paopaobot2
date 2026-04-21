@@ -134,6 +134,10 @@ export type QueryTurnProviderRequest = {
   prompt: QueryTurnPrompt;
   workspaceRoot: string;
   accessPermission: AppAccessPermission;
+  allowedRoots?: string[];
+  sessionDataDir?: string;
+  sessionOutputDir?: string;
+  sessionScratchDir?: string;
   sessionId?: string | null;
   signal?: AbortSignal;
 };
