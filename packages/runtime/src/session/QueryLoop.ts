@@ -49,7 +49,11 @@ import type {
   SubagentExecutionMode,
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
-import { createToolPlanFromInput, planToolPrompt } from "../tooling/registry.ts";
+import {
+  createToolPlanFromInput,
+  isConcurrentReadOnlyTool,
+  planToolPrompt
+} from "../tooling/registry.ts";
 import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
@@ -1381,7 +1385,48 @@ export class QueryLoop {
       pendingExecutions.push(operation.execution);
     }
 
-    for (const [index, execution] of pendingExecutions.entries()) {
+    for (let index = 0; index < pendingExecutions.length;) {
+      const execution = pendingExecutions[index];
+      if (!execution) {
+        break;
+      }
+
+      const batch = this.collectConcurrentReadOnlyBatch(pendingExecutions, index);
+      if (batch.length > 1) {
+        executedToolNames.push(...batch.map((item) => item.plan.toolName));
+        const outcomes = await Promise.all(
+          batch.map((item) =>
+            this.toolPipeline.executePrepared(
+              workspace,
+              session,
+              item,
+              promptId,
+              signal
+            )
+          )
+        );
+        const failedBatchOffset = outcomes.findIndex((outcome) => outcome !== "success");
+        if (failedBatchOffset !== -1) {
+          const outcome = outcomes[failedBatchOffset] as "requires_action" | "error";
+          for (const skippedExecution of pendingExecutions.slice(index + batch.length)) {
+            this.toolPipeline.skipPreparedExecution(
+              workspace,
+              session,
+              skippedExecution,
+              promptId,
+              outcome
+            );
+          }
+          return {
+            outcome,
+            executedToolNames
+          };
+        }
+
+        index += batch.length;
+        continue;
+      }
+
       executedToolNames.push(execution.plan.toolName);
       const outcome = await this.toolPipeline.executePrepared(
         workspace,
@@ -1391,8 +1436,7 @@ export class QueryLoop {
         signal
       );
       if (outcome !== "success") {
-        const remainingExecutions = pendingExecutions.slice(index + 1);
-        for (const skippedExecution of remainingExecutions) {
+        for (const skippedExecution of pendingExecutions.slice(index + 1)) {
           this.toolPipeline.skipPreparedExecution(
             workspace,
             session,
@@ -1406,12 +1450,35 @@ export class QueryLoop {
           executedToolNames
         };
       }
+
+      index += 1;
     }
 
     return {
       outcome: "success",
       executedToolNames
     };
+  }
+
+  private collectConcurrentReadOnlyBatch(
+    executions: QueryLoopToolExecution[],
+    startIndex: number
+  ): QueryLoopToolExecution[] {
+    const firstExecution = executions[startIndex];
+    if (!firstExecution || !isConcurrentReadOnlyTool(firstExecution.plan.toolName)) {
+      return firstExecution ? [firstExecution] : [];
+    }
+
+    const batch: QueryLoopToolExecution[] = [];
+    for (let index = startIndex; index < executions.length; index += 1) {
+      const execution = executions[index];
+      if (!execution || !isConcurrentReadOnlyTool(execution.plan.toolName)) {
+        break;
+      }
+      batch.push(execution);
+    }
+
+    return batch;
   }
 
   private getActiveTaskForTurn(

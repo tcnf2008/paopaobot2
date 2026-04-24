@@ -189,6 +189,8 @@ function buildRuntimeContractOverlay(input: {
     "- 只要适合任务，就优先使用 Read/Edit/Write/Glob/Grep 这类专用工具，而不是 shell 命令。",
     "- 涉及 git、构建、测试以及其他命令行工作流时，使用 Bash。",
     "- 如果能明显减少往返轮数，可以在同一轮里批量发起彼此独立的工具调用。",
+    "- 对彼此独立的只读调查，优先在同一轮批量调用多个只读工具；runtime 会并行执行可并发的只读工具，例如 Read / Grep / Glob / WebFetch / WebSearch / MemoryRead / MemorySearch / TaskRead / TaskList / SkillList。",
+    "- 不要把会修改状态、有外部副作用、或依赖前一步结果的工具放进同一批，例如 Edit / Write / Bash / Subagent / TaskCreate / TaskUpdate / TaskCancel / SkillLoad / SkillRun / BrowserOpen / BrowserInspect / BrowserAction / BrowserScreenshot。",
     "- 绝不要臆造工具输出。所有判断都必须基于 transcript 状态和真实工具结果。",
     "- 如果工具返回校验或安全错误，要调整方案，而不是重复提交同一个无效调用。",
     "- 一旦决定用工具，不要在普通 assistant 内容里写 'Calling X'、'<arg_key>'、'<arg_value>'、'function.name'、'arguments: {' 这类文本化工具调用旁白。",

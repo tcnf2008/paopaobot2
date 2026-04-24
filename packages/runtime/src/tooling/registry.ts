@@ -97,6 +97,11 @@ export function getToolByName(toolName: ToolName): RuntimeToolAny {
   return tool;
 }
 
+export function isConcurrentReadOnlyTool(toolName: ToolName): boolean {
+  const tool = getToolByName(toolName);
+  return tool.isReadOnly && tool.isConcurrencySafe && !tool.isDestructive;
+}
+
 export function createToolPlanFromInput(
   toolName: ToolName,
   input: Record<string, unknown>,

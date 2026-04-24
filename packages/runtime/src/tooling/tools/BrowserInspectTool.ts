@@ -22,6 +22,7 @@ export const BrowserInspectTool = buildTool({
     properties: {}
   },
   isReadOnly: true,
+  isConcurrencySafe: false,
   parseCommand() {
     return null;
   },

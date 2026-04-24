@@ -2745,6 +2745,150 @@ test("runtime feeds tool planning failures back to the model and skips later too
   assert.equal(fs.readFileSync(targetFile, "utf8"), "recovered");
 });
 
+test("runtime executes consecutive concurrency-safe read-only tools in parallel", async () => {
+  const dataRoot = createTempDir("paopao-data-");
+  const workspaceRoot = createTempDir("paopao-workspace-");
+  const urls = ["https://example.test/a", "https://example.test/b"];
+  let activeFetches = 0;
+  let maxActiveFetches = 0;
+  const fetchedUrls: string[] = [];
+  let turnCount = 0;
+
+  const webFetchService = {
+    getManifest() {
+      return {
+        name: "web.fetch",
+        description: "test web fetch service",
+        provider: "test",
+        input_schema: {},
+        tags: ["test"],
+        session: {
+          mode: "stateless" as const,
+          session_type: null
+        }
+      };
+    },
+    async fetch(input: { url: string }) {
+      activeFetches += 1;
+      maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+      fetchedUrls.push(input.url);
+      await wait(120);
+      activeFetches -= 1;
+      return {
+        data: {
+          url: input.url,
+          final_url: input.url,
+          title: `Page ${input.url.at(-1)}`,
+          excerpt: null,
+          content_markdown: `# Page\n\nFetched ${input.url}`,
+          content_text: `Fetched ${input.url}`,
+          section_titles: [],
+          content_type: "text/html",
+          status_code: 200,
+          word_count: 3
+        },
+        meta: {
+          capability: "web.fetch" as const,
+          provider: "test",
+          duration_ms: 120,
+          fallback_used: false
+        }
+      };
+    }
+  };
+
+  const gateway = new ScriptedGateway(() => {
+    turnCount += 1;
+    if (turnCount === 1) {
+      const plannedToolCalls = urls.map((url, index) => ({
+        toolCallIndex: index,
+        plan: createToolPlanFromInput(
+          "WebFetch",
+          {
+            url,
+            extraction_mode: "article"
+          },
+          { workspaceRoot }
+        )
+      }));
+
+      return {
+        plan: null,
+        plannedToolCalls,
+        turnLabel: "parallel-web-fetches",
+        finishReason: "tool_calls",
+        assistantText: "Fetching both pages.",
+        toolCallId: "tool_fetch_a",
+        toolCalls: urls.map((url, index) => ({
+          id: `tool_fetch_${index}`,
+          name: "WebFetch",
+          argumentsJson: JSON.stringify({
+            url,
+            extraction_mode: "article"
+          })
+        })),
+        trace: {
+          request: {} as any,
+          response: {
+            finishReason: "tool_calls",
+            assistantText: "Fetching both pages.",
+            selectedToolName: "WebFetch",
+            selectedArgumentsJson: null,
+            plannedToolCalls,
+            streamed: false
+          }
+        }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "parallel-fetches-done",
+      finishReason: "stop",
+      assistantText: "Both pages fetched.",
+      toolCallId: null,
+      trace: {
+        request: {} as any,
+        response: {
+          finishReason: "stop",
+          assistantText: "Both pages fetched.",
+          selectedToolName: null,
+          selectedArgumentsJson: null,
+          streamed: false
+        }
+      }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({
+    dataRoot,
+    modelGateway: gateway,
+    webFetchService
+  });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Fetch both pages."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle";
+  });
+
+  const selected = runtime.selectSession({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id
+  });
+  assert.deepEqual(fetchedUrls.sort(), urls);
+  assert.equal(maxActiveFetches, 2);
+  assert.equal(findTranscriptToolMessages(selected.messages, "tool_result", ["WebFetch"]).length, 2);
+});
+
 test("Edit rejects partial Read previews as edit preconditions", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");

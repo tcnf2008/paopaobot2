@@ -130,6 +130,10 @@ test("buildQueryTurnPrompt includes execution workflow and action boundaries", (
   assert.match(prompt.systemPrompt, /# 默认工作流/);
   assert.match(prompt.systemPrompt, /完成实现后默认进入验证阶段/);
   assert.match(prompt.systemPrompt, /只有在验证完成，或验证缺口和原因已经明确说明后，才能宣称任务完成/);
+  assert.match(prompt.systemPrompt, /runtime 会并行执行可并发的只读工具/);
+  assert.match(prompt.systemPrompt, /Read \/ Grep \/ Glob \/ WebFetch \/ WebSearch/);
+  assert.match(prompt.systemPrompt, /不要把会修改状态、有外部副作用、或依赖前一步结果的工具放进同一批/);
+  assert.match(prompt.systemPrompt, /Edit \/ Write \/ Bash \/ Subagent/);
   assert.match(prompt.systemPrompt, /# 动作边界/);
   assert.match(prompt.systemPrompt, /git push \/ force push/);
 });

@@ -22,6 +22,7 @@ export const SkillLoadTool = buildTool({
   },
   maxResultSizeChars: 20_000,
   isReadOnly: true,
+  isConcurrencySafe: false,
   parseCommand() {
     return null;
   },
