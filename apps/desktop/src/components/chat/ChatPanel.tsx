@@ -1681,6 +1681,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
       </div>
 
       <Composer
+        workspaceId={workspaceId}
         sessionId={session?.id ?? null}
         disabled={disabled}
         canCancel={canCancelSession}

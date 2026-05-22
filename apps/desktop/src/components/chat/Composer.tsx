@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import TextareaAutosize from "react-textarea-autosize";
+import { RichTextComposerInput } from "./RichTextComposerInput";
 import type { PendingAttachmentInput } from "@paopao/shared";
 
 type PendingComposerAttachment = {
@@ -12,6 +12,7 @@ type PendingComposerAttachment = {
 };
 
 interface ComposerProps {
+  workspaceId: string | null;
   sessionId: string | null;
   disabled: boolean;
   canCancel?: boolean;
@@ -82,12 +83,46 @@ function formatAttachmentSize(sizeBytes: number): string {
   return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function Composer({ sessionId, disabled, canCancel = false, onSend, onCancel }: ComposerProps) {
+function parseHtmlToText(html: string): string {
+  const temp = document.createElement("div");
+  temp.innerHTML = html;
+
+  const pills = temp.querySelectorAll(".composer-mention-pill");
+  pills.forEach((pill) => {
+    const el = pill as HTMLElement;
+    const type = el.dataset.mentionType;
+    const value = el.dataset.mentionValue;
+    if (type && value) {
+      el.replaceWith(`@${type}:${value}`);
+    } else {
+      el.replaceWith(el.textContent || "");
+    }
+  });
+
+  // Now temp has only text and generic HTML nodes
+  // Extract text while preserving simple newlines from divs and brs
+  let text = "";
+  for (const node of Array.from(temp.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += node.textContent || "";
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement;
+      if (el.nodeName === "DIV" || el.nodeName === "BR" || el.nodeName === "P") {
+        text += "\n" + (el.innerText || el.textContent || "");
+      } else {
+        text += el.innerText || el.textContent || "";
+      }
+    }
+  }
+  return text.trim();
+}
+
+export function Composer({ workspaceId, sessionId, disabled, canCancel = false, onSend, onCancel }: ComposerProps) {
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, PendingComposerAttachment[]>>({});
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [isSending, setIsSending] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const draft = sessionId ? draftsBySession[sessionId] ?? "" : "";
   const attachments = sessionId ? attachmentsBySession[sessionId] ?? [] : [];
@@ -97,7 +132,7 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
       return;
     }
 
-    textareaRef.current?.focus();
+    editorRef.current?.focus();
   }, [disabled, sessionId]);
 
   function setDraft(nextDraft: string | ((previous: string) => string)): void {
@@ -167,26 +202,27 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
 
     setIsSending(true);
     try {
+      const parsedText = parseHtmlToText(draft);
       await onSend(
-        draft,
+        parsedText,
         attachments.map((attachment) => attachment.upload)
       );
       setDraft("");
       setAttachments([]);
     } finally {
       setIsSending(false);
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
     }
   };
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
     const files = Array.from(e.clipboardData.items)
       .filter((item) => item.kind === "file")
       .map((item) => item.getAsFile())
@@ -270,18 +306,17 @@ export function Composer({ sessionId, disabled, canCancel = false, onSend, onCan
         </div>
       ) : null}
 
-      <TextareaAutosize
-        ref={textareaRef}
-        minRows={1}
-        maxRows={10}
-        placeholder="描述一个目标，Enter 发送，Shift+Enter 换行，可选择/拖拽文件，支持粘贴图片"
+      <RichTextComposerInput
+        ref={editorRef}
+        workspaceId={workspaceId ?? ""}
+        placeholder="描述一个目标，Enter 发送，Shift+Enter 换行，可选择/拖拽文件，支持粘贴图片，键入 @ 引用文件或技能"
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(value) => setDraft(value)}
         onKeyDown={handleKeyDown}
         onPaste={(event) => {
           void handlePaste(event);
         }}
-        disabled={disabled || isSending}
+        disabled={disabled || isSending || !workspaceId}
       />
       <div className="composer-footer">
         <div className="composer-hint-row">

@@ -26,6 +26,8 @@ import type {
   DeleteSessionInput,
   ExportSkillInput,
   ImportSkillInput,
+  ListWorkspaceDirectoryInput,
+  ListWorkspaceDirectoryResult,
   OpenWorkspaceResult,
   OpenAttachmentInput,
   ReloadSkillsInput,
@@ -1259,6 +1261,36 @@ export class PaopaoRuntime {
 
   async triggerAutomationNowForApp(input: TriggerAutomationInput): Promise<AutomationRunSnapshot> {
     return await this.triggerAutomationNow(input.automationId);
+  }
+
+  async listWorkspaceDirectoryForApp(input: ListWorkspaceDirectoryInput): Promise<ListWorkspaceDirectoryResult> {
+    const workspaceRoot = this.getOpenWorkspaceRoot(input.workspaceId);
+    if (!workspaceRoot) {
+      throw new Error("Workspace not found or not open.");
+    }
+
+    const targetDir = input.dirPath ? path.join(workspaceRoot, input.dirPath) : workspaceRoot;
+    // Security check: ensure targetDir is within workspaceRoot
+    const relative = path.relative(workspaceRoot, targetDir);
+    if (relative.startsWith("..") && !path.isAbsolute(relative)) {
+      throw new Error("Access denied: Cannot read outside workspace root.");
+    }
+
+    try {
+      const dirents = await fs.promises.readdir(targetDir, { withFileTypes: true });
+      const entries = dirents
+        .filter((dirent) => !dirent.name.startsWith(".git") && !dirent.name.startsWith(".DS_Store"))
+        .map((dirent) => ({
+          name: dirent.name,
+          path: input.dirPath ? path.join(input.dirPath, dirent.name) : dirent.name,
+          isDirectory: dirent.isDirectory()
+        }));
+
+      return { entries };
+    } catch (error) {
+      this.logger.error({ err: error, targetDir }, "Failed to list workspace directory");
+      return { entries: [] };
+    }
   }
 
   async listCapabilityManifests(): Promise<RuntimeCapabilityManifest[]> {

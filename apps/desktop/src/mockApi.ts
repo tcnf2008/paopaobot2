@@ -73,6 +73,9 @@ export const createMockApi = (): DesktopApi => {
     continueSession: async () => {
       throw new Error("Mock continueSession is not implemented");
     },
+    listWorkspaceDirectory: async () => {
+      return { entries: [] };
+    },
     createSession: async () => mockAppState,
     selectSession: async () => mockAppState,
     renameSession: async () => mockAppState,

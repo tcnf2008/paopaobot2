@@ -29,6 +29,7 @@ import type {
   GetAutomationInput,
   ImportSkillInput,
   ListAutomationsInput,
+  ListWorkspaceDirectoryInput,
   OpenAttachmentInput,
   ReloadSkillsInput,
   RenameSessionInput,
@@ -352,6 +353,10 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:automation-trigger-now", (input: TriggerAutomationInput) => {
     return runtime.triggerAutomationNowForApp(input);
+  });
+
+  handleIpc("paopao:workspace-list-directory", (input: ListWorkspaceDirectoryInput) => {
+    return runtime.listWorkspaceDirectoryForApp(input);
   });
 
   handleIpc("paopao:skills-reload", (input: ReloadSkillsInput = {}) => {

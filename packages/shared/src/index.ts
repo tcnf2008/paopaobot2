@@ -830,6 +830,21 @@ export type RuntimeEvent =
       };
     };
 
+export type WorkspaceEntrySnapshot = {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+};
+
+export type ListWorkspaceDirectoryInput = {
+  workspaceId: string;
+  dirPath?: string;
+};
+
+export type ListWorkspaceDirectoryResult = {
+  entries: WorkspaceEntrySnapshot[];
+};
+
 export interface DesktopApi {
   bootstrapApp(): Promise<AppStateSnapshot>;
   openWorkspace(rootPath?: string): Promise<AppStateSnapshot | null>;
@@ -860,6 +875,7 @@ export interface DesktopApi {
   reloadSkills(input?: ReloadSkillsInput): Promise<AppStateSnapshot>;
   importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
   exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;
+  listWorkspaceDirectory(input: ListWorkspaceDirectoryInput): Promise<ListWorkspaceDirectoryResult>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

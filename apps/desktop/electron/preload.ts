@@ -5,6 +5,7 @@ import type {
   DesktopApi,
   ExportSkillInput,
   ImportSkillInput,
+  ListWorkspaceDirectoryInput,
   OpenAttachmentInput,
   ReloadSkillsInput,
   RenameSessionInput,
@@ -92,6 +93,9 @@ const api: DesktopApi = {
   },
   triggerAutomationNow(input) {
     return ipcRenderer.invoke("paopao:automation-trigger-now", input);
+  },
+  listWorkspaceDirectory(input: ListWorkspaceDirectoryInput) {
+    return ipcRenderer.invoke("paopao:workspace-list-directory", input);
   },
   reloadSkills(input: ReloadSkillsInput = {}) {
     return ipcRenderer.invoke("paopao:skills-reload", input);

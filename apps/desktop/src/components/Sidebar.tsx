@@ -598,47 +598,28 @@ export function Sidebar({
     <aside className="sidebar">
       <div className="sidebar-header">
         <div className="eyebrow">泡泡Bot</div>
-        <div className="sidebar-header-actions">
-          <button className="icon-button mini-action" onClick={onOpenSkillsLibrary} title="技能库">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            </svg>
-          </button>
-          <button className="icon-button mini-action" onClick={onOpenSettings} title="设置">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8.91 4.6H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.36.49.79.83 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72.17-1.15.51-1.51 1z" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div className="sidebar-toolbar">
-        <button
-          className="primary-button sidebar-open-button"
-          onClick={() => void actions.openWorkspace()}
-          disabled={!!busyLabel}
-        >
-          打开工作区
-        </button>
-        <button
-          className={`secondary-button sidebar-nav-button ${isAutomationView ? "active" : ""}`}
-          onClick={onOpenAutomation}
-        >
-          自动化
-        </button>
-        {busyLabel ? <div className="sidebar-banner">{busyLabel}</div> : null}
-        {errorText ? <div className="error-text sidebar-error">{errorText}</div> : null}
       </div>
 
       <div className="sessions-section">
         <div className="section-header">
-          <div className="section-label">工作区</div>
-          <div className="sidebar-summary">
-            {sidebar.groups.length} 个项目 · {sidebar.groups.reduce((sum, group) => sum + group.sessions.length, 0)} 个会话
+          <div className="section-header-left">
+            <div className="section-title">工作区</div>
           </div>
+          <button
+            className="icon-button mini-action section-header-add-btn"
+            onClick={() => void actions.openWorkspace()}
+            disabled={!!busyLabel}
+            title="打开工作区"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path d="M12 5v14" />
+              <path d="M5 12h14" />
+            </svg>
+          </button>
         </div>
+
+        {busyLabel ? <div className="sidebar-banner">{busyLabel}</div> : null}
+        {errorText ? <div className="error-text sidebar-error">{errorText}</div> : null}
 
         {sidebar.groups.length === 0 ? (
           <div className="workspace-placeholder">还没有打开的工作区。</div>
@@ -721,6 +702,41 @@ export function Sidebar({
             </DragOverlay>
           </DndContext>
         )}
+      </div>
+
+      <div className="sidebar-footer">
+        <button
+          className={`footer-action-item ${isAutomationView ? "active" : ""}`}
+          onClick={onOpenAutomation}
+          title="自动化"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+          <span>自动化</span>
+        </button>
+        <button
+          className="footer-action-item"
+          onClick={onOpenSkillsLibrary}
+          title="技能库"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+          </svg>
+          <span>技能库</span>
+        </button>
+        <button
+          className="footer-action-item"
+          onClick={onOpenSettings}
+          title="设置"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 8.91 4.6H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.36.49.79.83 1.51 1H21a2 2 0 1 1 0 4h-.09c-.72.17-1.15.51-1.51 1z" />
+          </svg>
+          <span>设置</span>
+        </button>
       </div>
     </aside>
   );
