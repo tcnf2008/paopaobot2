@@ -2320,9 +2320,17 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 0 18px 18px;
+  padding: 12px 14px;
   width: 100%;
-  transition: transform 0.18s ease;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-lg);
+  transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.composer:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.06);
 }
 
 .composer-dragging {
@@ -3925,14 +3933,20 @@ textarea {
 }
 
 .composer-rich-input {
-  background-color: transparent;
+  background-color: rgba(2, 6, 23, 0.25);
   color: var(--text-primary);
   font-family: inherit;
   font-size: 14px;
   line-height: 1.5;
   border: none;
+  border-radius: var(--radius-md);
   resize: none;
   cursor: text;
+  transition: background-color 0.2s ease;
+}
+
+.composer-rich-input:focus {
+  background-color: rgba(2, 6, 23, 0.35);
 }
 .composer-rich-input:empty:before {
   content: attr(placeholder);
