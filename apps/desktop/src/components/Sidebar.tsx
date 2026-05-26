@@ -28,7 +28,8 @@ import {
 
 type SidebarProps = {
   onOpenSettings: () => void;
-  onOpenSkillsLibrary: () => void;
+  onOpenSkills: () => void;
+  isSkillsView: boolean;
   onOpenAutomation: () => void;
   isAutomationView: boolean;
   onOpenChatView: () => void;
@@ -495,7 +496,8 @@ function WorkspaceGroupItem({
 
 export function Sidebar({
   onOpenSettings,
-  onOpenSkillsLibrary,
+  onOpenSkills,
+  isSkillsView,
   onOpenAutomation,
   isAutomationView,
   onOpenChatView
@@ -716,8 +718,8 @@ export function Sidebar({
           <span>自动化</span>
         </button>
         <button
-          className="footer-action-item"
-          onClick={onOpenSkillsLibrary}
+          className={`footer-action-item ${isSkillsView ? "active" : ""}`}
+          onClick={onOpenSkills}
           title="技能库"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

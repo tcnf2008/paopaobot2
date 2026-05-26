@@ -2,9 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { SkillScope, SkillSnapshot } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
-type SkillsLibraryProps = {
-  onClose: () => void;
-};
+type SkillsLibraryProps = Record<string, never>;
 
 type SkillFilter = "all" | SkillScope;
 
@@ -86,7 +84,7 @@ function formatSkillScope(scope: SkillScope): string {
   }
 }
 
-export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
+export function SkillsLibrary(_props: SkillsLibraryProps) {
   const workspace = usePaopaoSelector((state) => state.workspace);
   const busyLabel = usePaopaoSelector((state) => state.busyLabel);
   const skillLibrary = usePaopaoSelector((state) => state.skillLibrary);
@@ -126,29 +124,16 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
     null;
 
   return (
-    <div className="skills-library-backdrop" role="presentation" onClick={onClose}>
-      <section
-        className="skills-library-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="skills-library-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="skills-library-header">
-          <div>
-            <div className="eyebrow">技能目录</div>
-            <h2 id="skills-library-title">技能库</h2>
-            <p className="skills-library-copy">
-              查看全局技能和内置技能。
-            </p>
-          </div>
-          <button className="icon-button" type="button" aria-label="关闭技能库" onClick={onClose}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
+    <section className="panel skills-library-panel">
+      <div className="skills-library-header">
+        <div>
+          <div className="eyebrow">技能目录</div>
+          <h2 id="skills-library-title">技能库</h2>
+          <p className="skills-library-copy">
+            查看全局技能和内置技能。
+          </p>
         </div>
+      </div>
 
         <div className="skills-library-toolbar">
           <input
@@ -354,9 +339,8 @@ export function SkillsLibrary({ onClose }: SkillsLibraryProps) {
                 <p>左侧列表会展示全局可用的技能，详情区展示它的使用时机和附加资源。</p>
               </div>
             )}
-          </div>
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }

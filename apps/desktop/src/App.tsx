@@ -68,9 +68,8 @@ export function App() {
   const actions = usePaopaoActions();
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isSkillsLibraryOpen, setIsSkillsLibraryOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const [activeView, setActiveView] = useState<"chat" | "automation">("chat");
+  const [activeView, setActiveView] = useState<"chat" | "automation" | "skills">("chat");
 
   useEffect(() => {
     if (errorText) {
@@ -111,16 +110,12 @@ export function App() {
           setIsCommandPaletteOpen(false);
           return;
         }
-
-        if (isSkillsLibraryOpen) {
-          setIsSkillsLibraryOpen(false);
-        }
       }
     };
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [actions, isCommandPaletteOpen, isSkillsLibraryOpen, needsOnboarding, isStartupReady, workspaceId]);
+  }, [actions, isCommandPaletteOpen, needsOnboarding, isStartupReady, workspaceId]);
 
   if (!isStartupReady) {
     return (
@@ -152,7 +147,8 @@ export function App() {
       <div className={`app-shell ${!isSidebarOpen ? "sidebar-closed" : ""}`}>
         <Sidebar
           onOpenSettings={() => setIsSettingsOpen(true)}
-          onOpenSkillsLibrary={() => setIsSkillsLibraryOpen(true)}
+          onOpenSkills={() => setActiveView("skills")}
+          isSkillsView={activeView === "skills"}
           onOpenAutomation={() => setActiveView("automation")}
           isAutomationView={activeView === "automation"}
           onOpenChatView={() => setActiveView("chat")}
@@ -175,6 +171,19 @@ export function App() {
                       setActiveView("chat");
                     }}
                   />
+                </Suspense>
+              </ErrorBoundary>
+            ) : activeView === "skills" ? (
+              <ErrorBoundary fallbackName="技能库">
+                <Suspense
+                  fallback={
+                    <PanelLoadingFallback
+                      title="正在加载技能库"
+                      copy="先载入技能目录和索引信息，再展示技能详情。"
+                    />
+                  }
+                >
+                  <SkillsLibrary />
                 </Suspense>
               </ErrorBoundary>
             ) : (
@@ -220,18 +229,13 @@ export function App() {
       </div>
 
       {isSettingsOpen ? <SettingsPanel onClose={() => setIsSettingsOpen(false)} /> : null}
-      {isSkillsLibraryOpen ? (
-        <Suspense fallback={null}>
-          <SkillsLibrary onClose={() => setIsSkillsLibraryOpen(false)} />
-        </Suspense>
-      ) : null}
       {isCommandPaletteOpen ? (
         <Suspense fallback={null}>
           <CommandPalette
             isOpen={isCommandPaletteOpen}
             onClose={() => setIsCommandPaletteOpen(false)}
             onOpenSettings={() => setIsSettingsOpen(true)}
-            onOpenSkillsLibrary={() => setIsSkillsLibraryOpen(true)}
+            onOpenSkillsLibrary={() => setActiveView("skills")}
           />
         </Suspense>
       ) : null}
