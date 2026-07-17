@@ -5,6 +5,7 @@ import { writeJsonAtomic } from "./taskStoreUtils.ts";
 
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+const DEFAULT_MAX_TOOL_ITERATIONS = 1_000;
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -28,6 +29,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   llmModel: process.env.PAOPAO_LLM_MODEL?.trim() || "",
   llmContextWindowTokens: parsePositiveInt(process.env.PAOPAO_LLM_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW_TOKENS),
   llmMaxOutputTokens: parsePositiveInt(process.env.PAOPAO_LLM_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
+  maxToolIterations: DEFAULT_MAX_TOOL_ITERATIONS,
   isTaskPanelCollapsed: false
 };
 
@@ -64,6 +66,10 @@ export class AppSettingsStore {
           parsed.llmMaxOutputTokens,
           defaultSettings.llmMaxOutputTokens
         ),
+        maxToolIterations: coercePositiveInt(
+          parsed.maxToolIterations,
+          defaultSettings.maxToolIterations
+        ),
         isTaskPanelCollapsed:
           typeof parsed.isTaskPanelCollapsed === "boolean"
             ? parsed.isTaskPanelCollapsed
@@ -90,6 +96,7 @@ export class AppSettingsStore {
       llmModel: coerceNonEmptyString(input.llmModel, current.llmModel),
       llmContextWindowTokens: coercePositiveInt(input.llmContextWindowTokens, current.llmContextWindowTokens),
       llmMaxOutputTokens: coercePositiveInt(input.llmMaxOutputTokens, current.llmMaxOutputTokens),
+      maxToolIterations: coercePositiveInt(input.maxToolIterations, current.maxToolIterations),
       isTaskPanelCollapsed:
         typeof input.isTaskPanelCollapsed === "boolean"
           ? input.isTaskPanelCollapsed

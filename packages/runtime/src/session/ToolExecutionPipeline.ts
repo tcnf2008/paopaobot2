@@ -438,47 +438,6 @@ export class ToolExecutionPipeline {
     return repaired;
   }
 
-  async executeMany(
-    workspace: WorkspaceSnapshot,
-    session: SessionSnapshot,
-    executions: QueryLoopToolExecution[],
-    promptId: string | null,
-    signal?: AbortSignal
-  ): Promise<"success" | "requires_action" | "error"> {
-    for (const [index, execution] of executions.entries()) {
-      const preparedExecution =
-        index === 0 ? execution : { ...execution, assistantText: null };
-      await this.appendToolUse(
-        workspace,
-        session,
-        preparedExecution,
-        promptId
-      );
-      const outcome = await this.executePrepared(
-        workspace,
-        session,
-        preparedExecution,
-        promptId,
-        signal
-      );
-      if (outcome !== "success") {
-        const remainingExecutions = executions.slice(index + 1);
-        for (const skippedExecution of remainingExecutions) {
-          this.skipPreparedExecution(
-            workspace,
-            session,
-            { ...skippedExecution, assistantText: null },
-            promptId,
-            outcome
-          );
-        }
-        return outcome;
-      }
-    }
-
-    return "success";
-  }
-
   appendToolUse(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
@@ -537,17 +496,6 @@ export class ToolExecutionPipeline {
     return toolUseMessage;
   }
 
-  async execute(
-    workspace: WorkspaceSnapshot,
-    session: SessionSnapshot,
-    execution: QueryLoopToolExecution,
-    promptId: string | null,
-    signal?: AbortSignal
-  ): Promise<"success" | "requires_action" | "error"> {
-    this.appendToolUse(workspace, session, execution, promptId);
-    return this.executePrepared(workspace, session, execution, promptId, signal);
-  }
-
   async executePrepared(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
@@ -558,8 +506,7 @@ export class ToolExecutionPipeline {
     const startedAt = Date.now();
     try {
       signal?.throwIfAborted();
-      const agentType = this.resolveSessionAgentType(workspace, session);
-      const toolWorkspaceRoot = this.resolveToolWorkspaceRoot(workspace, session, agentType);
+      const { agentType, toolWorkspaceRoot } = this.resolveSidechainContext(workspace, session);
       const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
         workspaceRoot: workspace.rootPath,
         sessionId: session.id,
@@ -581,6 +528,11 @@ export class ToolExecutionPipeline {
         }
       }
 
+      // transcriptMessages is only consumed by Edit/Write (to check "must read
+      // before edit"). Loading the full transcript for every tool execution is
+      // wasteful -- load it lazily on first access instead.
+      const transcriptStore = this.options.transcriptStore;
+      let transcriptMessagesCache: TranscriptMessageSnapshot[] | undefined;
       const executionContext = {
         workspaceRoot: toolWorkspaceRoot,
         workspaceId: workspace.id,
@@ -616,10 +568,15 @@ export class ToolExecutionPipeline {
         listTasks: this.options.listTasks,
         updateTask: this.options.updateTask,
         attachFile: this.options.attachFile,
-        transcriptMessages: this.options.transcriptStore.listMessages(
-          workspace.rootPath,
-          session.id
-        )
+        get transcriptMessages(): TranscriptMessageSnapshot[] | undefined {
+          if (!transcriptMessagesCache) {
+            transcriptMessagesCache = transcriptStore.listMessages(
+              workspace.rootPath,
+              session.id
+            );
+          }
+          return transcriptMessagesCache;
+        }
       };
       const tool = getToolByName(execution.plan.toolName);
       const validation = await tool.validateInput?.(execution.plan.input, executionContext);
@@ -977,30 +934,26 @@ export class ToolExecutionPipeline {
     };
   }
 
-  private resolveSessionAgentType(workspace: WorkspaceSnapshot, session: SessionSnapshot): string {
-    if (session.kind !== "sidechain") {
-      return "primary";
-    }
-
-    const metadata = session.parentSessionId
-      ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
-      : null;
-    return getAgentDefinition(metadata?.agentType).agentType;
-  }
-
-  private resolveToolWorkspaceRoot(
+  private resolveSidechainContext(
     workspace: WorkspaceSnapshot,
-    session: SessionSnapshot,
-    agentType: string
-  ): string {
-    if (session.kind !== "sidechain" || agentType !== "memory-extractor") {
-      return workspace.rootPath;
+    session: SessionSnapshot
+  ): { agentType: string; toolWorkspaceRoot: string } {
+    if (session.kind !== "sidechain") {
+      return { agentType: "primary", toolWorkspaceRoot: workspace.rootPath };
     }
 
+    // Read the sidechain metadata once and derive both the agent type and the
+    // tool workspace root from it (previously these were two separate methods
+    // that each called readMetadata).
     const metadata = session.parentSessionId
       ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
       : null;
-    return metadata?.memoryExtraction?.memoryRoot ?? workspace.rootPath;
+    const agentType = getAgentDefinition(metadata?.agentType).agentType;
+    const toolWorkspaceRoot =
+      agentType === "memory-extractor"
+        ? (metadata?.memoryExtraction?.memoryRoot ?? workspace.rootPath)
+        : workspace.rootPath;
+    return { agentType, toolWorkspaceRoot };
   }
 
   private appendMessage(

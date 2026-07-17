@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getTranscriptMessageMetadata, getTranscriptToolName } from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -12,6 +11,7 @@ import {
   coerceOptionalBoolean,
   coerceRequiredString,
   ensurePathInsideWorkspace,
+  findLatestReadSnapshot,
   truncatePreview
 } from "../common.ts";
 
@@ -19,15 +19,6 @@ type WriteToolInput = {
   file_path: string;
   content: string;
   create_directories?: boolean;
-};
-
-type ReadFilePayload = {
-  file_path?: unknown;
-  start_line?: unknown;
-  num_lines?: unknown;
-  total_lines?: unknown;
-  read_mode?: unknown;
-  is_full_file?: unknown;
 };
 
 type ReadProgress = {
@@ -41,126 +32,35 @@ function findLatestFullRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
 ): boolean {
-  if (!messages) {
-    return false;
-  }
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message.kind !== "tool_result" ||
-      getTranscriptToolName(message) !== "Read"
-    ) {
-      continue;
-    }
-
-    const llmContent =
-      getTranscriptMessageMetadata(message)?.llmContent &&
-      typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
-        ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
-        : null;
-    const readFile = llmContent?.file;
-    if (!readFile || typeof readFile !== "object") {
-      continue;
-    }
-
-    const fileRecord = readFile as ReadFilePayload;
-    if (fileRecord.file_path !== filePath) {
-      continue;
-    }
-
-    const startLine =
-      typeof fileRecord.start_line === "number"
-        ? fileRecord.start_line
-        : Number(fileRecord.start_line);
-    const numLines =
-      typeof fileRecord.num_lines === "number"
-        ? fileRecord.num_lines
-        : Number(fileRecord.num_lines);
-    const totalLines =
-      typeof fileRecord.total_lines === "number"
-        ? fileRecord.total_lines
-        : Number(fileRecord.total_lines);
-
-    if (fileRecord.is_full_file === true || fileRecord.read_mode === "full_file") {
-      return true;
-    }
-
-    if (
-      startLine === 0 &&
-      Number.isFinite(numLines) &&
-      Number.isFinite(totalLines) &&
-      numLines === totalLines
-    ) {
-      return true;
-    }
-  }
-
-  return false;
+  // WriteTool's full-read check is intentionally looser than EditTool's: a
+  // read also counts as full when startLine/numLines/totalLines imply it, even
+  // if an explicit is_full_file/read_mode flag says otherwise. The predicate
+  // below preserves that behavior on top of the shared scan.
+  return (
+    findLatestReadSnapshot(messages, filePath, (_fileRecord, fields) =>
+      fields.isFullFile ||
+      (fields.startLine === 0 &&
+        Number.isFinite(fields.numLines) &&
+        Number.isFinite(fields.totalLines) &&
+        fields.numLines === fields.totalLines)
+    ) !== null
+  );
 }
 
 function findLatestRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
 ): ReadProgress | null {
-  if (!messages) {
+  const snapshot = findLatestReadSnapshot(messages, filePath);
+  if (!snapshot) {
     return null;
   }
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message.kind !== "tool_result" ||
-      getTranscriptToolName(message) !== "Read"
-    ) {
-      continue;
-    }
-
-    const llmContent =
-      getTranscriptMessageMetadata(message)?.llmContent &&
-      typeof getTranscriptMessageMetadata(message)?.llmContent === "object"
-        ? (getTranscriptMessageMetadata(message)?.llmContent as Record<string, unknown>)
-        : null;
-    const readFile = llmContent?.file;
-    if (!readFile || typeof readFile !== "object") {
-      continue;
-    }
-
-    const fileRecord = readFile as ReadFilePayload;
-    if (fileRecord.file_path !== filePath) {
-      continue;
-    }
-
-    const startLine =
-      typeof fileRecord.start_line === "number"
-        ? fileRecord.start_line
-        : Number(fileRecord.start_line);
-    const numLines =
-      typeof fileRecord.num_lines === "number"
-        ? fileRecord.num_lines
-        : Number(fileRecord.num_lines);
-    const totalLines =
-      typeof fileRecord.total_lines === "number"
-        ? fileRecord.total_lines
-        : Number(fileRecord.total_lines);
-    const hasExplicitReadMode =
-      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
-    const isFullFile = hasExplicitReadMode
-      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
-      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
-
-    return {
-      numLines: Number.isFinite(numLines) ? numLines : 0,
-      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
-      startLine: Number.isFinite(startLine) ? startLine : 0,
-      readMode:
-        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
-          ? fileRecord.read_mode
-          : (isFullFile ? "full_file" : "unknown")
-    };
-  }
-
-  return null;
+  return {
+    numLines: snapshot.numLines,
+    totalLines: snapshot.totalLines,
+    startLine: snapshot.startLine,
+    readMode: snapshot.readMode
+  };
 }
 
 function formatReadProgress(readProgress: ReadProgress | null): string {
@@ -189,15 +89,15 @@ Usage:
     properties: {
       file_path: {
         type: "string",
-        description: "workspace 鍐呯洰鏍囨枃浠剁殑缁濆璺緞銆?"
+        description: "workspace 内目标文件的绝对路径。"
       },
       content: {
         type: "string",
-        description: "鏂囦欢鏈€缁堢殑瀹屾暣鍐呭銆?"
+        description: "文件最终的完整内容。"
       },
       create_directories: {
         type: "boolean",
-        description: "鏄惁鍒涘缓缂哄け鐨勭埗鐩綍銆?"
+        description: "是否创建缺失的父目录。"
       }
     },
     required: ["file_path", "content"]

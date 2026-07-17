@@ -863,7 +863,6 @@ function buildRenderItems(
       ["resuming", "querying_model", "executing_tool", "compacting", "retrying"].includes(
         sessionStatus ?? ""
       ) &&
-      pendingTurn.finalMessage === null &&
       pendingTurn.userMessage.id ===
         messages.filter((message) => message.role === "user" && message.kind === "text").at(-1)?.id;
 
@@ -873,7 +872,7 @@ function buildRenderItems(
       message: pendingTurn.userMessage
     });
 
-    if (pendingTurn.processMessages.length > 0 || pendingTurn.finalMessage) {
+    if (pendingTurn.processMessages.length > 0 || pendingTurn.finalMessage || isRunning) {
       items.push({
         type: "turn",
         key: `turn-${pendingTurn.turnId}`,
@@ -941,6 +940,81 @@ function buildRenderItems(
   flushPendingTurn();
   return items;
 }
+
+const ThoughtSandbox = React.memo(function ThoughtSandbox({
+  content,
+  isRunning
+}: {
+  content: string;
+  isRunning: boolean;
+}) {
+  const [isUserExpanded, setIsUserExpanded] = useState(false);
+  const textRef = useRef<HTMLDivElement>(null);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+
+  useEffect(() => {
+    if (textRef.current && !isRunning) {
+      setIsOverflowing(textRef.current.scrollHeight > 110);
+    } else {
+      setIsOverflowing(false);
+    }
+  }, [content, isRunning]);
+
+  const normalizedText = content.trim();
+  if (!normalizedText) {
+    return null;
+  }
+
+  if (isRunning) {
+    return (
+      <article className="execution-process-line thought-live">
+        <div className="execution-process-text">{normalizedText}</div>
+      </article>
+    );
+  }
+
+  const showCollapsed = !isUserExpanded && isOverflowing;
+
+  return (
+    <article
+      className={`thought-sandbox-container ${
+        showCollapsed ? "thought-sandbox-collapsed" : ""
+      }`}
+    >
+      <div className="thought-collapsed">
+        <div ref={textRef} className="execution-process-text">
+          {normalizedText}
+        </div>
+      </div>
+      {showCollapsed ? (
+        <div className="thought-sandbox-fade-overlay">
+          <button
+            type="button"
+            className="thought-sandbox-expand-btn"
+            onClick={() => setIsUserExpanded(true)}
+          >
+            展开内心独白 (共 {normalizedText.length} 字)
+          </button>
+        </div>
+      ) : null}
+      {isUserExpanded && isOverflowing ? (
+        <div style={{ display: "flex", justifyContent: "center", marginTop: "8px" }}>
+          <button
+            type="button"
+            className="thought-sandbox-expand-btn"
+            onClick={() => setIsUserExpanded(false)}
+            style={{
+              background: "rgba(15, 23, 42, 0.4)",
+              border: "1px solid rgba(255, 255, 255, 0.04)"
+            }}
+          >
+            收起内心独白
+          </button>
+        </div>
+      ) : null}
+    </article>
+  );
+});
 
 const MessageCard = React.memo(function MessageCard({
   message,
@@ -1119,6 +1193,8 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date().toISOString());
+
   const renderItems = useMemo<PreparedRenderItem[]>(() => {
     return buildRenderItems(messages, session?.status).map((item) =>
       item.type === "turn"
@@ -1129,6 +1205,24 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         : item
     );
   }, [messages, session?.status]);
+
+  const hasRunningTurn = useMemo(() => renderItems.some((item) => item.type === "turn" && item.isRunning), [renderItems]);
+
+  useEffect(() => {
+    if (!hasRunningTurn) {
+      return;
+    }
+
+    setNow(new Date().toISOString());
+    const interval = setInterval(() => {
+      setNow(new Date().toISOString());
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+    };
+  }, [hasRunningTurn]);
+
   const contextUsage = useMemo(() => {
     if (session?.contextUsage) {
       return session.contextUsage;
@@ -1325,7 +1419,6 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     if (!session?.id) {
       return;
     }
-
     try {
       await navigator.clipboard.writeText(session.id);
       setCopiedSessionId(session.id);
@@ -1350,6 +1443,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
               {streamingToolName || streamingToolArguments ? (
                 <article className="execution-process-line execution-process-line-activity execution-process-line-running">
                   <div className="execution-process-text">
+                    <span className="live-pulse-indicator" />
                     {normalizeProcessText(
                       streamingToolArguments
                         ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
@@ -1364,7 +1458,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
           </div>
 
           {streamingText ? (
-            <article className="execution-process-line execution-process-line-thought execution-process-line-normal">
+            <article className="execution-process-line thought-live">
               <div className="execution-process-text">{normalizeProcessText(streamingText)}</div>
             </article>
           ) : null}
@@ -1412,9 +1506,11 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     const lastVisibleMessage =
       displayedFinalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
     const executionLabel = item.isRunning
-      ? `处理中 · ${formatDuration(item.userMessage.createdAt, new Date().toISOString())}`
+      ? `处理中 · ${formatDuration(item.userMessage.createdAt, now)}`
       : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
+
     const showProcessDetails = !item.isRunning && item.finalMessage !== null && item.processMessages.length > 0;
+    const shouldShowSteps = item.isRunning || (showProcessDetails && isExpanded);
 
     return (
       <section className="message-turn">
@@ -1424,13 +1520,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
               <span>{executionLabel}</span>
             </div>
 
-            {item.isRunning ? (
-              <div className="execution-steps">
-                <article className="execution-process-line execution-process-line-activity execution-process-line-running">
-                  <div className="execution-process-text">当前请求处理中，请稍候。</div>
-                </article>
-              </div>
-            ) : (
+            {!item.isRunning ? (
               <button
                 type="button"
                 className="execution-toggle"
@@ -1445,21 +1535,26 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
                   <ChevronIcon expanded={isExpanded} />
                 </span>
               </button>
-            )}
+            ) : null}
 
-            {showProcessDetails && isExpanded ? (
+            {shouldShowSteps ? (
               <div className="execution-steps">
+                {item.isRunning && item.processEntries.length === 0 && !hasLiveStreamingContent ? (
+                  <article className="execution-process-line execution-process-line-activity execution-process-line-running">
+                    <div className="execution-process-text">
+                      <span className="live-pulse-indicator" />
+                      模型思考中...
+                    </div>
+                  </article>
+                ) : null}
                 {item.processEntries.map((entry) => {
                   if (entry.type === "thought") {
                     return (
-                      <article
+                      <ThoughtSandbox
                         key={entry.key}
-                        className={`execution-process-line execution-process-line-thought execution-process-line-${entry.tone}`}
-                      >
-                        <div className="execution-process-text">
-                          {normalizeProcessText(entry.message.contentText)}
-                        </div>
-                      </article>
+                        content={entry.message.contentText}
+                        isRunning={item.isRunning}
+                      />
                     );
                   }
 
@@ -1514,7 +1609,12 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
                       key={entry.key}
                       className={`execution-process-line execution-process-line-activity execution-process-line-${entry.tone}`}
                     >
-                      <div className="execution-process-text">{formatActivityLine(entry)}</div>
+                      <div className="execution-process-text">
+                        {entry.tone === "running" ? (
+                          <span className="live-pulse-indicator" />
+                        ) : null}
+                        {formatActivityLine(entry)}
+                      </div>
                     </article>
                   );
                 })}

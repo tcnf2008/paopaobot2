@@ -14,6 +14,7 @@ type SettingsDraft = {
   customModel: string;
   llmContextWindowTokens: string;
   llmMaxOutputTokens: string;
+  maxToolIterations: string;
 };
 
 const MODEL_PRESETS = ["astron-code-latest", "gpt-5", "gpt-4.1", "qwen3.6-plus"] as const;
@@ -57,7 +58,8 @@ function buildDraft(settings: AppSettings): SettingsDraft {
     modelChoice,
     customModel: modelChoice === "custom" ? settings.llmModel : "",
     llmContextWindowTokens: String(settings.llmContextWindowTokens),
-    llmMaxOutputTokens: String(settings.llmMaxOutputTokens)
+    llmMaxOutputTokens: String(settings.llmMaxOutputTokens),
+    maxToolIterations: String(settings.maxToolIterations)
   };
 }
 
@@ -77,6 +79,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   const resolvedModel = draft.modelChoice === "custom" ? draft.customModel.trim() : draft.modelChoice;
   const parsedContextWindowTokens = parsePositiveInt(draft.llmContextWindowTokens);
   const parsedMaxOutputTokens = parsePositiveInt(draft.llmMaxOutputTokens);
+  const parsedMaxToolIterations = parsePositiveInt(draft.maxToolIterations);
   const isModelValid = resolvedModel.length > 0;
   const hasUnsavedChanges =
     draft.accessPermission !== settings.accessPermission ||
@@ -84,14 +87,16 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     trimmedApiKey !== settings.llmApiKey.trim() ||
     resolvedModel !== settings.llmModel ||
     draft.llmContextWindowTokens !== String(settings.llmContextWindowTokens) ||
-    draft.llmMaxOutputTokens !== String(settings.llmMaxOutputTokens);
+    draft.llmMaxOutputTokens !== String(settings.llmMaxOutputTokens) ||
+    draft.maxToolIterations !== String(settings.maxToolIterations);
   const canSaveDraft =
     hasUnsavedChanges &&
     trimmedBaseUrl.length > 0 &&
     trimmedApiKey.length > 0 &&
     isModelValid &&
     parsedContextWindowTokens !== null &&
-    parsedMaxOutputTokens !== null;
+    parsedMaxOutputTokens !== null &&
+    parsedMaxToolIterations !== null;
   const saveSignature = [
     draft.accessPermission,
     trimmedBaseUrl,
@@ -100,12 +105,14 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     draft.customModel.trim(),
     draft.llmContextWindowTokens,
     draft.llmMaxOutputTokens,
+    draft.maxToolIterations,
     settings.accessPermission,
     settings.llmBaseUrl.trim(),
     settings.llmApiKey.trim(),
     settings.llmModel,
     String(settings.llmContextWindowTokens),
     String(settings.llmMaxOutputTokens),
+    String(settings.maxToolIterations),
     String(settings.isTaskPanelCollapsed)
   ].join("\u0000");
 
@@ -118,7 +125,12 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
   }, []);
 
   function buildSavePayload(): Partial<AppSettings> | null {
-    if (!canSaveDraft || parsedContextWindowTokens === null || parsedMaxOutputTokens === null) {
+    if (
+      !canSaveDraft ||
+      parsedContextWindowTokens === null ||
+      parsedMaxOutputTokens === null ||
+      parsedMaxToolIterations === null
+    ) {
       return null;
     }
 
@@ -129,6 +141,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
       llmModel: resolvedModel,
       llmContextWindowTokens: parsedContextWindowTokens,
       llmMaxOutputTokens: parsedMaxOutputTokens,
+      maxToolIterations: parsedMaxToolIterations,
       isTaskPanelCollapsed: settings.isTaskPanelCollapsed
     };
   }
@@ -137,8 +150,8 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     const nextSave = saveChainRef.current.then(async () => {
       const payload = buildSavePayload();
       if (!payload) {
-      setSaveError("请先完成大模型配置");
-      return false;
+        setSaveError("请检查设置项。");
+        return false;
       }
 
       setIsSaving(true);
@@ -166,7 +179,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     }
 
     if (!canSaveDraft) {
-      setSaveError("请先完成大模型配置");
+      setSaveError("请检查设置项。");
       return;
     }
 
@@ -412,6 +425,22 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 disabled={isSaving}
               />
             </label>
+
+            <label className="settings-field">
+              <span className="settings-field-label">每次问答处理次数</span>
+              <input
+                className="settings-input"
+                type="number"
+                min={1}
+                step={1}
+                value={draft.maxToolIterations}
+                onChange={(event) => {
+                  setSaveError(null);
+                  setDraft((current) => ({ ...current, maxToolIterations: event.target.value }));
+                }}
+                disabled={isSaving}
+              />
+            </label>
           </div>
 
           <div className="settings-actions">
@@ -421,7 +450,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 : hasUnsavedChanges
                   ? canSaveDraft
                     ? "内容将在 1 秒后自动保存。"
-                    : "请先完成大模型配置。"
+                    : "请检查设置项。"
                   : "所有设置都已保存。"}
             </div>
             {saveError ? (

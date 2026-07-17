@@ -211,8 +211,7 @@ app.whenReady().then(async () => {
     {
       logFile: resolveLogFilePath(),
       repoRoot: resolveRepoRoot(),
-      runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
-      maxToolIterationsEnv: process.env.PAOPAO_MAX_TOOL_ITERATIONS ?? null
+      runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null)
     },
     `${APP_DISPLAY_NAME} app ready`
   );

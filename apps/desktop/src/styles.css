@@ -2004,6 +2004,19 @@ textarea {
   border: 0;
   background: transparent;
   min-width: 0;
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 行动/活动步骤卡片重构 */
+.execution-process-line-activity {
+  background: rgba(11, 16, 26, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.01), var(--shadow-sm);
 }
 
 .execution-process-line-thought {
@@ -2014,20 +2027,33 @@ textarea {
   color: #c2d0e8;
 }
 
+/* 各状态的发光侧边条重构 */
 .execution-process-line-error {
   color: #ffb0b0;
+  border-left: 3px solid #ef4444;
+  border-color: rgba(239, 68, 68, 0.18);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.01);
 }
 
 .execution-process-line-running {
   color: #7ea9bf;
+  border-left: 3px solid #38bdf8;
+  border-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.01);
+  animation: border-glow-breathing 2s ease-in-out infinite;
 }
 
 .execution-process-line-success {
   color: #90b7a0;
+  border-left: 3px solid #22c55e;
+  border-color: rgba(34, 197, 94, 0.18);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.01);
 }
 
 .execution-process-line-neutral {
   color: #9caac2;
+  border-left: 3px solid #64748b;
+  border-color: rgba(148, 163, 184, 0.12);
 }
 
 .execution-process-text {
@@ -2035,6 +2061,133 @@ textarea {
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  flex: 1;
+}
+
+/* 运行中 Thought 思维流 */
+.thought-live {
+  background: rgba(56, 189, 248, 0.03);
+  border: 1px solid rgba(56, 189, 248, 0.12);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  color: #e0f2fe;
+  border-left: 3px solid var(--primary);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.01);
+}
+
+.thought-live .execution-process-text {
+  font-size: 13px;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  letter-spacing: 0.01em;
+}
+
+/* 运行完成后淡化 Thought 思维流 */
+.thought-collapsed {
+  opacity: 0.55;
+  background: rgba(255, 255, 255, 0.01);
+  border: 1px solid rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  color: var(--text-secondary);
+  border-left: 3px solid rgba(255, 255, 255, 0.1);
+  transition: all 0.3s ease;
+}
+
+.thought-collapsed:hover {
+  opacity: 0.85;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.thought-collapsed .execution-process-text {
+  font-size: 13px;
+}
+
+/* 呼吸发光动画 */
+@keyframes border-glow-breathing {
+  0%, 100% { border-left-color: rgba(56, 189, 248, 0.5); }
+  50% { border-left-color: rgba(56, 189, 248, 1); }
+}
+
+/* 雷达扩散动效 */
+.live-pulse-indicator {
+  position: relative;
+  display: inline-flex;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--primary);
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+
+.live-pulse-indicator::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1px solid var(--primary);
+  opacity: 0;
+  animation: radar-pulse-wave 2.2s cubic-bezier(0.25, 0.8, 0.25, 1) infinite;
+}
+
+@keyframes radar-pulse-wave {
+  0% { transform: scale(0.8); opacity: 0.8; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+/* 思维沙盒折叠容器 */
+.thought-sandbox-container {
+  position: relative;
+  transition: max-height 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+
+.thought-sandbox-collapsed {
+  max-height: 110px;
+}
+
+.thought-sandbox-fade-overlay {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  background: linear-gradient(180deg, transparent 0%, rgba(3, 6, 10, 0.95) 100%);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+  pointer-events: none;
+}
+
+.thought-sandbox-expand-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.8);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #bfd0f5;
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.thought-sandbox-expand-btn:hover {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.thought-sandbox-expand-btn:active {
+  transform: translateY(1px);
 }
 
 .execution-file-change {
@@ -3755,8 +3908,8 @@ textarea {
 
 .skills-card-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 2px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 400px));
+  gap: 8px 12px;
 }
 
 .skill-card {
@@ -3771,6 +3924,8 @@ textarea {
   cursor: pointer;
   text-align: left;
   transition: background 0.15s ease;
+  max-width: 400px;
+  width: 100%;
 }
 
 .skill-card:hover {

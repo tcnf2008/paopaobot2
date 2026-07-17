@@ -12,6 +12,7 @@ const mockAppSettings = {
   llmModel: "",
   llmContextWindowTokens: 128_000,
   llmMaxOutputTokens: 8_192,
+  maxToolIterations: 1_000,
   isTaskPanelCollapsed: false
 };
 

@@ -59,7 +59,6 @@ import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
-import type { QueryLoopSettings } from "./queryLoopConfig.ts";
 import {
   estimateQueryProtocolMessagesTokens,
   estimateQueryTurnContextUsage
@@ -250,7 +249,6 @@ type QueryLoopOptions = {
     status: "running" | "completed" | "failed" | "cancelled";
     handoff?: SubagentHandoff;
   }>;
-  settings: QueryLoopSettings;
 };
 
 type RunInput = {
@@ -260,6 +258,12 @@ type RunInput = {
   promptId: string;
   resumeReason?: QueryLoopResumeReason;
   signal?: AbortSignal;
+};
+
+type TranscriptView = {
+  visibleMessages: TranscriptMessageSnapshot[];
+  visibleRepair: ReturnType<typeof repairTranscriptForRuntime>;
+  normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
 };
 
 const CONTENT_FETCH_VERB_RE = /拉取|抓取|获取|读取|提取|总结|概括|整理|查看/u;
@@ -364,7 +368,7 @@ export class QueryLoop {
     let taskClosureRepairNotes: string[] = [];
 
     try {
-      for (let iteration = 1; iteration <= this.options.settings.maxIterations; iteration += 1) {
+      for (let iteration = 1; iteration <= this.getMaxToolIterations(); iteration += 1) {
         const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
         if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
@@ -389,25 +393,44 @@ export class QueryLoop {
           input.sessionId
         );
 
-        await this.compactTranscriptIfNeeded(input.workspace, session, messages, compaction, input.signal);
+        // compactTranscriptIfNeeded already repairs + normalizes the visible
+        // transcript to estimate tokens. Reuse that work when it did not compact
+        // instead of recomputing the same repair/normalize a second time.
+        const reusedView = await this.compactTranscriptIfNeeded(
+          input.workspace,
+          session,
+          messages,
+          compaction,
+          input.signal
+        );
 
         const refreshedSession = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
-        const refreshedCompaction = this.options.transcriptStore.readCompaction(
-          input.workspace.rootPath,
-          input.sessionId
-        );
-        const visibleMessages = this.getVisibleTranscript(
-          input.workspace.rootPath,
-          input.sessionId,
-          refreshedCompaction
-        );
-        const visibleRepair = repairTranscriptForRuntime({
-          sessionId: input.sessionId,
-          messages: visibleMessages
-        });
-        const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
-          issues: visibleRepair.issues
-        });
+        // When compaction did not happen, the compaction snapshot is unchanged.
+        const refreshedCompaction = reusedView
+          ? compaction
+          : this.options.transcriptStore.readCompaction(input.workspace.rootPath, input.sessionId);
+
+        let visibleMessages: TranscriptMessageSnapshot[];
+        let visibleRepair: ReturnType<typeof repairTranscriptForRuntime>;
+        let normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
+        if (reusedView) {
+          visibleMessages = reusedView.visibleMessages;
+          visibleRepair = reusedView.visibleRepair;
+          normalizedTranscript = reusedView.normalizedTranscript;
+        } else {
+          visibleMessages = this.getVisibleTranscript(
+            input.workspace.rootPath,
+            input.sessionId,
+            refreshedCompaction
+          );
+          visibleRepair = repairTranscriptForRuntime({
+            sessionId: input.sessionId,
+            messages: visibleMessages
+          });
+          normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+            issues: visibleRepair.issues
+          });
+        }
 
         this.updateSession(input.workspace, refreshedSession.id, {
           status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
@@ -734,6 +757,13 @@ export class QueryLoop {
     }
   }
 
+  private getMaxToolIterations(): number {
+    const maxToolIterations = this.options.getAppSettings().maxToolIterations;
+    return Number.isFinite(maxToolIterations) && maxToolIterations > 0
+      ? Math.floor(maxToolIterations)
+      : 1_000;
+  }
+
   private static delay(ms: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
       return Promise.reject(signal.reason ?? new Error("Operation cancelled."));
@@ -795,7 +825,7 @@ export class QueryLoop {
     messages: TranscriptMessageSnapshot[],
     existingCompaction: SessionCompactionSnapshot | null,
     signal?: AbortSignal
-  ): Promise<void> {
+  ): Promise<TranscriptView | null> {
     const visibleMessages = existingCompaction
       ? messages.filter((message) => message.sequenceNo > existingCompaction.upToSequenceNo)
       : messages;
@@ -803,21 +833,26 @@ export class QueryLoop {
       sessionId: session.id,
       messages: visibleMessages
     });
-    const normalizedVisible = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+    const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
       issues: visibleRepair.issues
     });
-    const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedVisible.messages);
+    // This repair+normalize is exactly what run() needs to build the turn
+    // prompt. Hand it back when we do not compact so the caller can reuse it
+    // instead of recomputing. Returns null after compaction (the transcript
+    // changed) so the caller recomputes from the new compaction snapshot.
+    const reusableView: TranscriptView = { visibleMessages, visibleRepair, normalizedTranscript };
+    const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedTranscript.messages);
     const contextBudget = this.options.modelGateway.getContextBudget();
 
     if (visibleTokenCount <= contextBudget.compactionTriggerTokens) {
-      return;
+      return reusableView;
     }
 
     const uncompactedMessages = messages.filter(
       (message) => message.sequenceNo > (existingCompaction?.upToSequenceNo ?? 0)
     );
     if (uncompactedMessages.length <= QueryLoop.COMPACTION_RETAIN_RECENT) {
-      return;
+      return reusableView;
     }
 
     this.updateSession(workspace, session.id, { status: "compacting" });
@@ -827,7 +862,7 @@ export class QueryLoop {
     );
     if (messagesToCompact.length === 0) {
       this.updateSession(workspace, session.id, { status: "retrying" });
-      return;
+      return reusableView;
     }
 
     const structuredSummary = deriveStructuredCompaction(messagesToCompact);
@@ -917,6 +952,7 @@ export class QueryLoop {
       compactedMessageCount: compaction.upToSequenceNo,
       messageCount: messages.length + 1
     });
+    return null;
   }
 
   private async generateCompactionSummary(

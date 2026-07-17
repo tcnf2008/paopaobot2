@@ -170,6 +170,7 @@ export type AppSettings = {
   llmModel: string;
   llmContextWindowTokens: number;
   llmMaxOutputTokens: number;
+  maxToolIterations: number;
   isTaskPanelCollapsed: boolean;
 };
 

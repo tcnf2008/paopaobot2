@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
@@ -21,7 +22,6 @@ type ReadToolInput = {
 type ReadMode = "full_file" | "partial_preview";
 
 const DEFAULT_LIMIT = 200;
-const MAX_SEGMENT_CHARS = 120_000;
 const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 
 用法：
@@ -167,6 +167,12 @@ export const ReadTool = buildTool({
     ensureExistingFile(input.file_path);
 
     const content = fs.readFileSync(input.file_path, "utf8");
+    // Hash the full file content (regardless of which slice is returned) so
+    // EditTool can detect "modified since read" without us storing the entire
+    // file in the transcript. This is what unblocks Edit on large files: a
+    // full read stays is_full_file=true even when the displayed text is
+    // truncated for context budget.
+    const contentSha = createHash("sha1").update(content).digest("hex");
     const allLines = content.split(/\r?\n/);
     const startLine = input.read_all ? 0 : (input.offset ?? 0);
     const limit = input.read_all ? allLines.length : (input.limit ?? DEFAULT_LIMIT);
@@ -174,34 +180,49 @@ export const ReadTool = buildTool({
     const selectedLines = allLines.slice(startLine, endLine);
     const selectedContent = selectedLines.join("\n");
 
-    if (selectedContent.length > MAX_SEGMENT_CHARS) {
-      throw new Error(
-        "Read result is too large. Narrow the request with --offset and --limit instead of persisting the read result."
-      );
+    const MAX_READ_CHARS = 50_000;
+    let rawOutputText = selectedContent;
+    let isTruncated = false;
+    // finalReadMode/finalIsFullFile describe the *logical* read (did it cover
+    // the whole file?), independent of whether the displayed text was capped.
+    const finalReadMode = getReadMode({
+      startLine,
+      selectedLineCount: selectedLines.length,
+      totalLineCount: allLines.length
+    });
+    const finalIsFullFile = isFullFileRead({
+      startLine,
+      selectedLineCount: selectedLines.length,
+      totalLineCount: allLines.length
+    });
+
+    if (selectedContent.length > MAX_READ_CHARS) {
+      // The model cannot see past this many chars in one tool result, but the
+      // read still logically covered the whole file (is_full_file stays true);
+      // is_truncated signals the display was capped. Use targeted reads (offset/
+      // limit) to inspect the rest, and rely on content_sha for edit staleness.
+      isTruncated = true;
+      rawOutputText = selectedContent.slice(0, MAX_READ_CHARS) + `\n\n[WARNING: Content truncated at 50,000 characters. The file is larger than 50,000 characters. To view subsequent content, you can use search (Grep) tools or run shell/bash scripts/commands to sample or read specific parts of the file.]`;
     }
 
+    const returnedLines = rawOutputText.split(/\r?\n/);
+
     return {
-      rawOutputText: selectedContent,
-      preview: truncatePreview(selectedContent || "(empty file)"),
+      rawOutputText,
+      preview: truncatePreview(rawOutputText || "(empty file)"),
       mimeType: "text/plain",
       llmContent: {
         type: "text",
         file: {
           file_path: input.file_path,
-          content: selectedContent,
-          num_lines: selectedLines.length,
+          content: rawOutputText,
+          content_sha: contentSha,
+          num_lines: returnedLines.length,
           start_line: startLine,
           total_lines: allLines.length,
-          read_mode: getReadMode({
-            startLine,
-            selectedLineCount: selectedLines.length,
-            totalLineCount: allLines.length
-          }),
-          is_full_file: isFullFileRead({
-            startLine,
-            selectedLineCount: selectedLines.length,
-            totalLineCount: allLines.length
-          })
+          read_mode: finalReadMode,
+          is_full_file: finalIsFullFile,
+          is_truncated: isTruncated
         }
       }
     };

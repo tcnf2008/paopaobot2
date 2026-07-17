@@ -50,7 +50,10 @@ export const SkillLoadTool = buildTool({
       throw new Error(`Skill not found: ${input.skill_id}`);
     }
     const skillDir = content.skillDir;
-    const skillMarkdown = fs.readFileSync(content.entryPath, "utf8");
+    // loadSkill(mode: "full") already populated rawContent from the skill
+    // catalog cache; reuse it instead of re-reading SKILL.md from disk. Fall
+    // back to a direct read only if the cache somehow lacked the raw content.
+    const skillMarkdown = content.rawContent ?? fs.readFileSync(content.entryPath, "utf8");
 
     context.activateSkill?.({
       rootPath: context.workspaceRoot,

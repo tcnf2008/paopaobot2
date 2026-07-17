@@ -54,6 +54,7 @@ export function OnboardingPanel({ onOpenSettings }: OnboardingPanelProps) {
         llmModel: trimmedModel,
         llmContextWindowTokens: settings.llmContextWindowTokens,
         llmMaxOutputTokens: settings.llmMaxOutputTokens,
+        maxToolIterations: settings.maxToolIterations,
         isTaskPanelCollapsed: settings.isTaskPanelCollapsed
       });
     } catch {

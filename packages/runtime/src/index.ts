@@ -61,10 +61,6 @@ import {
 import { createAppLogger, resolveProcessRuntimeInfo } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
 import { QueryLoop } from "./session/QueryLoop.ts";
-import {
-  readQueryLoopSettings,
-  type QueryLoopSettingsOverrides
-} from "./session/queryLoopConfig.ts";
 import { ArtifactStore } from "./persistence/ArtifactStore.ts";
 import { AttachmentStore } from "./persistence/AttachmentStore.ts";
 import { SessionStore } from "./persistence/SessionStore.ts";
@@ -103,7 +99,6 @@ type RuntimeOptions = {
   builtinSkillsRoot?: string;
   appSettingsPath?: string;
   llm?: ModelGatewayOptions["llm"];
-  queryLoop?: QueryLoopSettingsOverrides;
   modelGateway?: ModelGateway;
   webFetchService?: WebFetchServiceLike;
 };
@@ -260,7 +255,6 @@ export class PaopaoRuntime {
     this.webFetchService =
       options.webFetchService ??
       new WebFetchService();
-    const queryLoopSettings = readQueryLoopSettings(options.queryLoop);
     const skillsRoot = path.resolve(options.skillsRoot ?? path.join(this.dataRoot, "skills"));
     const builtinSkillsRoot = options.builtinSkillsRoot
       ? path.resolve(options.builtinSkillsRoot)
@@ -732,8 +726,7 @@ export class PaopaoRuntime {
         }
 
         return runToCompletion();
-      },
-      settings: queryLoopSettings
+      }
     });
 
     this.logger.info(
@@ -742,7 +735,7 @@ export class PaopaoRuntime {
         skillsRoot: storageLayout.getSkillsDir(),
         repoRoot: options.repoRoot ? path.resolve(options.repoRoot) : null,
         runtime: resolveProcessRuntimeInfo(process.argv[1] ?? null),
-        queryLoop: queryLoopSettings
+        maxToolIterations: this.getAppSettings().maxToolIterations
       },
       "Runtime initialized"
     );

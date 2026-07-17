@@ -1,6 +1,6 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { getTranscriptMessageMetadata, getTranscriptToolName } from "@paopao/shared";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -17,7 +17,9 @@ import {
   coerceRequiredString,
   ensureExistingFile,
   ensurePathInsideWorkspace,
-  truncatePreview
+  findLatestReadSnapshot,
+  truncatePreview,
+  type ReadSnapshot
 } from "../common.ts";
 
 type EditToolInput = {
@@ -25,25 +27,6 @@ type EditToolInput = {
   old_string: string;
   new_string: string;
   replace_all?: boolean;
-};
-
-type ReadSnapshot = {
-  content: string;
-  totalLines: number;
-  numLines: number;
-  startLine: number;
-  readMode: "full_file" | "partial_preview" | "unknown";
-  readAt: string;
-};
-
-type ReadFilePayload = {
-  file_path?: unknown;
-  content?: unknown;
-  start_line?: unknown;
-  num_lines?: unknown;
-  total_lines?: unknown;
-  read_mode?: unknown;
-  is_full_file?: unknown;
 };
 
 function throwEditError(
@@ -78,118 +61,14 @@ function findLatestFullRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
 ): ReadSnapshot | null {
-  if (!messages) {
-    return null;
-  }
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message.kind !== "tool_result" ||
-      getTranscriptToolName(message) !== "Read"
-    ) {
-      continue;
-    }
-
-    const file = getTranscriptMessageMetadata(message)?.llmContent;
-    const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
-    if (!readFile || typeof readFile !== "object") {
-      continue;
-    }
-
-    const fileRecord = readFile as ReadFilePayload;
-    if (fileRecord.file_path !== filePath) {
-      continue;
-    }
-
-    const startLine =
-      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
-    const numLines =
-      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
-    const totalLines =
-      typeof fileRecord.total_lines === "number"
-        ? fileRecord.total_lines
-        : Number(fileRecord.total_lines);
-    const hasExplicitReadMode =
-      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
-    const isFullFile = hasExplicitReadMode
-      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
-      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
-    if (!isFullFile) {
-      continue;
-    }
-
-    return {
-      content: typeof fileRecord.content === "string" ? fileRecord.content : "",
-      numLines: Number.isFinite(numLines) ? numLines : 0,
-      startLine: Number.isFinite(startLine) ? startLine : 0,
-      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
-      readMode:
-        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
-          ? fileRecord.read_mode
-          : (isFullFile ? "full_file" : "unknown"),
-      readAt: message.createdAt
-    };
-  }
-
-  return null;
+  return findLatestReadSnapshot(messages, filePath, (_fileRecord, fields) => fields.isFullFile);
 }
 
 function findLatestRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
 ): Omit<ReadSnapshot, "content"> | null {
-  if (!messages) {
-    return null;
-  }
-
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message.kind !== "tool_result" ||
-      getTranscriptToolName(message) !== "Read"
-    ) {
-      continue;
-    }
-
-    const file = getTranscriptMessageMetadata(message)?.llmContent;
-    const readFile = file && typeof file === "object" ? (file as Record<string, unknown>).file : null;
-    if (!readFile || typeof readFile !== "object") {
-      continue;
-    }
-
-    const fileRecord = readFile as ReadFilePayload;
-    if (fileRecord.file_path !== filePath) {
-      continue;
-    }
-
-    const startLine =
-      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
-    const numLines =
-      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
-    const totalLines =
-      typeof fileRecord.total_lines === "number"
-        ? fileRecord.total_lines
-        : Number(fileRecord.total_lines);
-    const hasExplicitReadMode =
-      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
-    const isFullFile = hasExplicitReadMode
-      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
-      : startLine === 0 && Number.isFinite(numLines) && Number.isFinite(totalLines) && numLines === totalLines;
-
-    return {
-      numLines: Number.isFinite(numLines) ? numLines : 0,
-      startLine: Number.isFinite(startLine) ? startLine : 0,
-      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
-      readMode:
-        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
-          ? fileRecord.read_mode
-          : (isFullFile ? "full_file" : "unknown"),
-      readAt: message.createdAt
-    };
-  }
-
-  return null;
+  return findLatestReadSnapshot(messages, filePath);
 }
 
 function formatReadProgress(readSnapshot: Omit<ReadSnapshot, "content"> | null): string {
@@ -234,7 +113,23 @@ function validateReadPreconditions(
     );
   }
 
-  if (currentContent !== readSnapshot.content) {
+  if (readSnapshot.contentSha !== undefined) {
+    // Newer Read results carry a sha1 of the full file content, so we can
+    // detect modifications without the transcript holding the entire file
+    // (which also lets large files be edited after a full read).
+    const currentSha = createHash("sha1").update(currentContent).digest("hex");
+    if (currentSha !== readSnapshot.contentSha) {
+      throwEditError(
+        "File has been modified since it was read. Read it again before attempting to edit it.",
+        "file_modified_since_read",
+        {
+          file_path: input.file_path,
+          read_at: readSnapshot.readAt
+        }
+      );
+    }
+  } else if (currentContent !== readSnapshot.content) {
+    // Fallback for older transcripts recorded before content_sha existed.
     throwEditError(
       "File has been modified since it was read. Read it again before attempting to edit it.",
       "file_modified_since_read",

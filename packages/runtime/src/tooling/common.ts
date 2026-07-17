@@ -1,6 +1,12 @@
 import fs from "node:fs";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
-import type { AppAccessPermission } from "@paopao/shared";
+import {
+  getTranscriptMessageMetadata,
+  getTranscriptToolName,
+  type AppAccessPermission,
+  type TranscriptMessageSnapshot
+} from "@paopao/shared";
 
 export function truncatePreview(value: string, maxChars = 800): string {
   if (value.length <= maxChars) {
@@ -254,4 +260,171 @@ export function ensureExistingFileOrDirectory(
   }
 
   throw new Error(`Path is neither a file nor a directory: ${absolutePath}`);
+}
+
+const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules", ".paopao"]);
+
+export async function listFilesRecursively(root: string): Promise<string[]> {
+  const entries = await readdir(root, { withFileTypes: true });
+  const filePaths: string[] = [];
+
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
+        continue;
+      }
+      filePaths.push(...(await listFilesRecursively(entryPath)));
+      continue;
+    }
+
+    if (entry.isFile()) {
+      filePaths.push(entryPath);
+    }
+  }
+
+  return filePaths;
+}
+
+export function simpleGlobToRegExp(pattern: string): RegExp {
+  const escaped = pattern
+    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
+    .replace(/\*\*/g, "__DOUBLE_STAR__")
+    .replace(/\*/g, "[^/]*")
+    .replace(/__DOUBLE_STAR__/g, ".*");
+  return new RegExp(`^${escaped}$`);
+}
+
+/**
+ * Compile a glob pattern once into a reusable matcher. The matcher tests the
+ * full relative path and, when the pattern contains no "/", also the basename.
+ * Compile once per pattern and reuse across many files instead of recompiling
+ * the RegExp on every file (the previous matchesGlobPattern recompiled per
+ * call inside its filter loop).
+ */
+export function compileGlobMatcher(pattern: string): (relativePath: string) => boolean {
+  const normalizedPattern = pattern.replace(/\\/g, "/");
+  const regExp = simpleGlobToRegExp(normalizedPattern);
+  const checkBasename = !normalizedPattern.includes("/");
+
+  return (relativePath: string) => {
+    const normalizedPath = relativePath.replace(/\\/g, "/");
+    if (regExp.test(normalizedPath)) {
+      return true;
+    }
+    if (checkBasename) {
+      return regExp.test(path.posix.basename(normalizedPath));
+    }
+    return false;
+  };
+}
+
+export type ReadFilePayload = {
+  file_path?: unknown;
+  content?: unknown;
+  content_sha?: unknown;
+  start_line?: unknown;
+  num_lines?: unknown;
+  total_lines?: unknown;
+  read_mode?: unknown;
+  is_full_file?: unknown;
+};
+
+export type ReadSnapshot = {
+  content: string;
+  contentSha?: string;
+  totalLines: number;
+  numLines: number;
+  startLine: number;
+  readMode: "full_file" | "partial_preview" | "unknown";
+  readAt: string;
+};
+
+export type ReadFieldContext = {
+  startLine: number;
+  numLines: number;
+  totalLines: number;
+  // Strict "is this a full-file read?" interpretation: when the Read result
+  // carries an explicit read_mode/is_full_file flag, trust it; otherwise infer
+  // from startLine/numLines/totalLines. Callers that want a looser check (e.g.
+  // WriteTool) can OR in their own heuristic via the `accept` predicate.
+  isFullFile: boolean;
+};
+
+/**
+ * Find the most recent Read tool_result for `filePath` in the transcript,
+ * scanning backwards. Returns the first match that passes `accept` (or the
+ * first match if `accept` is omitted) as a full ReadSnapshot. Returns null if
+ * none. `accept` lets each caller plug in its own "is this a full read?"
+ * predicate without duplicating the scan/parse loop.
+ */
+export function findLatestReadSnapshot(
+  messages: TranscriptMessageSnapshot[] | undefined,
+  filePath: string,
+  accept?: (fileRecord: ReadFilePayload, fields: ReadFieldContext) => boolean
+): ReadSnapshot | null {
+  if (!messages) {
+    return null;
+  }
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message.kind !== "tool_result" ||
+      getTranscriptToolName(message) !== "Read"
+    ) {
+      continue;
+    }
+
+    const llmContent = getTranscriptMessageMetadata(message)?.llmContent;
+    const readFile =
+      llmContent && typeof llmContent === "object"
+        ? (llmContent as Record<string, unknown>).file
+        : null;
+    if (!readFile || typeof readFile !== "object") {
+      continue;
+    }
+
+    const fileRecord = readFile as ReadFilePayload;
+    if (fileRecord.file_path !== filePath) {
+      continue;
+    }
+
+    const startLine =
+      typeof fileRecord.start_line === "number" ? fileRecord.start_line : Number(fileRecord.start_line);
+    const numLines =
+      typeof fileRecord.num_lines === "number" ? fileRecord.num_lines : Number(fileRecord.num_lines);
+    const totalLines =
+      typeof fileRecord.total_lines === "number" ? fileRecord.total_lines : Number(fileRecord.total_lines);
+    const hasExplicitReadMode =
+      typeof fileRecord.read_mode === "string" || typeof fileRecord.is_full_file === "boolean";
+    const isFullFile = hasExplicitReadMode
+      ? fileRecord.is_full_file === true || fileRecord.read_mode === "full_file"
+      : startLine === 0 &&
+        Number.isFinite(numLines) &&
+        Number.isFinite(totalLines) &&
+        numLines === totalLines;
+
+    if (accept && !accept(fileRecord, { startLine, numLines, totalLines, isFullFile })) {
+      continue;
+    }
+
+    return {
+      content: typeof fileRecord.content === "string" ? fileRecord.content : "",
+      contentSha:
+        typeof fileRecord.content_sha === "string" ? fileRecord.content_sha : undefined,
+      numLines: Number.isFinite(numLines) ? numLines : 0,
+      startLine: Number.isFinite(startLine) ? startLine : 0,
+      totalLines: Number.isFinite(totalLines) ? totalLines : 0,
+      readMode:
+        fileRecord.read_mode === "full_file" || fileRecord.read_mode === "partial_preview"
+          ? fileRecord.read_mode
+          : isFullFile
+            ? "full_file"
+            : "unknown",
+      readAt: message.createdAt
+    };
+  }
+
+  return null;
 }

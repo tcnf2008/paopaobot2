@@ -7,16 +7,17 @@ import {
   coerceOptionalBoolean,
   coerceOptionalInteger,
   coerceOptionalString,
+  compileGlobMatcher,
   coerceRequiredString,
   ensureExistingFileOrDirectory,
   ensurePathInsideWorkspace,
+  listFilesRecursively,
   parseOptionalInt,
   tokenizeArgs,
   truncatePreview
 } from "../common.ts";
 
 const execFileAsync = promisify(execFile);
-const IGNORED_DIRECTORY_NAMES = new Set([".git", "node_modules", ".paopao"]);
 const TYPE_EXTENSION_MAP: Record<string, string[]> = {
   ts: [".ts", ".tsx", ".cts", ".mts"],
   js: [".js", ".jsx", ".cjs", ".mjs"],
@@ -26,46 +27,6 @@ const TYPE_EXTENSION_MAP: Record<string, string[]> = {
   html: [".html", ".htm"],
   yaml: [".yaml", ".yml"]
 };
-
-async function listFilesRecursively(root: string): Promise<string[]> {
-  const entries = await fs.readdir(root, { withFileTypes: true });
-  const filePaths: string[] = [];
-
-  for (const entry of entries) {
-    const entryPath = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      if (IGNORED_DIRECTORY_NAMES.has(entry.name)) {
-        continue;
-      }
-      filePaths.push(...(await listFilesRecursively(entryPath)));
-      continue;
-    }
-
-    if (entry.isFile()) {
-      filePaths.push(entryPath);
-    }
-  }
-
-  return filePaths;
-}
-
-function simpleGlobToRegExp(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
-    .replace(/\*\*/g, "__DOUBLE_STAR__")
-    .replace(/\*/g, "[^/]*")
-    .replace(/__DOUBLE_STAR__/g, ".*");
-  return new RegExp(`^${escaped}$`);
-}
-
-function matchesGlobPattern(relativePath: string, pattern: string): boolean {
-  const normalizedPattern = pattern.replace(/\\/g, "/");
-  const normalizedPath = relativePath.replace(/\\/g, "/");
-  const basename = path.posix.basename(normalizedPath);
-  const matcher = (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
-
-  return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
-}
 
 function matchesTypeFilter(filePath: string, type?: string): boolean {
   if (!type) {
@@ -90,19 +51,20 @@ async function grepWithFallback(
   const allCandidateFiles = searchTargetKind === "file"
     ? [searchTarget]
     : await listFilesRecursively(searchTarget);
+  const globMatcher = input.glob ? compileGlobMatcher(input.glob) : null;
   const candidateFiles = allCandidateFiles.filter((filePath) => {
     if (!matchesTypeFilter(filePath, input.type)) {
       return false;
     }
 
-    if (!input.glob) {
+    if (!globMatcher) {
       return true;
     }
 
     const relativePath = searchTargetKind === "file"
       ? path.basename(filePath)
       : path.relative(searchTarget, filePath);
-    return matchesGlobPattern(relativePath, input.glob);
+    return globMatcher(relativePath);
   });
 
   const matcher = buildSearchRegExp(input.pattern, input["-i"] ?? false, input.multiline ?? false);
@@ -538,7 +500,13 @@ export const GrepTool = buildTool({
         filenames,
         content: outputMode === "content" ? outputText : undefined,
         num_lines: outputMode === "content" ? slicedLines.length : undefined,
-        num_matches: outputMode === "count" ? outputText : rawLines.length,
+        num_matches:
+          outputMode === "count"
+            ? rawLines.reduce((total, line) => {
+                const count = Number(line.slice(line.lastIndexOf(":") + 1));
+                return total + (Number.isFinite(count) ? count : 0);
+              }, 0)
+            : rawLines.length,
         applied_limit: headLimit,
         applied_offset: offset
       },
