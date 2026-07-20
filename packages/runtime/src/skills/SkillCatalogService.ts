@@ -730,6 +730,25 @@ export class SkillCatalogService {
     return this.readLibrarySnapshot(workspaceRoot);
   }
 
+  // activateSkill / recordSkillLoad only change usage state (active set +
+  // lastUsedAt), never the catalog contents (which skills exist, their
+  // SKILL.md). reload() clears the whole contextCache and forces a full
+  // scanWorkspace re-scan -- including the O(sessions) getLastUsedAt lookup
+  // for *every* skill -- on each activation. That made a turn activating N
+  // skills re-scan up to N+1 times. Instead, refresh just the touched skill's
+  // lastUsedAt in the existing cache. If the cache is cold the next read will
+  // scan once and pick up the fresh value anyway, so this stays a no-op then.
+  touchSkillLastUsedAt(workspaceRoot: string | null, skillId: string): void {
+    const cached = this.contextCache.get(this.getContextKey(workspaceRoot));
+    if (!cached) {
+      return;
+    }
+    const lastUsedAt = this.options.readLastUsedAt?.(skillId) ?? null;
+    cached.skills = cached.skills.map((skill) =>
+      skill.id === skillId ? { ...skill, lastUsedAt } : skill
+    );
+  }
+
   importSkill(input: {
     workspaceRoot: string | null;
     sourcePath: string;

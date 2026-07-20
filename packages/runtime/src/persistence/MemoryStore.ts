@@ -369,6 +369,41 @@ function scoreMemory(query: string, topic: MemoryTopic): number {
 export class MemoryStore {
   constructor(private readonly options: MemoryStoreOptions) {}
 
+  // readIndex (3 scopes/turn in getDurableMemoryManifestNotes) and listMemories
+  // (3 scopes/turn in getRelevantDurableMemories, plus readMemory/searchMemories)
+  // each did readdirSync + readFileSync of every .md topic and the index on
+  // every call. Cache both per (rootPath, location), validated by file mtime:
+  // memory topic/index files are also written directly by the memory-extractor
+  // agent via Write/Edit (not only through MemoryStore methods), so a plain
+  // in-memory cache would go stale. On each read we stat the index file (cheap)
+  // or the topic dir entries and only re-read+parse when an mtime changed.
+  private readonly topicCache = new Map<string, MemoryTopic[]>();
+  private readonly topicCacheSig = new Map<string, string>();
+  private readonly indexCache = new Map<string, string | null>();
+  private readonly indexCacheMtime = new Map<string, number>();
+
+  private memoryLocationKey(rootPath: string, location: MemoryLocation): string {
+    return `${rootPath}::${location.scope}::${location.agentType ?? ""}`;
+  }
+
+  // Signature of the topic files in a dir: sorted "name:mtimeMs" for each .md
+  // topic (excluding the index). Changes when a topic is added, removed, or
+  // edited in place (mtime bump), which is exactly when the cache must refresh.
+  private readTopicDirSignature(dir: string): string {
+    if (!fs.existsSync(dir)) {
+      return "";
+    }
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== INDEX_NAME)
+      .map((entry) => {
+        const stat = fs.statSync(path.join(dir, entry.name), { throwIfNoEntry: false });
+        return `${entry.name}:${stat?.mtimeMs ?? -1}`;
+      })
+      .sort()
+      .join("|");
+  }
+
   private getDir(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
     if (location.scope === "agent") {
       return this.options.storageLayout.getAgentMemoryDir(rootPath, validateAgentType(location.agentType));
@@ -662,13 +697,19 @@ export class MemoryStore {
   }
 
   readIndex(rootPath: string, location: MemoryLocation = { scope: "project" }): string | null {
+    const key = this.memoryLocationKey(rootPath, location);
     const indexPath = this.getIndexPath(rootPath, location);
-    if (!fs.existsSync(indexPath)) {
-      return null;
+    const stat = fs.statSync(indexPath, { throwIfNoEntry: false });
+    const mtime = stat?.mtimeMs ?? -1;
+    if (this.indexCacheMtime.get(key) === mtime) {
+      return this.indexCache.get(key) ?? null;
     }
 
-    const raw = fs.readFileSync(indexPath, "utf8").trim();
-    return raw || null;
+    const raw = stat ? fs.readFileSync(indexPath, "utf8").trim() : "";
+    const content = raw || null;
+    this.indexCacheMtime.set(key, mtime);
+    this.indexCache.set(key, content);
+    return content;
   }
 
   rewriteManifest(
@@ -694,12 +735,17 @@ export class MemoryStore {
   }
 
   listMemories(rootPath: string, location: MemoryLocation = { scope: "project" }): MemoryTopic[] {
+    const key = this.memoryLocationKey(rootPath, location);
     const dir = this.getDir(rootPath, location);
-    if (!fs.existsSync(dir)) {
-      return [];
+    const signature = this.readTopicDirSignature(dir);
+    if (this.topicCacheSig.get(key) === signature) {
+      return this.topicCache.get(key) ?? [];
     }
 
-    return this.listTopicFilesFromDir(dir, location);
+    const topics = signature ? this.listTopicFilesFromDir(dir, location) : [];
+    this.topicCacheSig.set(key, signature);
+    this.topicCache.set(key, topics);
+    return topics;
   }
 
   readMemory(

@@ -45,6 +45,21 @@ export class SessionStore {
 
   static readonly DEFAULT_SESSION_TITLE = "新会话";
 
+  // hydrateSession (read path) is called multiple times per agent turn and on
+  // every updateSession. The session-state JSON and workspace-state JSON were
+  // re-read + re-parsed each call. Cache the parsed results; the only in-
+  // process mutation paths are writeSession / writeWorkspaceState (and
+  // deleteSession), which refresh or drop the cache. null is a valid cached
+  // value, so *Known sets track resolved keys.
+  private readonly sessionCache = new Map<string, SessionSnapshot | null>();
+  private readonly sessionCacheKnown = new Set<string>();
+  private readonly workspaceStateCache = new Map<string, WorkspaceState | null>();
+  private readonly workspaceStateCacheKnown = new Set<string>();
+
+  private sessionCacheKey(rootPath: string, sessionId: string): string {
+    return `${rootPath} ${sessionId}`;
+  }
+
   private readWorkspaceStateFile(statePath: string): WorkspaceState | null {
     if (!fs.existsSync(statePath)) {
       return null;
@@ -54,23 +69,46 @@ export class SessionStore {
   }
 
   private readWorkspaceState(rootPath: string): WorkspaceState | null {
+    if (this.workspaceStateCacheKnown.has(rootPath)) {
+      return this.workspaceStateCache.get(rootPath) ?? null;
+    }
     const statePath = this.options.storageLayout.resolveWorkspaceStatePath(rootPath);
-    return statePath ? this.readWorkspaceStateFile(statePath) : null;
+    const state = statePath ? this.readWorkspaceStateFile(statePath) : null;
+    this.workspaceStateCacheKnown.add(rootPath);
+    this.workspaceStateCache.set(rootPath, state);
+    return state;
   }
 
   private writeWorkspaceState(rootPath: string, state: WorkspaceState): void {
     const statePath = this.options.storageLayout.getWorkspaceStatePath(rootPath);
     this.options.storageLayout.ensureDir(statePath);
     writeJsonAtomic(statePath, state);
+    this.workspaceStateCacheKnown.add(rootPath);
+    this.workspaceStateCache.set(rootPath, state);
   }
 
   private writeSession(rootPath: string, session: SessionSnapshot): void {
     const sessionPath = this.options.storageLayout.getSessionStatePath(rootPath, session.id);
     this.options.storageLayout.ensureDir(sessionPath);
     writeJsonAtomic(sessionPath, session);
+    const key = this.sessionCacheKey(rootPath, session.id);
+    this.sessionCacheKnown.add(key);
+    this.sessionCache.set(key, session);
   }
 
   private readSession(rootPath: string, sessionId: string): SessionSnapshot | null {
+    const key = this.sessionCacheKey(rootPath, sessionId);
+    if (this.sessionCacheKnown.has(key)) {
+      return this.sessionCache.get(key) ?? null;
+    }
+
+    const session = this.readSessionFromDisk(rootPath, sessionId);
+    this.sessionCacheKnown.add(key);
+    this.sessionCache.set(key, session);
+    return session;
+  }
+
+  private readSessionFromDisk(rootPath: string, sessionId: string): SessionSnapshot | null {
     const sessionPath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
     if (!sessionPath || !fs.existsSync(sessionPath)) {
       return null;
@@ -84,6 +122,12 @@ export class SessionStore {
       latestPromptId: parsed.latestPromptId ?? null,
       contextUsage: parsed.contextUsage ?? null
     };
+  }
+
+  private invalidateSessionCache(rootPath: string, sessionId: string): void {
+    const key = this.sessionCacheKey(rootPath, sessionId);
+    this.sessionCacheKnown.delete(key);
+    this.sessionCache.delete(key);
   }
 
   private deriveSessionFromTranscript(
@@ -473,6 +517,8 @@ export class SessionStore {
         fs.rmSync(directoryPath, { recursive: true, force: true });
       }
     }
+
+    this.invalidateSessionCache(rootPath, sessionId);
 
     this.writeWorkspaceState(rootPath, {
       workspace: workspaceState.workspace,

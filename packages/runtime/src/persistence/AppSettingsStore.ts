@@ -38,6 +38,12 @@ type AppSettingsStoreOptions = {
 };
 
 export class AppSettingsStore {
+  // App settings are read many times per agent turn (loop bound, gateway
+  // context budget, tool execution, ...). The file is small but each read did
+  // existsSync + readFileSync + JSON.parse. Cache the parsed result; write()
+  // is the only in-process mutation path and refreshes the cache.
+  private cached: AppSettings | null = null;
+
   constructor(private readonly options: AppSettingsStoreOptions) {}
 
   private ensureParentDir(): void {
@@ -45,6 +51,15 @@ export class AppSettingsStore {
   }
 
   read(): AppSettings {
+    if (this.cached) {
+      return this.cached;
+    }
+
+    this.cached = this.readFromDisk();
+    return this.cached;
+  }
+
+  private readFromDisk(): AppSettings {
     if (!fs.existsSync(this.options.path)) {
       return DEFAULT_APP_SETTINGS;
     }
@@ -105,6 +120,7 @@ export class AppSettingsStore {
 
     this.ensureParentDir();
     writeJsonAtomic(this.options.path, nextSettings);
+    this.cached = nextSettings;
     return nextSettings;
   }
 }

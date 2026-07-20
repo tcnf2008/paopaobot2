@@ -481,14 +481,14 @@ export class PaopaoRuntime {
         this.skillUsageStore.listActiveForSession(workspaceRoot, sessionId),
       activateSkill: (input) => {
         const activeSkill = this.skillUsageStore.activate(input);
-        this.skillCatalogService.reload(input.rootPath);
+        this.skillCatalogService.touchSkillLastUsedAt(input.rootPath, input.skillId);
         this.emitSkillLibraryUpdated(input.rootPath, input.workspaceId);
         return activeSkill;
       },
       recordSkillLoad: (input) => {
         const activeSkill = this.skillUsageStore.recordLoad(input);
         if (activeSkill) {
-          this.skillCatalogService.reload(input.rootPath);
+          this.skillCatalogService.touchSkillLastUsedAt(input.rootPath, input.skillId);
           this.emitSkillLibraryUpdated(input.rootPath, activeSkill.workspaceId);
         }
         return activeSkill;

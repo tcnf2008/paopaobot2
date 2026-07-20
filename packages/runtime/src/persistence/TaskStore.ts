@@ -40,6 +40,15 @@ type UpdateTaskInput = {
 export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
+  // getTask (called by updateTask and getActiveTaskForTurn every turn) used to
+  // readdirSync the whole project dir + read each candidate file, and listTasks
+  // scanned every session's tasks dir on every call. Cache the full task list
+  // per workspace; getTask reuses it. createTask/updateTask update the cache in
+  // place; delete drops the affected entry. [] is a valid cached value, so a
+  // known-set tracks resolved workspaces.
+  private readonly taskListCache = new Map<string, TaskSnapshot[]>();
+  private readonly taskListCacheKnown = new Set<string>();
+
   private normalizeTask(task: TaskSnapshot): TaskSnapshot {
     const rawStatus = (task as { status?: string }).status;
     return {
@@ -62,6 +71,35 @@ export class TaskStore {
     if (resolvedPath && fs.existsSync(resolvedPath)) {
       fs.rmSync(resolvedPath, { force: true });
     }
+    this.dropCachedTask(rootPath, task.id);
+  }
+
+  // Keep the cached list in sync without forcing a full re-read on the next
+  // listTasks/getTask. No-op when the cache is cold (the next read will pick
+  // up the fresh on-disk state).
+  private setCachedTask(rootPath: string, task: TaskSnapshot): void {
+    if (!this.taskListCacheKnown.has(rootPath)) {
+      return;
+    }
+    const existing = this.taskListCache.get(rootPath) ?? [];
+    const next = [...existing.filter((entry) => entry.id !== task.id), task].sort((left, right) =>
+      right.updatedAt.localeCompare(left.updatedAt)
+    );
+    this.taskListCache.set(rootPath, next);
+  }
+
+  private dropCachedTask(rootPath: string, taskId: string): void {
+    if (!this.taskListCacheKnown.has(rootPath)) {
+      return;
+    }
+    const existing = this.taskListCache.get(rootPath) ?? [];
+    if (!existing.some((entry) => entry.id === taskId)) {
+      return;
+    }
+    this.taskListCache.set(
+      rootPath,
+      existing.filter((entry) => entry.id !== taskId)
+    );
   }
 
   createTask(rootPath: string, input: CreateTaskInput): TaskSnapshot {
@@ -92,29 +130,26 @@ export class TaskStore {
     const taskPath = this.options.storageLayout.getTaskPath(rootPath, input.sessionId, task.id);
     this.options.storageLayout.ensureDir(taskPath);
     writeJsonAtomic(taskPath, task);
+    this.setCachedTask(rootPath, task);
     return task;
   }
 
   getTask(rootPath: string, taskId: string): TaskSnapshot | null {
-    const projectDir = this.options.storageLayout.getProjectDir(rootPath);
-    const preferredMatches = fs.existsSync(projectDir)
-      ? fs
-          .readdirSync(projectDir, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .map((entry) =>
-            this.options.storageLayout.resolveTaskPath(rootPath, entry.name, taskId)
-          )
-          .filter((candidate): candidate is string => Boolean(candidate))
-      : [];
-    const taskPath = preferredMatches[0] ?? this.options.storageLayout.getLegacyTaskPath(rootPath, taskId);
-    if (!taskPath || !fs.existsSync(taskPath)) {
-      return null;
-    }
-
-    return this.normalizeTask(JSON.parse(fs.readFileSync(taskPath, "utf8")) as TaskSnapshot);
+    return this.listTasks(rootPath).find((task) => task.id === taskId) ?? null;
   }
 
   listTasks(rootPath: string): TaskSnapshot[] {
+    if (this.taskListCacheKnown.has(rootPath)) {
+      return this.taskListCache.get(rootPath) ?? [];
+    }
+
+    const tasks = this.listTasksFromDisk(rootPath);
+    this.taskListCacheKnown.add(rootPath);
+    this.taskListCache.set(rootPath, tasks);
+    return tasks;
+  }
+
+  private listTasksFromDisk(rootPath: string): TaskSnapshot[] {
     const tasks = new Map<string, TaskSnapshot>();
     const projectDir = this.options.storageLayout.getProjectDir(rootPath);
     if (fs.existsSync(projectDir)) {
@@ -179,6 +214,7 @@ export class TaskStore {
     const taskPath = this.options.storageLayout.getTaskPath(rootPath, next.sessionId, taskId);
     this.options.storageLayout.ensureDir(taskPath);
     writeJsonAtomic(taskPath, next);
+    this.setCachedTask(rootPath, next);
     return next;
   }
 

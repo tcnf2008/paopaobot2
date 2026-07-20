@@ -248,3 +248,61 @@ test("SkillCatalogService treats file_patterns as conditional activation and mat
     ["skill:user:always-on", "skill:user:doc-writer"]
   );
 });
+
+test("SkillCatalogService.touchSkillLastUsedAt refreshes one skill without a full re-scan", () => {
+  const userRoot = createTempDir("skill-user-");
+  const workspaceRoot = createTempDir("skill-workspace-");
+
+  writeSkill({
+    rootDir: userRoot,
+    name: "alpha",
+    title: "Alpha",
+    description: "Alpha skill."
+  });
+  writeSkill({
+    rootDir: userRoot,
+    name: "beta",
+    title: "Beta",
+    description: "Beta skill."
+  });
+
+  const usage = new Map<string, string | null>([
+    ["skill:user:alpha", null],
+    ["skill:user:beta", null]
+  ]);
+  let scanCount = 0;
+  const service = new SkillCatalogService({
+    userRoot,
+    nowIso: () => "2026-04-09T10:00:00.000Z",
+    readLastUsedAt: (skillId) => {
+      scanCount += 1;
+      return usage.get(skillId) ?? null;
+    }
+  });
+
+  // Populate the cache. readLastUsedAt fires once per skill during the scan.
+  service.listSkills(workspaceRoot);
+  const scansAfterInitialScan = scanCount;
+
+  const alphaBefore = service.getSkill(workspaceRoot, "skill:user:alpha");
+  assert.equal(alphaBefore?.lastUsedAt, null);
+
+  usage.set("skill:user:alpha", "2026-04-10T10:00:00.000Z");
+  service.touchSkillLastUsedAt(workspaceRoot, "skill:user:alpha");
+
+  // Only the touched skill's lastUsedAt is re-read; the other skill is NOT
+  // re-scanned (no full reload).
+  assert.equal(scanCount, scansAfterInitialScan + 1);
+
+  const alphaAfter = service.getSkill(workspaceRoot, "skill:user:alpha");
+  assert.equal(alphaAfter?.lastUsedAt, "2026-04-10T10:00:00.000Z");
+
+  // The untouched skill is still present and unchanged.
+  const betaAfter = service.getSkill(workspaceRoot, "skill:user:beta");
+  assert.equal(betaAfter?.lastUsedAt, null);
+
+  // touchSkillLastUsedAt on a cold cache is a no-op (no throw, no scan).
+  const coldScanCountBefore = scanCount;
+  service.touchSkillLastUsedAt(createTempDir("skill-cold-"), "skill:user:alpha");
+  assert.equal(scanCount, coldScanCountBefore);
+});
