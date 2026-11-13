@@ -1,7 +1,10 @@
 import { exec, execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
+import { getSyncedEnvironment } from "../shellEnvironment.ts";
+import { interpretCommandResult } from "./bashCommandSemantics.ts";
 import {
   assertCommandWithinAccessPolicy,
   coerceOptionalBoolean,
@@ -218,7 +221,8 @@ function buildWindowsPowerShellArgs(shellPath: string, command: string): string[
     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
     "try { chcp 65001 > $null } catch {}"
   ].join("; ");
-  const commandText = `${utf8Prelude}; ${command}`;
+  const exitCodeCapture = "; $_ec = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 }; exit $_ec";
+  const commandText = `${utf8Prelude}; ${command}${exitCodeCapture}`;
   const shellName = shellPath.toLowerCase();
   const baseArgs = ["-NoLogo", "-NoProfile", "-NonInteractive"];
 
@@ -342,8 +346,12 @@ export const BashTool = buildTool({
 
     let stdout = "";
     let stderr = "";
+    let exitCode = 0;
+    const timeoutMs = input.timeout ?? 15_000;
+
+    const baseEnvironment = getSyncedEnvironment();
     const environment = {
-      ...process.env,
+      ...baseEnvironment,
       PAOPAO_WORKSPACE_ROOT: context.workspaceRoot,
       ...(context.sessionId ? { PAOPAO_SESSION_ID: context.sessionId } : {}),
       ...(context.sessionOutputDir
@@ -360,37 +368,93 @@ export const BashTool = buildTool({
         : {})
     };
 
-    if (process.platform === "win32") {
-      const shellPath = resolveWindowsShell();
-      const result = await execFileAsync(
-        shellPath,
-        buildWindowsPowerShellArgs(shellPath, input.command),
-        {
+    try {
+      if (process.platform === "win32") {
+        const shellPath = resolveWindowsShell();
+        const result = await execFileAsync(
+          shellPath,
+          buildWindowsPowerShellArgs(shellPath, input.command),
+          {
+            cwd: workingDirectory,
+            timeout: timeoutMs,
+            maxBuffer: 8 * 1024 * 1024,
+            encoding: "utf8",
+            windowsHide: true,
+            env: environment,
+            signal: context.signal
+          }
+        );
+        stdout = result.stdout;
+        stderr = result.stderr;
+        exitCode = 0;
+      } else {
+        const result = await execAsync(input.command, {
           cwd: workingDirectory,
-          timeout: input.timeout ?? 15_000,
+          timeout: timeoutMs,
           maxBuffer: 8 * 1024 * 1024,
-          encoding: "utf8",
-          windowsHide: true,
+          shell: resolveShell(),
           env: environment,
           signal: context.signal
+        });
+        stdout = result.stdout;
+        stderr = result.stderr;
+        exitCode = 0;
+      }
+    } catch (error: unknown) {
+      if (context.signal?.aborted) {
+        throw error;
+      }
+
+      const execError = error as {
+        killed?: boolean;
+        signal?: string;
+        code?: number | string;
+        stdout?: string;
+        stderr?: string;
+      };
+
+      if (execError?.killed && (execError?.signal === "SIGTERM" || execError?.code === "ETIMEDOUT")) {
+        throw new Error(`Command timed out after ${timeoutMs}ms: ${input.command}`);
+      }
+
+      stdout = typeof execError?.stdout === "string" ? execError.stdout : "";
+      stderr = typeof execError?.stderr === "string" ? execError.stderr : "";
+
+      if (typeof execError?.code === "number") {
+        exitCode = execError.code;
+      } else if (execError?.signal) {
+        const sigCode = os.constants.signals[execError.signal as keyof typeof os.constants.signals] ?? 9;
+        exitCode = 128 + sigCode;
+        if (!stderr) {
+          stderr = `Process terminated by signal ${execError.signal}`;
         }
-      );
-      stdout = result.stdout;
-      stderr = result.stderr;
-    } else {
-      const result = await execAsync(input.command, {
-        cwd: workingDirectory,
-        timeout: input.timeout ?? 15_000,
-        maxBuffer: 8 * 1024 * 1024,
-        shell: resolveShell(),
-        env: environment,
-        signal: context.signal
-      });
-      stdout = result.stdout;
-      stderr = result.stderr;
+      } else {
+        throw error;
+      }
     }
 
-    const rawOutputText = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
+    const semantic = interpretCommandResult(input.command, exitCode, stdout, stderr);
+
+    const parts: string[] = [];
+    const trimmedStdout = stdout.trimEnd();
+    const trimmedStderr = stderr.trimEnd();
+
+    if (trimmedStdout) {
+      parts.push(trimmedStdout);
+    }
+    if (trimmedStderr) {
+      parts.push(trimmedStderr);
+    }
+
+    if (exitCode !== 0) {
+      const isRedundant =
+        !semantic.message ||
+        semantic.message.toLowerCase().includes(`exit code ${exitCode}`);
+      const semanticNote = !isRedundant && semantic.message ? ` (${semantic.message})` : "";
+      parts.push(`Exit code ${exitCode}${semanticNote}`);
+    }
+
+    const rawOutputText = parts.join("\n");
 
     return {
       rawOutputText,
@@ -400,6 +464,9 @@ export const BashTool = buildTool({
       llmContent: {
         stdout: stdout.trimEnd(),
         stderr: stderr.trimEnd(),
+        exit_code: exitCode,
+        is_error: semantic.isError,
+        semantic_message: semantic.message ?? null,
         interrupted: false,
         background_task_id: null,
         cwd: workingDirectory,
@@ -410,6 +477,9 @@ export const BashTool = buildTool({
       buildPersistedLlmContent: (persisted) => ({
         stdout: null,
         stderr: null,
+        exit_code: exitCode,
+        is_error: semantic.isError,
+        semantic_message: semantic.message ?? null,
         interrupted: false,
         background_task_id: null,
         cwd: workingDirectory,

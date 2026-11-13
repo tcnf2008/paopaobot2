@@ -91,6 +91,7 @@ import { BrowserSessionManager } from "./browser/index.ts";
 import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
 import type { SessionWorkingDirectories } from "./tooling/types.ts";
+import { syncProcessShellEnvironment, getSyncedEnvironment } from "./tooling/shellEnvironment.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -232,6 +233,7 @@ export class PaopaoRuntime {
 
   constructor(options: RuntimeOptions = {}) {
     loadRuntimeEnv(options.repoRoot);
+    syncProcessShellEnvironment();
     this.dataRoot = path.resolve(options.dataRoot ?? path.join(os.homedir(), APP_DIR_NAME));
     fs.mkdirSync(this.dataRoot, { recursive: true });
     fs.mkdirSync(path.join(this.dataRoot, "logs"), { recursive: true });
@@ -2689,3 +2691,5 @@ export function createPaopaoRuntime(options?: RuntimeOptions): PaopaoRuntime {
 }
 
 export * from "./skills/index.ts";
+export { syncProcessShellEnvironment, getSyncedEnvironment } from "./tooling/shellEnvironment.ts";
+export { interpretCommandResult, extractBaseCommand } from "./tooling/tools/bashCommandSemantics.ts";

@@ -552,7 +552,7 @@ function buildToolResultEntry(
     ? (getTranscriptMessageMetadata(toolResult)?.llmContent as Record<string, unknown>)
     : null;
   const target = getToolTarget(toolUse, toolResult);
-  const isError = toolResult.kind === "error";
+  const isError = toolResult.kind === "error" || Boolean(llmContent?.is_error);
   const failureDetail = compactText(getTranscriptMessageText(toolResult), 110);
 
   if (toolName === "Edit") {

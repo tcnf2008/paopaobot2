@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from "electron";
-import { createPaopaoRuntime } from "@paopao/runtime";
+import { createPaopaoRuntime, syncProcessShellEnvironment } from "@paopao/runtime";
 import {
   createAppLogger,
   resolveProcessRuntimeInfo,
@@ -48,6 +48,7 @@ const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
   scope: "desktop-main"
 });
 setupProcessLogging(logger);
+syncProcessShellEnvironment();
 
 protocol.registerSchemesAsPrivileged([
   {
