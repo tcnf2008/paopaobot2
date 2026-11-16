@@ -16,12 +16,14 @@ import {
 const DEFAULT_TOOL_RESULT_CHAR_BUDGET = 10_000;
 const DEFAULT_TOOL_RESULT_PREVIEW_CHARS = 1_000;
 const DEFAULT_RECENT_TOOL_RESULT_COUNT = 8;
+const DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
 
 export type TranscriptProtocolNormalization = {
   messages: QueryProtocolMessage[];
   droppedDuplicateToolUses: number;
   droppedOrphanToolResults: number;
   compactedToolResults: number;
+  collapsedToolCalls: number;
   issues: TranscriptNormalizationIssue[];
 };
 
@@ -175,6 +177,8 @@ export function normalizeTranscriptForModel(
     issues?: TranscriptNormalizationIssue[];
     recentToolResultCount?: number;
     toolResultCharBudget?: number;
+    collapseContext?: boolean;
+    collapseThresholdToolCalls?: number;
   }
 ): TranscriptProtocolNormalization {
   const normalized: QueryProtocolMessage[] = [];
@@ -188,9 +192,21 @@ export function normalizeTranscriptForModel(
       .slice(-1 * (options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT))
       .map((message) => message.id)
   );
+
+  const collapseThreshold =
+    options?.collapseThresholdToolCalls ??
+    options?.recentToolResultCount ??
+    DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS;
+  const collapsibleToolResultIds = new Set(
+    toolMessages.length > collapseThreshold
+      ? toolMessages.slice(0, toolMessages.length - collapseThreshold).map((m) => m.id)
+      : []
+  );
+
   let droppedDuplicateToolUses = 0;
   let droppedOrphanToolResults = 0;
   let compactedToolResults = 0;
+  let collapsedToolCalls = 0;
 
   for (const message of messages) {
     if (message.role === "assistant" && message.kind === "tool_use") {
@@ -239,16 +255,29 @@ export function normalizeTranscriptForModel(
       }
 
       pendingToolUses.delete(toolCallId);
+      const isEligibleForCollapse = options?.collapseContext && collapsibleToolResultIds.has(message.id);
       const shouldCompact = shouldMicrocompactToolResult(
         message,
         recentToolResultIds,
         options?.toolResultCharBudget ?? DEFAULT_TOOL_RESULT_CHAR_BUDGET
       );
-      const content = shouldCompact
-        ? compactToolResultContent(message, pendingToolUse, DEFAULT_TOOL_RESULT_PREVIEW_CHARS)
-        : getTranscriptToolResultText(message);
-      if (shouldCompact) {
+
+      let content: string;
+      if (isEligibleForCollapse) {
+        collapsedToolCalls += 1;
+        const targetHint = buildTargetHint(pendingToolUse);
+        const preview = truncateText(getTranscriptToolResultText(message), 240);
+        const isError =
+          message.kind === "error" ||
+          Boolean(getTranscriptMessageMetadata(message)?.is_error) ||
+          Boolean(getTranscriptMessageMetadata(message)?.recovered);
+        const status = isError ? "failed" : "completed";
+        content = `<collapsed_tool_call tool="${pendingToolUse.toolName ?? "tool"}" ${targetHint ? `hint="${targetHint}" ` : ""}status="${status}">${preview}</collapsed_tool_call>`;
+      } else if (shouldCompact) {
         compactedToolResults += 1;
+        content = compactToolResultContent(message, pendingToolUse, DEFAULT_TOOL_RESULT_PREVIEW_CHARS);
+      } else {
+        content = getTranscriptToolResultText(message);
       }
 
       normalized.push({
@@ -283,6 +312,7 @@ export function normalizeTranscriptForModel(
     droppedDuplicateToolUses,
     droppedOrphanToolResults,
     compactedToolResults,
+    collapsedToolCalls,
     issues: options?.issues ?? []
   };
 }

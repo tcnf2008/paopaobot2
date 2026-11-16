@@ -194,6 +194,15 @@ function toAnthropicMessages(messages: QueryProtocolMessage[]): {
     }
   }
 
+  // Anthropic API 严格要求消息历史的第一条必须为 user 角色。
+  // 若因历史裁剪或单任务长工具链导致保留区首条消息为 assistant，自动注入一条用户提示，确保 100% 协议安全。
+  if (projected.length > 0 && projected[0].role === "assistant") {
+    projected.unshift({
+      role: "user",
+      content: [{ type: "text", text: "请结合上述系统提示与历史上下文继续推进任务。" }]
+    });
+  }
+
   return {
     system: systemParts.join("\n\n"),
     messages: projected

@@ -527,10 +527,10 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
   const skillConstraints = compaction.structuredSummary.skillConstraints ?? [];
   const skillResourcesLoaded = compaction.structuredSummary.skillResourcesLoaded ?? [];
   return {
-    role: "system",
+    role: "user",
     content: [
-      "已 compact 的 transcript 摘要。",
-      `该摘要覆盖到 sequence ${compaction.upToSequenceNo} 的 transcript 消息。`,
+      "已 compact 的历史工作与进展摘要：",
+      `该摘要覆盖到 sequence ${compaction.upToSequenceNo} 的历史消息。`,
       `事实：${compaction.structuredSummary.facts.join(" | ") || "(无)"}`,
       `已完成动作：${compaction.structuredSummary.completedActions.join(" | ") || "(无)"}`,
       `未解决问题：${compaction.structuredSummary.openQuestions.join(" | ") || "(无)"}`,
@@ -539,7 +539,9 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
       `使用过的 skills：${skillsUsed.join(" | ") || "(无)"}`,
       `skill 约束：${skillConstraints.join(" | ") || "(无)"}`,
       `已加载 skill 资源：${skillResourcesLoaded.join(" | ") || "(无)"}`,
-      compaction.summaryText
+      compaction.summaryText,
+      "",
+      "请结合以上历史工作进展与当前工作区状态，继续执行并推进未完成的任务。"
     ].join("\n")
   };
 }

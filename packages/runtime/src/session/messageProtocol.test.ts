@@ -195,3 +195,93 @@ test("normalizeTranscriptForModel microcompacts only older long tool results", (
   assert.equal(toolContents.at(-1), "step-9");
   assert.ok((toolContents[0] ?? "").length < 2_000);
 });
+
+test("normalizeTranscriptForModel projects collapsed views for older completed tool calls when collapseContext is enabled", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+
+  // 生成 10 个工具调用轮次
+  for (let i = 1; i <= 10; i += 1) {
+    const toolCallId = `call_${i}`;
+    messages.push(
+      makeMessage({
+        sequenceNo: i * 2 - 1,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: `Reading file ${i}`,
+        contentJson: {
+          toolCallId,
+          toolName: "Read",
+          input: { file_path: `/src/file_${i}.ts` }
+        }
+      })
+    );
+    messages.push(
+      makeMessage({
+        sequenceNo: i * 2,
+        role: "tool",
+        kind: "tool_result",
+        contentText: `Content of file ${i} with long implementation details...`,
+        contentJson: { toolCallId, toolName: "Read" }
+      })
+    );
+  }
+
+  // 开启 collapseContext，门槛设为 4 个（即最近 4 个保持完整，前 6 个折叠）
+  const normalized = normalizeTranscriptForModel(messages, {
+    collapseContext: true,
+    collapseThresholdToolCalls: 4
+  });
+
+  assert.equal(normalized.collapsedToolCalls, 6);
+  const toolMessages = normalized.messages.filter((m) => m.role === "tool");
+  assert.equal(toolMessages.length, 10);
+
+  // 前 6 个应该包含 <collapsed_tool_call
+  assert.ok(toolMessages[0].content.includes("<collapsed_tool_call"));
+  assert.ok(toolMessages[0].content.includes('tool="Read"'));
+  assert.ok(toolMessages[5].content.includes("<collapsed_tool_call"));
+
+  // 后 4 个保持原始输出
+  assert.ok(!toolMessages[6].content.includes("<collapsed_tool_call"));
+  assert.ok(toolMessages[9].content.includes("Content of file 10"));
+});
+
+test("normalizeTranscriptForModel does not collapse tool calls when collapseContext is disabled by default", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+
+  for (let i = 1; i <= 10; i += 1) {
+    const toolCallId = `call_${i}`;
+    messages.push(
+      makeMessage({
+        sequenceNo: i * 2 - 1,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: `Reading file ${i}`,
+        contentJson: {
+          toolCallId,
+          toolName: "Read",
+          input: { file_path: `/src/file_${i}.ts` }
+        }
+      })
+    );
+    messages.push(
+      makeMessage({
+        sequenceNo: i * 2,
+        role: "tool",
+        kind: "tool_result",
+        contentText: `Full content of file ${i}`,
+        contentJson: { toolCallId, toolName: "Read" }
+      })
+    );
+  }
+
+  // 默认不传 collapseContext
+  const normalized = normalizeTranscriptForModel(messages);
+
+  assert.equal(normalized.collapsedToolCalls, 0);
+  const toolMessages = normalized.messages.filter((m) => m.role === "tool");
+  assert.equal(toolMessages.length, 10);
+  for (let i = 0; i < 10; i += 1) {
+    assert.ok(!toolMessages[i].content.includes("<collapsed_tool_call"));
+  }
+});

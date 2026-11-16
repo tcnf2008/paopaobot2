@@ -58,10 +58,11 @@ import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.t
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
-import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
+import { findSafeCompactionBoundary, repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import {
   estimateQueryProtocolMessagesTokens,
-  estimateQueryTurnContextUsage
+  estimateQueryTurnContextUsage,
+  estimateTextTokens
 } from "./tokenBudget.ts";
 import type {
   EvaluateTurnInput,
@@ -316,6 +317,70 @@ export function shouldRewriteBrowserOpenToWebFetch(plan: ToolCallPlan, prompt: s
 
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
+
+  static readonly MAX_COMPACTED_SUMMARY_TOKENS = 2_000;
+
+  static enforceCompactionSummaryTokenLimit(
+    summaryText: string,
+    maxTokens: number = QueryLoop.MAX_COMPACTED_SUMMARY_TOKENS
+  ): string {
+    const trimmed = summaryText.trim();
+    const tokens = estimateTextTokens(trimmed);
+    if (tokens <= maxTokens) {
+      return trimmed;
+    }
+    const maxChars = maxTokens * 4;
+    const targetHead = Math.floor(maxChars * 0.7);
+    const targetTail = Math.floor(maxChars * 0.25);
+
+    // 语义边界保护：优先在段落（\n\n）或换行（\n）处对齐，避免截断在词句或 Markdown 结构中间
+    let headCut = targetHead;
+    const doubleNewlineHead = trimmed.lastIndexOf("\n\n", targetHead);
+    if (doubleNewlineHead > targetHead * 0.5) {
+      headCut = doubleNewlineHead;
+    } else {
+      const singleNewlineHead = trimmed.lastIndexOf("\n", targetHead);
+      if (singleNewlineHead > targetHead * 0.6) {
+        headCut = singleNewlineHead;
+      }
+    }
+    const head = trimmed.slice(0, headCut).trimEnd();
+
+    let tailStart = trimmed.length - targetTail;
+    const doubleNewlineTail = trimmed.indexOf("\n\n", tailStart);
+    if (doubleNewlineTail !== -1 && doubleNewlineTail < trimmed.length - targetTail * 0.3) {
+      tailStart = doubleNewlineTail + 2;
+    } else {
+      const singleNewlineTail = trimmed.indexOf("\n", tailStart);
+      if (singleNewlineTail !== -1 && singleNewlineTail < trimmed.length - targetTail * 0.3) {
+        tailStart = singleNewlineTail + 1;
+      }
+    }
+    const tail = trimmed.slice(tailStart).trimStart();
+
+    return `${head}\n\n... [摘要长度超出 ${maxTokens} tokens 预算，已自动精炼修剪] ...\n\n${tail}`;
+  }
+
+  static resolveCompactedSummaryText(
+    newSummary: string,
+    existingCompaction: SessionCompactionSnapshot | null
+  ): string {
+    let finalSummary = newSummary.trim();
+    if (existingCompaction) {
+      const prevSummary = existingCompaction.summaryText.trim();
+      const isFallbackSummary =
+        finalSummary.startsWith("更早的 transcript 摘要：") ||
+        finalSummary.startsWith("Session memory 摘要：");
+
+      // 如果属于 fallback 摘要且当前摘要并未包含旧摘要内容，才进行前置拼接，防止多轮降级重复累赘堆叠
+      if (isFallbackSummary) {
+        if (!finalSummary.includes(prevSummary)) {
+          finalSummary = `${prevSummary}\n\n${finalSummary}`;
+        }
+      }
+    }
+    return QueryLoop.enforceCompactionSummaryTokenLimit(finalSummary);
+  }
 
   private static readonly MODEL_RETRY_DELAYS_MS = [3_000, 4_000, 5_000, 6_000, 10_000] as const;
 
@@ -851,15 +916,16 @@ export class QueryLoop {
     const uncompactedMessages = messages.filter(
       (message) => message.sequenceNo > (existingCompaction?.upToSequenceNo ?? 0)
     );
-    if (uncompactedMessages.length <= QueryLoop.COMPACTION_RETAIN_RECENT) {
+    const boundary = findSafeCompactionBoundary(
+      uncompactedMessages,
+      QueryLoop.COMPACTION_RETAIN_RECENT
+    );
+    if (!boundary.safe || boundary.cutoffIndex <= 0) {
       return reusableView;
     }
 
     this.updateSession(workspace, session.id, { status: "compacting" });
-    const messagesToCompact = uncompactedMessages.slice(
-      0,
-      Math.max(0, uncompactedMessages.length - QueryLoop.COMPACTION_RETAIN_RECENT)
-    );
+    const messagesToCompact = uncompactedMessages.slice(0, boundary.cutoffIndex);
     if (messagesToCompact.length === 0) {
       this.updateSession(workspace, session.id, { status: "retrying" });
       return reusableView;
@@ -895,9 +961,7 @@ export class QueryLoop {
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
-      summaryText: existingCompaction
-        ? `${existingCompaction.summaryText}\n\n${summaryText}`
-        : summaryText,
+      summaryText: QueryLoop.resolveCompactedSummaryText(summaryText, existingCompaction),
       summaryVersion: 3,
       structuredSummary: existingStructuredSummary
         ? {
@@ -965,19 +1029,20 @@ export class QueryLoop {
     agentType: string,
     signal?: AbortSignal
   ): Promise<string> {
-    if (sessionMemory && sessionMemory.upToSequenceNo >= messagesToCompact.at(-1)!.sequenceNo) {
+    const lastSequenceNo = messagesToCompact.at(-1)?.sequenceNo ?? 0;
+    if (sessionMemory?.content && sessionMemory.upToSequenceNo >= lastSequenceNo) {
       return [
         "Session memory 摘要：",
         sessionMemory.content
       ].join("\n\n");
     }
-
     const repaired = repairTranscriptForRuntime({
       sessionId: existingCompaction?.sessionId ?? messagesToCompact[0]?.sessionId ?? "session",
       messages: messagesToCompact
     });
     const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
-      issues: repaired.issues
+      issues: repaired.issues,
+      collapseContext: true
     });
 
     try {

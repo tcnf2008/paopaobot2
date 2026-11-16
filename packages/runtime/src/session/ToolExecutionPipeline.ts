@@ -33,6 +33,120 @@ import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type { ToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
 import { truncatePreview } from "../tooling/common.ts";
+import { estimateTextTokens } from "./tokenBudget.ts";
+
+export const DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS = 3_000;
+export const DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS = 12_000;
+export const DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS = 1_500;
+export const DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS = 500;
+
+// 针对代码阅读 Read 工具的分级放宽预算：20,000 tokens 或 55,000 字符（包容 ReadTool 内部 50,000 字符加告警后缀）
+export const READ_TOOL_BUDGET_MAX_TOKENS = 20_000;
+export const READ_TOOL_BUDGET_MAX_CHARS = 55_000;
+export const READ_TOOL_BUDGET_HEAD_CHARS = 25_000;
+export const READ_TOOL_BUDGET_TAIL_CHARS = 5_000;
+
+// 保持兼容别名
+export const TOOL_RESULT_BUDGET_MAX_TOKENS = DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS;
+export const TOOL_RESULT_BUDGET_HEAD_CHARS = DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS;
+export const TOOL_RESULT_BUDGET_TAIL_CHARS = DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS;
+
+export type ToolResultBudgetOutcome = {
+  outputText: string;
+  isBudgetTruncated: boolean;
+  persistedArtifact: ReturnType<ArtifactStore["persistArtifact"]> | null;
+  estimatedTokens: number;
+  originalChars: number;
+};
+
+/**
+ * 在 maxHeadChars 范围内寻找最后一个换行符，实现整行截断（Line-boundary-aware），避免把一行代码或中文字符拦腰截断
+ */
+function sliceLineBoundaryHead(text: string, maxHeadChars: number): string {
+  if (text.length <= maxHeadChars) {
+    return text;
+  }
+  const lastNewline = text.lastIndexOf("\n", maxHeadChars);
+  if (lastNewline > maxHeadChars * 0.5) {
+    return text.slice(0, lastNewline);
+  }
+  return text.slice(0, maxHeadChars);
+}
+
+/**
+ * 在 maxTailChars 范围内寻找第一个换行符，保证尾部从新的一行完整开始
+ */
+function sliceLineBoundaryTail(text: string, maxTailChars: number): string {
+  if (text.length <= maxTailChars) {
+    return text;
+  }
+  const startPos = text.length - maxTailChars;
+  const firstNewline = text.indexOf("\n", startPos);
+  if (firstNewline !== -1 && firstNewline < text.length - maxTailChars * 0.3) {
+    return text.slice(firstNewline + 1);
+  }
+  return text.slice(startPos);
+}
+
+export function applyToolResultBudget(input: {
+  rawOutputText: string;
+  toolName: string;
+  artifactStore: ArtifactStore;
+  workspaceRoot: string;
+  sessionId: string;
+  existingPersisted?: ReturnType<ArtifactStore["persistArtifact"]> | null;
+  mimeType?: string;
+  maxTokens?: number;
+  maxChars?: number;
+  headChars?: number;
+  tailChars?: number;
+}): ToolResultBudgetOutcome {
+  const isReadTool = input.toolName === "Read";
+  const maxTokens =
+    input.maxTokens ?? (isReadTool ? READ_TOOL_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
+  const maxChars =
+    input.maxChars ?? (isReadTool ? READ_TOOL_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
+  const headChars =
+    input.headChars ?? (isReadTool ? READ_TOOL_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
+  const tailChars =
+    input.tailChars ?? (isReadTool ? READ_TOOL_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
+  const originalChars = input.rawOutputText.length;
+  const estimatedTokens = estimateTextTokens(input.rawOutputText);
+
+  if ((estimatedTokens <= maxTokens && originalChars <= maxChars) || originalChars <= headChars + tailChars) {
+    return {
+      outputText: input.rawOutputText,
+      isBudgetTruncated: false,
+      persistedArtifact: input.existingPersisted ?? null,
+      estimatedTokens,
+      originalChars
+    };
+  }
+
+  const persisted =
+    input.existingPersisted ??
+    input.artifactStore.persistArtifact({
+      rootPath: input.workspaceRoot,
+      sessionId: input.sessionId,
+      mimeType: input.mimeType || "text/plain",
+      artifactKind: "tool_result",
+      rawOutputText: input.rawOutputText,
+      preview: truncatePreview(input.rawOutputText, 800)
+    });
+
+  const head = headChars > 0 ? sliceLineBoundaryHead(input.rawOutputText, headChars) : "";
+  const tail = tailChars > 0 ? sliceLineBoundaryTail(input.rawOutputText, tailChars) : "";
+  const notice = `\n\n... [工具输出超出即时预算（约 ${estimatedTokens} tokens / ${originalChars} 字符），已自动截断。完整输出已保存至：${persisted.storageUri}] ...\n\n`;
+  const outputText = `${head}${notice}${tail}`;
+
+  return {
+    outputText,
+    isBudgetTruncated: true,
+    persistedArtifact: persisted,
+    estimatedTokens,
+    originalChars
+  };
+}
 
 function getOptionalInputString(input: Record<string, unknown>, key: string): string | undefined {
   const value = input[key];
@@ -604,12 +718,31 @@ export class ToolExecutionPipeline {
           ? await this.executeSubagentPlan(workspace, session, execution)
           : await executeToolPlan(execution.plan, executionContext);
       signal?.throwIfAborted();
-      const persisted = this.persistToolResultIfNeeded(
+      let persisted = this.persistToolResultIfNeeded(
         workspace,
         session,
         execution,
         result
       );
+
+      const budget = applyToolResultBudget({
+        rawOutputText: result.rawOutputText,
+        toolName: execution.plan.toolName,
+        artifactStore: this.options.artifactStore,
+        workspaceRoot: workspace.rootPath,
+        sessionId: session.id,
+        existingPersisted: persisted,
+        mimeType: result.mimeType
+      });
+
+      if (budget.persistedArtifact) {
+        persisted = budget.persistedArtifact;
+      }
+
+      const finalOutputText = budget.outputText;
+      const previewText = budget.isBudgetTruncated
+        ? truncatePreview(budget.outputText, 800)
+        : result.preview;
 
       const toolResultMessage = this.appendMessage(workspace, session.id, {
         role: "user",
@@ -619,14 +752,17 @@ export class ToolExecutionPipeline {
             type: "tool_result",
             tool_use_id: execution.toolCallId,
             tool_name: execution.plan.toolName,
-            content: result.rawOutputText
+            content: finalOutputText
           }
         ],
-        contentText: result.preview,
+        contentText: previewText,
         metadata: {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
           display: result.display ?? null,
+          budgetTruncated: budget.isBudgetTruncated,
+          originalChars: budget.originalChars,
+          estimatedTokens: budget.estimatedTokens,
           llmContent: persisted
             ? ("buildPersistedLlmContent" in result &&
               typeof result.buildPersistedLlmContent === "function"
@@ -647,6 +783,9 @@ export class ToolExecutionPipeline {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
           display: result.display ?? null,
+          budgetTruncated: budget.isBudgetTruncated,
+          originalChars: budget.originalChars,
+          estimatedTokens: budget.estimatedTokens,
           llmContent: persisted
             ? ("buildPersistedLlmContent" in result &&
               typeof result.buildPersistedLlmContent === "function"
