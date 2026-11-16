@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import type { WorkspaceEntrySnapshot } from "@paopao/shared";
+import { isImeKeyboardEvent } from "./imeHandling";
 
 export type MentionType = "file" | "folder" | "skill";
 
@@ -15,9 +16,10 @@ interface MentionMenuProps {
   onSelect: (item: MentionItem) => void;
   onClose: () => void;
   position: { top: number; left: number };
+  isImeActive?: () => boolean;
 }
 
-export function MentionMenu({ workspaceId, query, onSelect, onClose, position }: MentionMenuProps) {
+export function MentionMenu({ workspaceId, query, onSelect, onClose, position, isImeActive }: MentionMenuProps) {
   const [items, setItems] = useState<MentionItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [currentPath, setCurrentPath] = useState("");
@@ -102,6 +104,14 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position }:
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        isImeKeyboardEvent(e, {
+          isComposing: isImeActive?.()
+        })
+      ) {
+        return;
+      }
+
       if (items.length === 0) return;
       
       if (e.key === "ArrowDown") {
@@ -138,7 +148,7 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position }:
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [items, selectedIndex, onSelect]);
+  }, [items, selectedIndex, onSelect, isImeActive]);
 
   useEffect(() => {
     // Scroll selected item into view

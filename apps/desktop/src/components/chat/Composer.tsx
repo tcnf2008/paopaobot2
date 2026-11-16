@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RichTextComposerInput } from "./RichTextComposerInput";
+import { isImeKeyboardEvent } from "./imeHandling";
 import type { PendingAttachmentInput } from "@paopao/shared";
 
 type PendingComposerAttachment = {
@@ -216,6 +217,9 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isImeKeyboardEvent(e)) {
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void handleSend();

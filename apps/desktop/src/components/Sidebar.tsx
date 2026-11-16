@@ -20,6 +20,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import type { WorkspaceSidebarGroup } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
+import { isImeKeyboardEvent } from "./chat/imeHandling";
 import {
   buildSidebarSessionTree,
   collectSidebarAncestorSessionIds,
@@ -254,6 +255,9 @@ function WorkspaceGroupItem({
                   void onCommitRename(group.workspace.id, item.id);
                 }}
                 onKeyDown={(event) => {
+                  if (isImeKeyboardEvent(event)) {
+                    return;
+                  }
                   if (event.key === "Enter") {
                     event.preventDefault();
                     void onCommitRename(group.workspace.id, item.id);

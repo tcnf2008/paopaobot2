@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
+import { isImeKeyboardEvent } from "./chat/imeHandling";
 
 type CommandPaletteProps = {
   isOpen: boolean;
@@ -265,6 +266,10 @@ export function CommandPalette({
             if (event.key === "ArrowUp" || (event.key === "k" && event.ctrlKey)) {
               event.preventDefault();
               setSelectedIndex((current) => Math.max(current - 1, 0));
+              return;
+            }
+
+            if (isImeKeyboardEvent(event)) {
               return;
             }
 

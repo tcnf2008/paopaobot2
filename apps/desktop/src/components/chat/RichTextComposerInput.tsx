@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { MentionMenu, MentionItem } from "./MentionMenu";
+import { isImeKeyboardEvent } from "./imeHandling";
 
 interface RichTextComposerInputProps {
   value: string;
@@ -23,6 +24,8 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
   const internalRef = useRef<HTMLDivElement>(null);
   // Merge refs
   const editorRef = (ref as any) || internalRef;
+  const isComposingRef = useRef(false);
+  const lastCompositionEndTimeRef = useRef(0);
   const [mentionState, setMentionState] = useState<{
     active: boolean;
     query: string;
@@ -147,7 +150,28 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
     onChange(editorRef.current.innerHTML);
   };
 
+  const handleCompositionStart = () => {
+    isComposingRef.current = true;
+  };
+
+  const handleCompositionEnd = () => {
+    isComposingRef.current = false;
+    lastCompositionEndTimeRef.current = Date.now();
+    // 拼音输入结束（无论是上屏汉字还是按回车上屏英文单词），强制同步一次内容，确保 draft 与 DOM 一致
+    handleInput();
+  };
+
   const handleKeyDownInternal = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // 拦截拼音输入法合成中按键，以及确认英文/选词上屏伴随派发的 Enter 键
+    if (
+      isImeKeyboardEvent(e, {
+        isComposing: isComposingRef.current,
+        lastCompositionEndTime: lastCompositionEndTimeRef.current
+      })
+    ) {
+      return;
+    }
+
     if (mentionState.active) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -191,6 +215,8 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
         className="composer-rich-input"
         data-placeholder={placeholder}
         onInput={handleInput}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
         onKeyDown={handleKeyDownInternal}
         onPaste={onPaste}
         style={{
@@ -211,6 +237,15 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
           onSelect={insertMention}
           onClose={closeMention}
           position={{ top: mentionState.top, left: mentionState.left }}
+          isImeActive={() =>
+            isImeKeyboardEvent(
+              { key: "Enter" },
+              {
+                isComposing: isComposingRef.current,
+                lastCompositionEndTime: lastCompositionEndTimeRef.current
+              }
+            )
+          }
         />
       )}
     </div>
