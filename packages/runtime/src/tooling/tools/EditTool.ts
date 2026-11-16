@@ -81,17 +81,137 @@ function formatReadProgress(readSnapshot: Omit<ReadSnapshot, "content"> | null):
   return `Last Read covered ${readSnapshot.numLines}/${readSnapshot.totalLines} lines starting at line ${readSnapshot.startLine} (${modeText}).`;
 }
 
+function normalizeQuotes(str: string): string {
+  return str
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
+}
+
+function extractSourceSliceByLines(
+  source: string,
+  startLineIdx: number,
+  endLineIdx: number,
+  endsWithNewline: boolean
+): string {
+  const parts = source.split(/(\r?\n)/);
+  let result = "";
+  for (let k = startLineIdx; k <= endLineIdx; k += 1) {
+    const lineContent = parts[k * 2] ?? "";
+    const lineBreak = parts[k * 2 + 1] ?? "";
+    result += lineContent;
+    if (k < endLineIdx || endsWithNewline) {
+      result += lineBreak;
+    }
+  }
+  return result;
+}
+
+function adaptLineEndings(targetString: string, sampleOriginal: string): string {
+  if (sampleOriginal.includes("\r\n") && !targetString.includes("\r\n")) {
+    return targetString.replace(/\n/g, "\r\n");
+  }
+  return targetString;
+}
+
 function getActualMatchedString(source: string, oldString: string): string | null {
-  return source.includes(oldString) ? oldString : null;
+  // Level 1: 严格全等匹配
+  if (source.includes(oldString)) {
+    return oldString;
+  }
+
+  if (!oldString) {
+    return null;
+  }
+
+  const endsWithNewline = oldString.endsWith("\n") || oldString.endsWith("\r\n");
+  const oldStringWithoutTrailingNewline = endsWithNewline
+    ? oldString.replace(/\r?\n$/, "")
+    : oldString;
+  const sourceLinesRaw = source.split(/\r?\n/);
+  const oldLinesRaw = oldStringWithoutTrailingNewline.split(/\r?\n/);
+  const oldLineCount = oldLinesRaw.length;
+
+  if (oldLineCount === 0 || sourceLinesRaw.length < oldLineCount) {
+    return null;
+  }
+
+  // Level 2: 换行符统一（CRLF vs LF）比对
+  for (let i = 0; i <= sourceLinesRaw.length - oldLineCount; i += 1) {
+    let matches = true;
+    for (let j = 0; j < oldLineCount; j += 1) {
+      if (sourceLinesRaw[i + j] !== oldLinesRaw[j]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return extractSourceSliceByLines(source, i, i + oldLineCount - 1, endsWithNewline);
+    }
+  }
+
+  // Level 3: 引号归一化（全角弯引号 vs 直引号）比对
+  const oldLinesNormQuotes = oldLinesRaw.map(normalizeQuotes);
+  for (let i = 0; i <= sourceLinesRaw.length - oldLineCount; i += 1) {
+    let matches = true;
+    for (let j = 0; j < oldLineCount; j += 1) {
+      if (normalizeQuotes(sourceLinesRaw[i + j]) !== oldLinesNormQuotes[j]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return extractSourceSliceByLines(source, i, i + oldLineCount - 1, endsWithNewline);
+    }
+  }
+
+  // Level 4: 逐行行末空格归一化（trimEnd）比对
+  const oldLinesTrimEnd = oldLinesNormQuotes.map((line) => line.trimEnd());
+  for (let i = 0; i <= sourceLinesRaw.length - oldLineCount; i += 1) {
+    let matches = true;
+    for (let j = 0; j < oldLineCount; j += 1) {
+      if (normalizeQuotes(sourceLinesRaw[i + j]).trimEnd() !== oldLinesTrimEnd[j]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) {
+      return extractSourceSliceByLines(source, i, i + oldLineCount - 1, endsWithNewline);
+    }
+  }
+
+  // Level 5: 逐行行首尾宽松匹配（针对多行代码块，两端空白缩进平滑）
+  if (oldLineCount >= 2) {
+    const oldLinesTrimBoth = oldLinesNormQuotes.map((line) => line.trim());
+    const candidateMatches: number[] = [];
+    for (let i = 0; i <= sourceLinesRaw.length - oldLineCount; i += 1) {
+      let matches = true;
+      for (let j = 0; j < oldLineCount; j += 1) {
+        if (normalizeQuotes(sourceLinesRaw[i + j]).trim() !== oldLinesTrimBoth[j]) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        candidateMatches.push(i);
+      }
+    }
+    if (candidateMatches.length === 1) {
+      const matchIndex = candidateMatches[0];
+      return extractSourceSliceByLines(source, matchIndex, matchIndex + oldLineCount - 1, endsWithNewline);
+    }
+  }
+
+  return null;
 }
 
 function replaceContent(source: string, oldString: string, newString: string, replaceAll: boolean): string {
+  const adaptedNewString = adaptLineEndings(newString, oldString);
   if (replaceAll) {
-    return source.split(oldString).join(newString);
+    return source.split(oldString).join(adaptedNewString);
   }
 
   const index = source.indexOf(oldString);
-  return `${source.slice(0, index)}${newString}${source.slice(index + oldString.length)}`;
+  return `${source.slice(0, index)}${adaptedNewString}${source.slice(index + oldString.length)}`;
 }
 
 function validateReadPreconditions(
@@ -99,24 +219,54 @@ function validateReadPreconditions(
   context: ToolExecutionContext,
   currentContent: string
 ): ReadSnapshot {
-  const readSnapshot = findLatestFullRead(context.transcriptMessages, input.file_path);
+  // 1. 优先查找 Full Read
+  let readSnapshot = findLatestFullRead(context.transcriptMessages, input.file_path);
+
+  // 2. 如果没有 Full Read，检查是否有针对超大文件（行数 > 200 或字符 > 50,000）的定向读取，以解除超大文件死锁
   if (!readSnapshot) {
     const latestRead = findLatestRead(context.transcriptMessages, input.file_path);
-    throwEditError(
-      `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(latestRead)}`,
-      "file_not_read",
-      {
-        file_path: input.file_path,
-        requires_full_read: true,
-        last_read: latestRead
+    if (!latestRead) {
+      throwEditError(
+        `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(null)}`,
+        "file_not_read",
+        {
+          file_path: input.file_path,
+          requires_full_read: true,
+          last_read: null
+        }
+      );
+    }
+
+    const currentLines = currentContent.split(/\r?\n/);
+    const isLargeFile = latestRead.totalLines > 200 || currentContent.length > 50_000;
+
+    // 对于超大文件，若最近定向读取的行范围覆盖了要编辑的 old_string，则解除全读死锁，允许安全局部修改
+    if (isLargeFile) {
+      const startLine = latestRead.startLine ?? 0;
+      const numLines = latestRead.numLines ?? 0;
+      const coveredSlice = currentLines.slice(startLine, startLine + numLines).join("\n");
+      const matchedInCoveredSlice = getActualMatchedString(coveredSlice, input.old_string);
+
+      if (matchedInCoveredSlice) {
+        readSnapshot = latestRead as ReadSnapshot;
       }
-    );
+    }
+
+    if (!readSnapshot) {
+      throwEditError(
+        `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(latestRead)}`,
+        "file_not_read",
+        {
+          file_path: input.file_path,
+          requires_full_read: true,
+          last_read: latestRead
+        }
+      );
+    }
   }
 
+  // 3. 检查文件自读取后是否已被修改（通过 contentSha 进行抗篡改校验）
   if (readSnapshot.contentSha !== undefined) {
-    // Newer Read results carry a sha1 of the full file content, so we can
-    // detect modifications without the transcript holding the entire file
-    // (which also lets large files be edited after a full read).
     const currentSha = createHash("sha1").update(currentContent).digest("hex");
     if (currentSha !== readSnapshot.contentSha) {
       throwEditError(
@@ -128,7 +278,7 @@ function validateReadPreconditions(
         }
       );
     }
-  } else if (currentContent !== readSnapshot.content) {
+  } else if (readSnapshot.readMode === "full_file" && "content" in readSnapshot && currentContent !== (readSnapshot as ReadSnapshot).content) {
     // Fallback for older transcripts recorded before content_sha existed.
     throwEditError(
       "File has been modified since it was read. Read it again before attempting to edit it.",
@@ -150,9 +300,11 @@ export const EditTool = buildTool({
 用法：
 - Edit 使用 Claude Code 风格参数：file_path、old_string、new_string、replace_all。
 - file_path 可以位于 workspace 内，或当前 session 的受控运行目录内。
-- 在当前 session 中，使用 Edit 前必须先完整 Read 该文件。
-- 默认情况下，old_string 必须且只能精确匹配一次。
-- 只有当每一处匹配都应该按同样方式修改时，才设置 replace_all。`,
+- 在当前 session 中，使用 Edit 前必须先 Read 该文件（完整读取或针对目标区段的定向读取均可）。
+- old_string 请传入真实代码，不要包含 Read 工具返回的行号和竖线前缀。
+- 工具具备智能容错能力：自适应引号格式（直引号/弯引号）、换行符（CRLF/LF）及行末空格。
+- 默认情况下，old_string 必须且只能在文件中唯一匹配。
+- 只有当每一处匹配都应该按同样方式修改时，才设置 replace_all: true。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
+import { ToolExecutionError } from "../types.ts";
 import {
   coerceOptionalInteger,
   coerceRequiredString,
@@ -22,6 +23,41 @@ type ReadToolInput = {
 type ReadMode = "full_file" | "partial_preview";
 
 const DEFAULT_LIMIT = 200;
+
+const BINARY_EXTENSIONS = new Set([
+  ".zip", ".tar", ".gz", ".7z", ".rar", ".bz2", ".xz",
+  ".exe", ".dll", ".so", ".dylib", ".wasm", ".node", ".bin", ".iso",
+  ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+  ".mp3", ".mp4", ".wav", ".mov", ".avi", ".flac", ".ogg", ".m4a",
+  ".pyc", ".class", ".jar", ".db", ".sqlite", ".sqlite3"
+]);
+
+const IMAGE_EXTENSIONS = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tiff"
+]);
+
+export function addLineNumbers(content: string, startLine1Based: number = 1): string {
+  if (!content) {
+    return "";
+  }
+  const lines = content.split(/\r?\n/);
+  const maxLineNum = startLine1Based + lines.length - 1;
+  const padWidth = Math.max(String(maxLineNum).length, 4);
+  return lines
+    .map((line, index) => `${String(startLine1Based + index).padStart(padWidth, " ")} | ${line}`)
+    .join("\n");
+}
+
+function isBinaryBuffer(buffer: Buffer): boolean {
+  const checkLength = Math.min(buffer.length, 1024);
+  for (let i = 0; i < checkLength; i += 1) {
+    if (buffer[i] === 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 
 用法：
@@ -30,11 +66,11 @@ const READ_TOOL_DESCRIPTION = `从本地 workspace 文件系统读取文件。
 - 默认会从文件开头最多读取 ${DEFAULT_LIMIT} 行。
 - 如果你需要显式读取完整文件，设置 read_all=true，不要自己猜测 limit。
 - 当你已经知道需要哪个区段时，用 offset 和 limit 进行定向读取。
-- Read 结果会明确标出这是 full_file 还是 partial_preview。
-- 只有 full_file 读取才满足 Edit 的“先读后写”前置条件。
+- 返回的文本每行前带有行号前缀（例如 "  12 | const a = 1;"），方便定位行号。
+- 注意：后续使用 Edit 工具修改代码时，old_string 和 new_string 应填写代码原始内容，不要包含前面的行号与竖线前缀。
+- 只要在当前 session 内使用 Read 查看过该文件（无论是全量读取还是通过 offset/limit 定向读取），均满足 Edit 的前置条件。
 - 对于大文件，优先做更窄的定向读取，而不是反复读取整个文件。
-- 这个工具只读取文件，不读取目录。
-- Read 结果不会自动作为大型 tool_result artifact 持久化。如果请求片段太大，应缩小读取范围。`;
+- 这个工具只读取文本文件，不读取目录或非文本二进制文件。`;
 
 export const ReadTool = buildTool({
   name: "Read",
@@ -166,6 +202,57 @@ export const ReadTool = buildTool({
   }> {
     ensureExistingFile(input.file_path);
 
+    const stat = fs.statSync(input.file_path);
+    const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB 安全上限，防止超大文件 OOM
+    if (stat.size > MAX_FILE_SIZE) {
+      throw new ToolExecutionError(
+        `File size (${(stat.size / 1024 / 1024).toFixed(1)} MB) exceeds text reading limit of 20MB. Use Bash/Grep tools to inspect or slice large files.`,
+        {
+          code: "file_too_large",
+          llmContent: { file_path: input.file_path, size_bytes: stat.size }
+        }
+      );
+    }
+
+    const ext = path.extname(input.file_path).toLowerCase();
+
+    // 图片文件保护：避免以纯文本读取二进制图片导致乱码
+    if (IMAGE_EXTENSIONS.has(ext)) {
+      const sizeKb = (stat.size / 1024).toFixed(1);
+      const rawOutputText = `[Image file: ${input.file_path} (${sizeKb} KB, ${ext.slice(1).toUpperCase()})]\nNotice: Binary image file cannot be rendered as text code. Use Browser tools if you need to inspect page UI or browser renders, or AttachFile if you want to deliver this image to the user.`;
+      return {
+        rawOutputText,
+        preview: truncatePreview(rawOutputText),
+        mimeType: `image/${ext === ".jpg" ? "jpeg" : ext.slice(1)}`,
+        llmContent: {
+          type: "image_info",
+          file_path: input.file_path,
+          size_bytes: stat.size,
+          format: ext.slice(1)
+        }
+      };
+    }
+
+    // 二进制文件嗅探与防御（带 try-finally 确保 fd 释放）
+    const fd = fs.openSync(input.file_path, "r");
+    const headerBuffer = Buffer.alloc(1024);
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, headerBuffer, 0, 1024, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    if (BINARY_EXTENSIONS.has(ext) || isBinaryBuffer(headerBuffer.subarray(0, bytesRead))) {
+      throw new ToolExecutionError(
+        `Cannot read binary file "${input.file_path}" as text. Use appropriate specialized tools or shell commands to inspect binary files.`,
+        {
+          code: "binary_file_not_supported",
+          llmContent: { file_path: input.file_path, extension: ext }
+        }
+      );
+    }
+
     const content = fs.readFileSync(input.file_path, "utf8");
     // Hash the full file content (regardless of which slice is returned) so
     // EditTool can detect "modified since read" without us storing the entire
@@ -180,8 +267,11 @@ export const ReadTool = buildTool({
     const selectedLines = allLines.slice(startLine, endLine);
     const selectedContent = selectedLines.join("\n");
 
+    // 格式化输出带行号（1-based 对齐）
+    const formattedWithLineNumbers = addLineNumbers(selectedContent, startLine + 1);
+
     const MAX_READ_CHARS = 50_000;
-    let rawOutputText = selectedContent;
+    let rawOutputText = formattedWithLineNumbers;
     let isTruncated = false;
     // finalReadMode/finalIsFullFile describe the *logical* read (did it cover
     // the whole file?), independent of whether the displayed text was capped.
@@ -196,13 +286,15 @@ export const ReadTool = buildTool({
       totalLineCount: allLines.length
     });
 
-    if (selectedContent.length > MAX_READ_CHARS) {
+    if (formattedWithLineNumbers.length > MAX_READ_CHARS) {
       // The model cannot see past this many chars in one tool result, but the
       // read still logically covered the whole file (is_full_file stays true);
       // is_truncated signals the display was capped. Use targeted reads (offset/
       // limit) to inspect the rest, and rely on content_sha for edit staleness.
       isTruncated = true;
-      rawOutputText = selectedContent.slice(0, MAX_READ_CHARS) + `\n\n[WARNING: Content truncated at 50,000 characters. The file is larger than 50,000 characters. To view subsequent content, you can use search (Grep) tools or run shell/bash scripts/commands to sample or read specific parts of the file.]`;
+      const lastNewline = formattedWithLineNumbers.lastIndexOf("\n", MAX_READ_CHARS);
+      const cutIndex = lastNewline > MAX_READ_CHARS * 0.8 ? lastNewline : MAX_READ_CHARS;
+      rawOutputText = formattedWithLineNumbers.slice(0, cutIndex) + `\n\n[WARNING: Content truncated at ${cutIndex.toLocaleString()} characters. The file is larger than 50,000 characters. To view subsequent content, you can use search (Grep) tools or run shell/bash scripts/commands to sample or read specific parts of the file.]`;
     }
 
     const returnedLines = rawOutputText.split(/\r?\n/);

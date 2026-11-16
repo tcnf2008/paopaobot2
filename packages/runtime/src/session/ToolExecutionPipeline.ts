@@ -46,6 +46,12 @@ export const READ_TOOL_BUDGET_MAX_CHARS = 55_000;
 export const READ_TOOL_BUDGET_HEAD_CHARS = 25_000;
 export const READ_TOOL_BUDGET_TAIL_CHARS = 5_000;
 
+// 针对命令行 Bash 输出的专用预算配置：在编译报错、单元测试场景中，错误堆栈与断言失败几乎全部集中在末尾，因此给予尾部更大的保留配比（Tail 4,000 字符）
+export const BASH_TOOL_RESULT_BUDGET_MAX_TOKENS = 4_000;
+export const BASH_TOOL_RESULT_BUDGET_MAX_CHARS = 16_000;
+export const BASH_TOOL_RESULT_BUDGET_HEAD_CHARS = 2_000;
+export const BASH_TOOL_RESULT_BUDGET_TAIL_CHARS = 4_000;
+
 // 保持兼容别名
 export const TOOL_RESULT_BUDGET_MAX_TOKENS = DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS;
 export const TOOL_RESULT_BUDGET_HEAD_CHARS = DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS;
@@ -68,7 +74,7 @@ function sliceLineBoundaryHead(text: string, maxHeadChars: number): string {
   }
   const lastNewline = text.lastIndexOf("\n", maxHeadChars);
   if (lastNewline > maxHeadChars * 0.5) {
-    return text.slice(0, lastNewline);
+    return text.slice(0, lastNewline).replace(/\r$/, "");
   }
   return text.slice(0, maxHeadChars);
 }
@@ -102,14 +108,15 @@ export function applyToolResultBudget(input: {
   tailChars?: number;
 }): ToolResultBudgetOutcome {
   const isHighCapacityTool = input.toolName === "Read" || input.toolName === "BrowserInspect";
+  const isBashTool = input.toolName === "Bash";
   const maxTokens =
-    input.maxTokens ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
+    input.maxTokens ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_TOKENS : isBashTool ? BASH_TOOL_RESULT_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
   const maxChars =
-    input.maxChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
+    input.maxChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
   const headChars =
-    input.headChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
+    input.headChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_HEAD_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
   const tailChars =
-    input.tailChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
+    input.tailChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_TAIL_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
   const originalChars = input.rawOutputText.length;
   const estimatedTokens = estimateTextTokens(input.rawOutputText);
 
@@ -410,7 +417,11 @@ type ToolExecutionPipelineOptions = {
 };
 
 export class ToolExecutionPipeline {
-  constructor(private readonly options: ToolExecutionPipelineOptions) {}
+  private readonly options: ToolExecutionPipelineOptions;
+
+  constructor(options: ToolExecutionPipelineOptions) {
+    this.options = options;
+  }
 
   private buildRecoveryInputSummary(recovery: ToolCallRecovery): string {
     switch (recovery.errorCode) {

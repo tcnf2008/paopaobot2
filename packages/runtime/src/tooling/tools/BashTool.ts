@@ -250,7 +250,7 @@ export const BashTool = buildTool({
         type: "integer",
         minimum: 1,
         description:
-          "可选的超时时间，单位毫秒。用它限制长时间运行的命令。"
+          "可选的超时时间，单位毫秒。默认值为 60000 (60秒)。对于长时间运行的命令（如安装依赖、跑测试、构建等），请显式设置更大的超时数值（例如 300000）。"
       },
       description: {
         type: "string",
@@ -347,11 +347,15 @@ export const BashTool = buildTool({
     let stdout = "";
     let stderr = "";
     let exitCode = 0;
-    const timeoutMs = input.timeout ?? 15_000;
+    const timeoutMs = input.timeout ?? 60_000;
 
     const baseEnvironment = getSyncedEnvironment();
     const environment = {
       ...baseEnvironment,
+      CI: "true",
+      GIT_TERMINAL_PROMPT: "0",
+      PAGER: "cat",
+      DEBIAN_FRONTEND: "noninteractive",
       PAOPAO_WORKSPACE_ROOT: context.workspaceRoot,
       ...(context.sessionId ? { PAOPAO_SESSION_ID: context.sessionId } : {}),
       ...(context.sessionOutputDir
@@ -414,7 +418,9 @@ export const BashTool = buildTool({
       };
 
       if (execError?.killed && (execError?.signal === "SIGTERM" || execError?.code === "ETIMEDOUT")) {
-        throw new Error(`Command timed out after ${timeoutMs}ms: ${input.command}`);
+        throw new Error(
+          `Command timed out after ${timeoutMs}ms (${Math.round(timeoutMs / 1000)}s): ${input.command}. If this command needs more time, specify a larger 'timeout' parameter.`
+        );
       }
 
       stdout = typeof execError?.stdout === "string" ? execError.stdout : "";

@@ -80,7 +80,7 @@ Usage:
 - Use Write when you need to create a new file, or when you intentionally want to replace the full contents of an existing file.
 - file_path must be an absolute path inside the workspace, or inside the current session's allowed runtime directories.
 - content must be the complete final contents of the file.
-- Set create_directories when the parent directory does not exist yet.
+- Parent directories will be created automatically if they do not exist.
 - For large outputs, do not send one huge Write payload by default. Write a small valid skeleton first, then use Edit to add the remaining content in smaller steps.
 - If a previous Write failed because the arguments were truncated or incomplete, retry with a smaller complete payload instead of resending the same oversized content.`,
   inputSchema: {
@@ -97,7 +97,7 @@ Usage:
       },
       create_directories: {
         type: "boolean",
-        description: "是否创建缺失的父目录。"
+        description: "可选。系统默认会自动递归创建缺失的父目录。"
       }
     },
     required: ["file_path", "content"]
@@ -155,8 +155,10 @@ Usage:
     const fileExists = fs.existsSync(input.file_path);
     const previousContent = fileExists ? fs.readFileSync(input.file_path, "utf8") : "";
 
-    if (input.create_directories) {
-      fs.mkdirSync(path.dirname(input.file_path), { recursive: true });
+    // 默认自动递归创建缺失的父目录
+    const parentDir = path.dirname(input.file_path);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
     }
 
     fs.writeFileSync(input.file_path, input.content, "utf8");

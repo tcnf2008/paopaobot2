@@ -8,7 +8,9 @@ import {
   applyToolResultBudget,
   TOOL_RESULT_BUDGET_MAX_TOKENS,
   TOOL_RESULT_BUDGET_HEAD_CHARS,
-  TOOL_RESULT_BUDGET_TAIL_CHARS
+  TOOL_RESULT_BUDGET_TAIL_CHARS,
+  BASH_TOOL_RESULT_BUDGET_HEAD_CHARS,
+  BASH_TOOL_RESULT_BUDGET_TAIL_CHARS
 } from "./ToolExecutionPipeline.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
 import { StorageLayout } from "../persistence/storageLayout.ts";
@@ -163,7 +165,7 @@ test("applyToolResultBudget truncates output exceeding 3000 tokens and persists 
   const largeOutput = "HEAD_START_" + "A".repeat(15_000) + "_TAIL_END";
   const outcome = applyToolResultBudget({
     rawOutputText: largeOutput,
-    toolName: "Bash",
+    toolName: "CustomTool",
     artifactStore,
     workspaceRoot: tmpDir,
     sessionId: "s_1"
@@ -181,6 +183,27 @@ test("applyToolResultBudget truncates output exceeding 3000 tokens and persists 
   assert.ok(outcome.outputText.includes(outcome.persistedArtifact.storageUri));
   assert.equal(outcome.outputText.slice(0, TOOL_RESULT_BUDGET_HEAD_CHARS), largeOutput.slice(0, TOOL_RESULT_BUDGET_HEAD_CHARS));
   assert.equal(outcome.outputText.slice(-TOOL_RESULT_BUDGET_TAIL_CHARS), largeOutput.slice(-TOOL_RESULT_BUDGET_TAIL_CHARS));
+
+  // 新增测试：针对 Bash 工具的专用配比，尾部优先保留 4000 字符用于报错与堆栈查看
+  const bashLargeOutput = "BASH_START_" + "B".repeat(25_000) + "_TEST_FAILURE_STACK_TAIL";
+  const bashOutcome = applyToolResultBudget({
+    rawOutputText: bashLargeOutput,
+    toolName: "Bash",
+    artifactStore,
+    workspaceRoot: tmpDir,
+    sessionId: "s_1"
+  });
+
+  assert.equal(bashOutcome.isBudgetTruncated, true);
+  assert.equal(
+    bashOutcome.outputText.slice(0, BASH_TOOL_RESULT_BUDGET_HEAD_CHARS),
+    bashLargeOutput.slice(0, BASH_TOOL_RESULT_BUDGET_HEAD_CHARS)
+  );
+  assert.equal(
+    bashOutcome.outputText.slice(-BASH_TOOL_RESULT_BUDGET_TAIL_CHARS),
+    bashLargeOutput.slice(-BASH_TOOL_RESULT_BUDGET_TAIL_CHARS)
+  );
+  assert.ok(bashOutcome.outputText.includes("_TEST_FAILURE_STACK_TAIL"));
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
