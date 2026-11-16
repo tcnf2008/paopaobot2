@@ -206,6 +206,8 @@ type QueryLoopOptions = {
     workspaceRoot: string;
     workspaceId: string;
     sessionId: string;
+    selector?: string;
+    maxChars?: number;
   }) => Promise<BrowserSessionSnapshot>;
   actOnBrowserPage: (input: {
     workspaceRoot: string;
@@ -270,7 +272,7 @@ type TranscriptView = {
 const CONTENT_FETCH_VERB_RE = /拉取|抓取|获取|读取|提取|总结|概括|整理|查看/u;
 const CONTENT_FETCH_TARGET_RE = /网页|网站|页面|首页|主页|内容|正文|文章|文档/u;
 const BROWSER_INTERACTION_INTENT_RE =
-  /打开|点击|登录|输入|填写|提交|滚动|截图|浏览器|操作|交互|表单|按键|选择/u;
+  /打开|点击|登录|输入|填写|提交|滚动|截图|浏览器|操作|交互|表单|按键|选择|browser|open|click|scroll|screenshot|inspect|navigate|interactive/iu;
 const HOMEPAGE_HINT_RE = /首页|主页|官网/u;
 
 export function inferWebFetchExtractionMode(
@@ -294,8 +296,37 @@ export function inferWebFetchExtractionMode(
   return "article";
 }
 
-export function shouldRewriteBrowserOpenToWebFetch(plan: ToolCallPlan, prompt: string): boolean {
+export function shouldRewriteBrowserOpenToWebFetch(
+  plan: ToolCallPlan,
+  prompt: string,
+  context?: {
+    iterationNo?: number;
+    hasAttemptedWebFetch?: boolean;
+    assistantText?: string;
+    hasOtherBrowserToolsPlanned?: boolean;
+  }
+): boolean {
   if (plan.toolName !== "BrowserOpen") {
+    return false;
+  }
+
+  // 1. 如果已进入后续多轮迭代（模型在根据上一步执行反馈自主调整策略），不要强行改写
+  if (typeof context?.iterationNo === "number" && context.iterationNo > 1) {
+    return false;
+  }
+
+  // 2. 如果历史记录中已经尝试过 WebFetch，绝不再次改写回 WebFetch，避免死循环
+  if (context?.hasAttemptedWebFetch) {
+    return false;
+  }
+
+  // 3. 如果本轮决策中还规划了其他浏览器交互工具（如 BrowserInspect/BrowserAction），说明是一组连贯交互，不予改写
+  if (context?.hasOtherBrowserToolsPlanned) {
+    return false;
+  }
+
+  // 4. 如果模型在本次思考/说明中明确表达了使用浏览器的意图，尊重模型的决策
+  if (context?.assistantText && BROWSER_INTERACTION_INTENT_RE.test(context.assistantText)) {
     return false;
   }
 
@@ -707,7 +738,8 @@ export class QueryLoop {
           hadSubstantiveWorkThisRun: substantiveWorkVersion > 0,
           substantiveWorkVersion,
           lastTaskUpdateVersion,
-          taskClosureRepairCount
+          taskClosureRepairCount,
+          visibleMessages
         });
 
         if (evaluation.transition === "continue_with_tool") {
@@ -1389,14 +1421,71 @@ export class QueryLoop {
 
   private rewriteToolPlanIfNeeded(
     plan: ToolCallPlan,
-    input: Pick<EvaluateTurnInput, "lastUserPrompt" | "workspaceRoot" | "accessPermission">
+    input: Pick<
+      EvaluateTurnInput,
+      "lastUserPrompt" | "workspaceRoot" | "accessPermission" | "iterationNo" | "visibleMessages" | "decision"
+    >
   ): ToolCallPlan {
-    if (!shouldRewriteBrowserOpenToWebFetch(plan, input.lastUserPrompt)) {
+    // 快速短路：绝大多数工具并非 BrowserOpen，避免不必要的历史消息遍历开销
+    if (plan.toolName !== "BrowserOpen") {
       return plan;
     }
 
     const url = typeof plan.input.url === "string" ? plan.input.url : null;
     if (!url) {
+      return plan;
+    }
+
+    const hasAttemptedWebFetch = Boolean(
+      input.visibleMessages?.some((message) => {
+        if (Array.isArray(message.content)) {
+          if (
+            message.content.some(
+              (block) =>
+                (block?.type === "tool_use" && (block as any)?.name === "WebFetch") ||
+                (block?.type === "tool_result" && (block as any)?.tool_name === "WebFetch")
+            )
+          ) {
+            return true;
+          }
+        }
+        const meta = (message.metadata ?? message.contentJson) as Record<string, unknown> | null | undefined;
+        if (meta?.toolName === "WebFetch") {
+          return true;
+        }
+        if (Array.isArray(meta?.toolCalls)) {
+          return (meta.toolCalls as any[]).some((tc) => tc?.function?.name === "WebFetch");
+        }
+        return false;
+      })
+    );
+
+    const assistantText = this.buildAssistantResponseText(input as EvaluateTurnInput);
+
+    const hasOtherBrowserToolsPlanned = Boolean(
+      input.decision?.plannedToolCalls?.some(
+        (call) =>
+          call.plan.toolName === "BrowserInspect" ||
+          call.plan.toolName === "BrowserAction" ||
+          call.plan.toolName === "BrowserScreenshot"
+      ) ||
+      input.decision?.blocks?.some(
+        (block) =>
+          block.type === "tool_call" &&
+          (block.toolName === "BrowserInspect" ||
+            block.toolName === "BrowserAction" ||
+            block.toolName === "BrowserScreenshot")
+      )
+    );
+
+    if (
+      !shouldRewriteBrowserOpenToWebFetch(plan, input.lastUserPrompt, {
+        iterationNo: input.iterationNo,
+        hasAttemptedWebFetch,
+        assistantText,
+        hasOtherBrowserToolsPlanned
+      })
+    ) {
       return plan;
     }
 

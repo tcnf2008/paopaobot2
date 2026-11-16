@@ -128,6 +128,8 @@ export type ToolExecutionContext = {
     workspaceRoot: string;
     workspaceId: string;
     sessionId: string;
+    selector?: string;
+    maxChars?: number;
   }) => Promise<BrowserSessionSnapshot>;
   actOnBrowserPage?: (input: {
     workspaceRoot: string;

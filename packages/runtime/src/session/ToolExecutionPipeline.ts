@@ -101,15 +101,15 @@ export function applyToolResultBudget(input: {
   headChars?: number;
   tailChars?: number;
 }): ToolResultBudgetOutcome {
-  const isReadTool = input.toolName === "Read";
+  const isHighCapacityTool = input.toolName === "Read" || input.toolName === "BrowserInspect";
   const maxTokens =
-    input.maxTokens ?? (isReadTool ? READ_TOOL_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
+    input.maxTokens ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
   const maxChars =
-    input.maxChars ?? (isReadTool ? READ_TOOL_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
+    input.maxChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
   const headChars =
-    input.headChars ?? (isReadTool ? READ_TOOL_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
+    input.headChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
   const tailChars =
-    input.tailChars ?? (isReadTool ? READ_TOOL_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
+    input.tailChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
   const originalChars = input.rawOutputText.length;
   const estimatedTokens = estimateTextTokens(input.rawOutputText);
 
@@ -327,6 +327,8 @@ type ToolExecutionPipelineOptions = {
     workspaceRoot: string;
     workspaceId: string;
     sessionId: string;
+    selector?: string;
+    maxChars?: number;
   }) => Promise<BrowserSessionSnapshot>;
   actOnBrowserPage: (input: {
     workspaceRoot: string;

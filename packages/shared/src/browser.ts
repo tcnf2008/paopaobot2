@@ -10,6 +10,17 @@ export type BrowserInteractableElementSnapshot = {
   disabled: boolean;
 };
 
+export type BrowserNetworkRequestSnapshot = {
+  id: string;
+  url: string;
+  method: string;
+  status: number;
+  resourceType: string;
+  contentType: string | null;
+  timestamp: string;
+  bodyPreview?: string | null;
+};
+
 export type BrowserSessionSnapshot = {
   sessionId: string;
   workspaceId: string;
@@ -28,5 +39,7 @@ export type BrowserSessionSnapshot = {
     height: number;
   };
   textPreview: string;
+  inspectedSelector?: string | null;
   interactables: BrowserInteractableElementSnapshot[];
+  networkRequests?: BrowserNetworkRequestSnapshot[];
 };

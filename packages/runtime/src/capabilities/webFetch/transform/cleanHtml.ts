@@ -5,7 +5,6 @@ const NOISY_SELECTORS = [
   "iframe",
   "svg",
   "canvas",
-  "form",
   "dialog",
   "nav",
   "footer",
@@ -21,7 +20,9 @@ const NOISY_SELECTORS = [
   ".social-share",
   "[role='navigation']",
   "[role='banner']",
-  "[role='contentinfo']"
+  "[role='contentinfo']",
+  "form[role='search']",
+  ".search-form"
 ];
 
 export function cleanDocument(document: Document): void {

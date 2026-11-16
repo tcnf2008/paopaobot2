@@ -513,7 +513,9 @@ export class PaopaoRuntime {
         const snapshot = await this.browserSessionManager.inspect({
           rootPath: input.workspaceRoot,
           workspaceId: input.workspaceId,
-          sessionId: input.sessionId
+          sessionId: input.sessionId,
+          selector: input.selector,
+          maxChars: input.maxChars
         });
         this.emitBrowserSessionUpdated(input.workspaceId, input.sessionId, snapshot);
         return snapshot;

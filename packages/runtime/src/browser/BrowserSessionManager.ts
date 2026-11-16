@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Browser, Page } from "puppeteer";
 import type {
   BrowserInteractableElementSnapshot,
+  BrowserNetworkRequestSnapshot,
   BrowserSessionSnapshot
 } from "@paopao/shared";
 import type { StorageLayout } from "../persistence/storageLayout.ts";
@@ -16,6 +17,7 @@ type LiveBrowserSession = {
   workspaceId: string;
   page: Page;
   snapshot: BrowserSessionSnapshot;
+  networkRequests: BrowserNetworkRequestSnapshot[];
 };
 
 type BrowserActionInput = {
@@ -79,7 +81,9 @@ function createEmptySnapshot(input: {
       height: 960
     },
     textPreview: "",
-    interactables: []
+    inspectedSelector: null,
+    interactables: [],
+    networkRequests: []
   };
 }
 
@@ -170,82 +174,223 @@ export class BrowserSessionManager {
     return await this.browserPromise;
   }
 
+  private setupNetworkTracking(liveSession: LiveBrowserSession, page: Page): void {
+    page.on("response", async (response) => {
+      try {
+        const url = response.url();
+        if (!url || url.startsWith("data:") || url.startsWith("blob:")) {
+          return;
+        }
+
+        const request = response.request();
+        const resourceType = request.resourceType();
+
+        // 排除静态资产（脚本、样式、图片、字体、媒体等），避免队列被 JS bundle 冲刷
+        if (
+          resourceType === "script" ||
+          resourceType === "stylesheet" ||
+          resourceType === "image" ||
+          resourceType === "font" ||
+          resourceType === "media"
+        ) {
+          return;
+        }
+
+        const contentType = response.headers()["content-type"] ?? null;
+
+        const isApiLike =
+          resourceType === "xhr" ||
+          resourceType === "fetch" ||
+          Boolean(contentType && /json|xml/i.test(contentType));
+
+        if (!isApiLike && resourceType !== "document") {
+          return;
+        }
+
+        let bodyPreview: string | null = null;
+        const isTextualOrJson = Boolean(contentType && /json|xml|text/i.test(contentType));
+        const status = response.status();
+        // 允许捕获 2xx、3xx、4xx、5xx 错误响应的 bodyPreview（排查 API 报错至关重要），排除 204 No Content
+        if (isTextualOrJson && status >= 200 && status < 600 && status !== 204) {
+          try {
+            const contentLength = parseInt(response.headers()["content-length"] ?? "0", 10);
+            if (!contentLength || contentLength <= 500_000) {
+              const text = await response.text();
+              if (text) {
+                const trimmed = text.trim();
+                bodyPreview = trimmed.length > 2000 ? `${trimmed.slice(0, 1997)}...` : trimmed;
+              }
+            }
+          } catch {
+            // 某些响应可能因重定向、流式或页面已被销毁而无法读取 text，静默忽略
+          }
+        }
+
+        const item: BrowserNetworkRequestSnapshot = {
+          id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          url,
+          method: request.method(),
+          status: response.status(),
+          resourceType,
+          contentType,
+          timestamp: this.nowIso(),
+          bodyPreview
+        };
+
+        liveSession.networkRequests.push(item);
+        if (liveSession.networkRequests.length > 60) {
+          liveSession.networkRequests.shift();
+        }
+      } catch {
+        // 静默保护
+      }
+    });
+  }
+
   private async collectPageSnapshot(input: {
     page: Page;
     base: BrowserSessionSnapshot;
     action: string | null;
+    selector?: string | null;
+    maxChars?: number;
     screenshotPath?: string | null;
     error?: string | null;
+    networkRequests?: BrowserNetworkRequestSnapshot[];
   }): Promise<BrowserSessionSnapshot> {
-    const pageData = await input.page.evaluate(() => {
-      const interactables = Array.from(
-        document.querySelectorAll("a, button, input, textarea, select, [role='button'], [role='link']")
-      )
-        .slice(0, 40)
-        .map((element) => {
-          const htmlElement = element as HTMLElement;
-          const selector = (() => {
-            if (htmlElement.id) {
-              return `#${CSS.escape(htmlElement.id)}`;
-            }
+    const maxChars = typeof input.maxChars === "number" && input.maxChars > 0 ? input.maxChars : 4000;
+    const pageData = await input.page.evaluate(
+      (targetSelector, maxCharacters) => {
+        let selectedElement: Element | null = null;
+        let selectorNotFound = false;
+        let selectorSyntaxError: string | null = null;
+        let actualInspectedSelector: string | null = null;
 
-            const segments: string[] = [];
-            let current: Element | null = element;
-            while (current && current.nodeType === Node.ELEMENT_NODE && segments.length < 5) {
-              const tagName = current.tagName.toLowerCase();
-              const parent: Element | null = current.parentElement;
-              if (!parent) {
-                segments.unshift(tagName);
+        if (targetSelector && typeof targetSelector === "string") {
+          try {
+            selectedElement = document.querySelector(targetSelector);
+            if (!selectedElement) {
+              selectorNotFound = true;
+            } else {
+              actualInspectedSelector = targetSelector;
+            }
+          } catch (err) {
+            selectorSyntaxError = err instanceof Error ? err.message : String(err);
+            selectorNotFound = true;
+          }
+        }
+
+        // 智能正文识别（未显式指定 selector 且没有语法错误与 NotFound 时）
+        if (!selectedElement && !selectorNotFound && !selectorSyntaxError) {
+          const mainCandidates = [
+            "article",
+            "main",
+            "[role='main']",
+            "#main-content",
+            "#content",
+            ".content",
+            ".markdown-body",
+            ".doc-content",
+            ".api-content",
+            ".document"
+          ];
+          for (const cand of mainCandidates) {
+            try {
+              const el = document.querySelector(cand) as HTMLElement | null;
+              if (el && (el.innerText || "").trim().length > 100) {
+                selectedElement = el;
+                actualInspectedSelector = cand;
                 break;
               }
-
-              const siblings = Array.from(parent.children).filter(
-                (candidate: Element) => candidate.tagName === current?.tagName
-              );
-              const index = siblings.indexOf(current) + 1;
-              segments.unshift(`${tagName}:nth-of-type(${Math.max(index, 1)})`);
-              current = parent;
+            } catch {
+              // 忽略
             }
+          }
+        }
 
-            return segments.join(" > ");
-          })();
+        let textPreview = "";
+        if (selectorSyntaxError) {
+          textPreview = `[Invalid CSS selector "${targetSelector}": ${selectorSyntaxError}. Available fallback candidates: main, article, #content]`;
+        } else if (selectorNotFound) {
+          textPreview = `[Selector "${targetSelector}" not found on page. Available candidates: main, article, #content]`;
+        } else {
+          const sourceEl = (selectedElement as HTMLElement | null) ?? document.body;
+          const rawText = (sourceEl?.innerText ?? "").trim().replace(/\s+/g, " ");
+          textPreview = rawText.length > maxCharacters ? `${rawText.slice(0, maxCharacters - 3)}...` : rawText;
+        }
 
-          return {
-            selector,
-            tagName: element.tagName.toLowerCase(),
-            role: htmlElement.getAttribute("role"),
-            type:
-              element instanceof HTMLInputElement ||
-              element instanceof HTMLButtonElement ||
-              element instanceof HTMLSelectElement
-                ? (element.getAttribute("type") ?? null)
-                : null,
-            text: (htmlElement.innerText || htmlElement.getAttribute("aria-label") || "").trim(),
-            href: element instanceof HTMLAnchorElement ? element.href : null,
-            disabled:
-              element instanceof HTMLButtonElement ||
-              element instanceof HTMLInputElement ||
-              element instanceof HTMLSelectElement ||
-              element instanceof HTMLTextAreaElement
-                ? element.disabled
-                : htmlElement.getAttribute("aria-disabled") === "true"
-          };
-        })
-        .filter((element) => element.selector);
+        const interactables = Array.from(
+          document.querySelectorAll("a, button, input, textarea, select, [role='button'], [role='link']")
+        )
+          .slice(0, 40)
+          .map((element) => {
+            const htmlElement = element as HTMLElement;
+            const selector = (() => {
+              if (htmlElement.id) {
+                return `#${CSS.escape(htmlElement.id)}`;
+              }
 
-      return {
-        title: document.title || null,
-        url: location.href,
-        textPreview: (document.body?.innerText ?? "").trim().replace(/\s+/g, " ").slice(0, 1200),
-        interactables
-      };
-    });
+              const segments: string[] = [];
+              let current: Element | null = element;
+              while (current && current.nodeType === Node.ELEMENT_NODE && segments.length < 5) {
+                const tagName = current.tagName.toLowerCase();
+                const parent: Element | null = current.parentElement;
+                if (!parent) {
+                  segments.unshift(tagName);
+                  break;
+                }
+
+                const siblings = Array.from(parent.children).filter(
+                  (candidate: Element) => candidate.tagName === current?.tagName
+                );
+                const index = siblings.indexOf(current) + 1;
+                segments.unshift(`${tagName}:nth-of-type(${Math.max(index, 1)})`);
+                current = parent;
+              }
+
+              return segments.join(" > ");
+            })();
+
+            return {
+              selector,
+              tagName: element.tagName.toLowerCase(),
+              role: htmlElement.getAttribute("role"),
+              type:
+                element instanceof HTMLInputElement ||
+                element instanceof HTMLButtonElement ||
+                element instanceof HTMLSelectElement
+                  ? (element.getAttribute("type") ?? null)
+                  : null,
+              text: (htmlElement.innerText || htmlElement.getAttribute("aria-label") || "").trim(),
+              href: element instanceof HTMLAnchorElement ? element.href : null,
+              disabled:
+                element instanceof HTMLButtonElement ||
+                element instanceof HTMLInputElement ||
+                element instanceof HTMLSelectElement ||
+                element instanceof HTMLTextAreaElement
+                  ? element.disabled
+                  : htmlElement.getAttribute("aria-disabled") === "true"
+            };
+          })
+          .filter((element) => element.selector);
+
+        return {
+          title: document.title || null,
+          url: location.href,
+          textPreview,
+          inspectedSelector: actualInspectedSelector,
+          interactables
+        };
+      },
+      input.selector ?? null,
+      maxChars
+    );
 
     const viewport = input.page.viewport() ?? {
       width: input.base.viewport.width,
       height: input.base.viewport.height
     };
     const now = this.nowIso();
+    const currentNetworkRequests = input.networkRequests ?? input.base.networkRequests ?? [];
 
     return {
       ...input.base,
@@ -262,11 +407,13 @@ export class BrowserSessionManager {
         width: viewport.width,
         height: viewport.height
       },
-      textPreview: normalizeWhitespace(pageData.textPreview, 1200),
+      textPreview: normalizeWhitespace(pageData.textPreview, maxChars),
+      inspectedSelector: pageData.inspectedSelector ?? null,
       interactables: (pageData.interactables as BrowserInteractableElementSnapshot[]).map((element) => ({
         ...element,
         text: normalizeWhitespace(element.text, 140)
-      }))
+      })),
+      networkRequests: [...currentNetworkRequests]
     };
   }
 
@@ -299,8 +446,10 @@ export class BrowserSessionManager {
         status: "open",
         live: true,
         openedAt: base.openedAt ?? this.nowIso()
-      }
+      },
+      networkRequests: base.networkRequests ? [...base.networkRequests] : []
     };
+    this.setupNetworkTracking(liveSession, page);
     this.liveSessions.set(sessionKey, liveSession);
     return liveSession;
   }
@@ -312,6 +461,7 @@ export class BrowserSessionManager {
     url: string;
   }): Promise<BrowserSessionSnapshot> {
     const liveSession = await this.getOrCreatePage(input);
+    liveSession.networkRequests = [];
     await liveSession.page.goto(input.url, {
       waitUntil: "domcontentloaded"
     });
@@ -321,7 +471,8 @@ export class BrowserSessionManager {
         ...liveSession.snapshot,
         openedAt: liveSession.snapshot.openedAt ?? this.nowIso()
       },
-      action: `open ${input.url}`
+      action: `open ${input.url}`,
+      networkRequests: liveSession.networkRequests
     });
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
@@ -330,6 +481,8 @@ export class BrowserSessionManager {
     rootPath: string;
     workspaceId: string;
     sessionId: string;
+    selector?: string;
+    maxChars?: number;
   }): Promise<BrowserSessionSnapshot> {
     const liveSession = await this.getOrCreatePage(input);
     if (liveSession.snapshot.url === null) {
@@ -338,7 +491,10 @@ export class BrowserSessionManager {
     liveSession.snapshot = await this.collectPageSnapshot({
       page: liveSession.page,
       base: liveSession.snapshot,
-      action: "inspect"
+      action: input.selector ? `inspect ${input.selector}` : "inspect",
+      selector: input.selector,
+      maxChars: input.maxChars,
+      networkRequests: liveSession.networkRequests
     });
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
@@ -398,7 +554,8 @@ export class BrowserSessionManager {
     liveSession.snapshot = await this.collectPageSnapshot({
       page: liveSession.page,
       base: liveSession.snapshot,
-      action: `${input.action}${input.selector ? ` ${input.selector}` : ""}`
+      action: `${input.action}${input.selector ? ` ${input.selector}` : ""}`,
+      networkRequests: liveSession.networkRequests
     });
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
@@ -431,7 +588,8 @@ export class BrowserSessionManager {
       page: liveSession.page,
       base: liveSession.snapshot,
       action: "screenshot",
-      screenshotPath: filePath
+      screenshotPath: filePath,
+      networkRequests: liveSession.networkRequests
     });
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
@@ -454,7 +612,14 @@ export class BrowserSessionManager {
       return closed;
     }
 
-    await existing.page.close();
+    try {
+      if (!existing.page.isClosed()) {
+        await existing.page.close();
+      }
+    } finally {
+      this.liveSessions.delete(sessionKey);
+    }
+
     const closedSnapshot = this.persistSnapshot(rootPath, {
       ...existing.snapshot,
       live: false,
@@ -462,21 +627,28 @@ export class BrowserSessionManager {
       lastUpdatedAt: this.nowIso(),
       lastAction: "close"
     });
-    this.liveSessions.delete(sessionKey);
     return closedSnapshot;
   }
 
   async dispose(): Promise<void> {
     for (const liveSession of this.liveSessions.values()) {
-      if (!liveSession.page.isClosed()) {
-        await liveSession.page.close();
+      try {
+        if (!liveSession.page.isClosed()) {
+          await liveSession.page.close();
+        }
+      } catch {
+        // 静默保护
       }
     }
     this.liveSessions.clear();
 
     if (this.browserPromise) {
-      const browser = await this.browserPromise;
-      await browser.close();
+      try {
+        const browser = await this.browserPromise;
+        await browser.close();
+      } catch {
+        // 静默保护
+      }
       this.browserPromise = null;
     }
 

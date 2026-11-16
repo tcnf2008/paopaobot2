@@ -256,3 +256,62 @@ test("WebFetchService falls back to Playwright when HTTP fetch hits a certificat
   assert.equal(response.meta.fallback_reason, "https_certificate_error");
   assert.match(response.data.content_markdown, /Playwright ignored the certificate error/);
 });
+
+test("WebFetchService preserves API documentation parameter tables inside form elements", async () => {
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "API Documentation",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head><title>API Documentation</title></head>
+          <body>
+            <main>
+              <h1>用户详情查询接口</h1>
+              <p>本文档介绍根据用户 ID 查询用户详细信息的 API 规范与契约。</p>
+              <h2>请求参数</h2>
+              <form class="auxo-form api-parameter-container">
+                <div class="param-row">
+                  <span class="param-name">user_id</span>
+                  <span class="param-type">String</span>
+                  <span class="param-required">必填</span>
+                  <span class="param-desc">目标用户的唯一业务编号</span>
+                </div>
+                <div class="param-row">
+                  <span class="param-name">include_details</span>
+                  <span class="param-type">Boolean</span>
+                  <span class="param-required">选填</span>
+                  <span class="param-desc">是否返回用户扩展详细资料</span>
+                </div>
+              </form>
+              <h2>响应参数</h2>
+              <form class="auxo-form api-parameter-container">
+                <div class="param-row">
+                  <span class="param-name">nickname</span>
+                  <span class="param-type">String</span>
+                  <span class="param-desc">用户昵称</span>
+                </div>
+              </form>
+            </main>
+          </body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://example.com/api-docs",
+    extraction_mode: "technical_doc"
+  });
+
+  assert.equal(response.data.title, "API Documentation");
+  assert.match(response.data.content_markdown, /用户详情查询接口/);
+  assert.match(response.data.content_markdown, /user\\?_id/);
+  assert.match(response.data.content_markdown, /目标用户的唯一业务编号/);
+  assert.match(response.data.content_markdown, /nickname/);
+});

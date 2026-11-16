@@ -295,6 +295,8 @@ function buildBrowserAutomationOverlay(toolNames: string[]): string | null {
     "- 当用户只是要读取公开网页内容、首页摘要、正文或链接列表时，不要先开浏览器；优先使用 WebFetch，首页/门户页优先 portal。",
     "- 一旦打开了 browser session，优先复用当前 live page，而不是每轮重新打开页面。",
     "- 先用 BrowserInspect 理解当前页面，再做 BrowserAction。",
+    "- BrowserInspect 支持传入 selector（如 main、article、#content、table）精确提取目标区域正文，支持 max_chars 扩展长度；未指定时默认智能优先识别主体正文区域。",
+    "- 现代 SPA 页面所有动态数据均走异步接口，BrowserInspect 会自动捕获并展示当前页面的 recent_network_requests（XHR/Fetch API 请求与数据预览）；需要接口契约或底层数据时优先查看该列表，无需反编译或逆向前端代码。",
     "- 对高风险外部副作用操作保持克制，例如真正提交表单、发消息、创建记录或删除内容。",
     "- 如果 selector 不确定，先 inspect 当前页面获取可交互元素摘要。"
   ].join("\n");

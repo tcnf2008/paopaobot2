@@ -93,4 +93,5 @@ export type EvaluateTurnInput = {
   substantiveWorkVersion: number;
   lastTaskUpdateVersion: number;
   taskClosureRepairCount: number;
+  visibleMessages?: TranscriptMessageSnapshot[];
 };
