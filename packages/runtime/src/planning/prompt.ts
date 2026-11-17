@@ -137,6 +137,7 @@ function buildPromptInjectionOverlay(): string {
 function buildRuntimeContractOverlay(input: {
   toolNames: string[];
   workspaceRoot: string;
+  workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>;
   accessPermission: AppAccessPermission;
   sessionDataDir?: string;
   sessionOutputDir?: string;
@@ -154,7 +155,7 @@ function buildRuntimeContractOverlay(input: {
   const accessPolicyDescription =
     input.accessPermission === "full_disk_access"
       ? "访问范围：full disk access。只有在任务确实需要时，你才可以读取或修改 workspace root 之外的文件，但仍要严格控制范围，避免无关的系统变更。"
-      : "访问范围：仅限 workspace + 当前 session 受控目录。文件工具可以访问 workspace root，以及当前 session 的 scratch/data 目录；其它外部路径的 shell 命令可能会被阻止。";
+      : "访问范围：仅限 workspace + 当前 session 受控目录。文件工具可以访问 workspace 各目录，以及当前 session 的 scratch/data 目录；其它外部路径的 shell 命令可能会被阻止。";
   const sessionDirectoryStrategy = [
     input.sessionOutputDir
       ? `- 最终交付文件默认放在 session output dir：${input.sessionOutputDir}。`
@@ -165,18 +166,33 @@ function buildRuntimeContractOverlay(input: {
     input.sessionDataDir
       ? `- runtime 持久 sidecar 数据位于 session data dir：${input.sessionDataDir}。除非任务明确需要，否则不要把最终交付物放这里。`
       : null,
-    "- 修改 repo 源码、配置和用户明确点名的项目文件时，仍以 Workspace root 为准。",
+    "- 修改 repo 源码、配置和用户明确点名的项目文件时，仍以相关 Workspace 目录为准。",
     "- 使用 Bash 或 SkillRun 时，可直接使用环境变量 `PAOPAO_SESSION_OUTPUT_DIR`、`PAOPAO_SESSION_SCRATCH_DIR`、`PAOPAO_SESSION_DATA_DIR`、`PAOPAO_SESSION_DIR`。",
     "- 如果某个生成流程先在 scratch 目录产出结果，再把最终文件移动到 output 目录后再交付。"
   ]
     .filter(Boolean)
     .join("\n");
+
+  const multiFolderDescription =
+    input.workspaceFolders && input.workspaceFolders.length > 1
+      ? [
+          "# 工作区挂载目录 (Multi-Folder Workspace)",
+          `本工作区包含以下 ${input.workspaceFolders.length} 个物理目录：`,
+          ...input.workspaceFolders.map(
+            (f, i) => `${i + 1}. [${f.isDefaultCwd ? "默认命令执行目录" : "关联项目目录"}] ${f.name} -> ${f.path}`
+          ),
+          "- 你可以直接读写上述任一目录中的文件（必须使用绝对路径）。",
+          "- 执行 Bash 时默认处于 [默认命令执行目录]；若需在其他目录执行命令，请在命令中添加 cd 切换或指明路径。",
+          "- 搜索工具 (Glob/Grep) 未指定路径时，会自动覆盖上述所有目录。"
+        ].join("\n")
+      : `Workspace root：${input.workspaceRoot}。`;
+
   const sections = [
     "# 环境",
     `平台：${os.platform()}`,
     `操作系统版本：${os.platform() === "win32" ? `${os.version()} ${os.release()}` : `${os.type()} ${os.release()}`}`,
     `架构：${os.arch()}`,
-    `Workspace root：${input.workspaceRoot}。`,
+    multiFolderDescription,
     input.sessionOutputDir ? `Session output dir：${input.sessionOutputDir}。` : null,
     input.sessionScratchDir ? `Session scratch dir：${input.sessionScratchDir}。` : null,
     input.sessionDataDir ? `Session data dir：${input.sessionDataDir}。` : null,
@@ -490,7 +506,8 @@ function buildQuerySystemPrompt(
   },
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
-  agentDefinition: AgentDefinition | null
+  agentDefinition: AgentDefinition | null,
+  workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>
 ): string {
   const sections = [
     buildBaseSystemPrompt(),
@@ -501,6 +518,7 @@ function buildQuerySystemPrompt(
     buildRuntimeContractOverlay({
       toolNames,
       workspaceRoot,
+      workspaceFolders,
       accessPermission,
       sessionDataDir: sessionDirectories.sessionDataDir,
       sessionOutputDir: sessionDirectories.sessionOutputDir,
@@ -550,6 +568,7 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
 
 export function buildQueryTurnPrompt(input: {
   workspaceRoot: string;
+  workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>;
   accessPermission: AppAccessPermission;
   sessionDataDir?: string;
   sessionOutputDir?: string;
@@ -579,7 +598,8 @@ export function buildQueryTurnPrompt(input: {
     },
     input.session,
     input.activeTask,
-    input.agentDefinition ?? null
+    input.agentDefinition ?? null,
+    input.workspaceFolders
   );
   const queryMessages: QueryProtocolMessage[] = [
     {

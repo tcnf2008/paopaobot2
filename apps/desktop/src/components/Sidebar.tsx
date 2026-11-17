@@ -18,8 +18,9 @@ import {
   verticalListSortingStrategy
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { WorkspaceSidebarGroup } from "@paopao/shared";
+import type { WorkspaceSidebarGroup, WorkspaceSnapshot } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
+import { WorkspaceFoldersModal } from "./WorkspaceFoldersModal";
 import { isImeKeyboardEvent } from "./chat/imeHandling";
 import {
   buildSidebarSessionTree,
@@ -55,6 +56,7 @@ type WorkspaceGroupItemProps = {
   onDeleteSession: (workspaceId: string, sessionId: string) => Promise<void>;
   onCloseWorkspace: (workspaceId: string) => void;
   onOpenWorkspaceInFinder: (workspaceId: string) => void;
+  onManageFolders: (workspace: WorkspaceSnapshot) => void;
   onSetWorkspaceCollapsed: (workspaceId: string, isCollapsed: boolean) => void;
   onSetWorkspaceOverflowExpanded: (workspaceId: string, isExpanded: boolean) => void;
   onSetWorkspaceSessionListMode: (workspaceId: string, mode: "default" | "automation") => void;
@@ -122,6 +124,7 @@ function WorkspaceGroupItem({
   onDeleteSession,
   onCloseWorkspace,
   onOpenWorkspaceInFinder,
+  onManageFolders,
   onSetWorkspaceCollapsed,
   onSetWorkspaceOverflowExpanded,
   onSetWorkspaceSessionListMode,
@@ -129,6 +132,7 @@ function WorkspaceGroupItem({
   setPendingDeleteKey,
   setSessionMenuKey
 }: WorkspaceGroupItemProps) {
+  const actions = usePaopaoActions();
   const [collapsedSessionIds, setCollapsedSessionIds] = useState<Record<string, boolean>>({});
   const {
     attributes,
@@ -355,7 +359,11 @@ function WorkspaceGroupItem({
           </span>
           <span className="workspace-title-block">
             <span className="workspace-title">{group.workspace.name}</span>
-            <span className="workspace-path-line">{group.workspace.rootPath}</span>
+            <span className="workspace-path-line">
+              {group.workspace.folders && group.workspace.folders.length > 1
+                ? `${group.workspace.folders[0]?.name ?? "主目录"} (+${group.workspace.folders.length - 1} 个文件夹)`
+                : group.workspace.rootPath}
+            </span>
           </span>
         </button>
 
@@ -425,6 +433,26 @@ function WorkspaceGroupItem({
 
           {isMenuOpen ? (
             <div className="workspace-menu">
+              <button
+                type="button"
+                className="workspace-menu-item"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  onManageFolders(group.workspace);
+                }}
+              >
+                管理文件夹...
+              </button>
+              <button
+                type="button"
+                className="workspace-menu-item"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  void actions.addWorkspaceFolders(group.workspace.id);
+                }}
+              >
+                添加文件夹到工作区...
+              </button>
               <button
                 type="button"
                 className="workspace-menu-item"
@@ -518,6 +546,7 @@ export function Sidebar({
   const [editingSessionKey, setEditingSessionKey] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [manageFoldersWorkspace, setManageFoldersWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -660,6 +689,7 @@ export function Sidebar({
                     onDeleteSession={(workspaceId, sessionId) => actions.deleteSession(workspaceId, sessionId)}
                     onCloseWorkspace={(workspaceId) => void actions.closeWorkspace(workspaceId)}
                     onOpenWorkspaceInFinder={(workspaceId) => void actions.openWorkspaceInFinder(workspaceId)}
+                    onManageFolders={setManageFoldersWorkspace}
                     onSetWorkspaceCollapsed={(workspaceId, isCollapsed) =>
                       void actions.setWorkspaceCollapsed(workspaceId, isCollapsed)
                     }
@@ -697,6 +727,7 @@ export function Sidebar({
                   onDeleteSession={async () => {}}
                   onCloseWorkspace={() => {}}
                   onOpenWorkspaceInFinder={() => {}}
+                  onManageFolders={() => {}}
                   onSetWorkspaceCollapsed={() => {}}
                   onSetWorkspaceOverflowExpanded={() => {}}
                   onSetWorkspaceSessionListMode={() => {}}
@@ -744,6 +775,13 @@ export function Sidebar({
           <span>设置</span>
         </button>
       </div>
+
+      {manageFoldersWorkspace ? (
+        <WorkspaceFoldersModal
+          workspace={manageFoldersWorkspace}
+          onClose={() => setManageFoldersWorkspace(null)}
+        />
+      ) : null}
     </aside>
   );
 }

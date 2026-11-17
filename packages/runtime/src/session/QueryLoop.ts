@@ -466,7 +466,7 @@ export class QueryLoop {
 
     try {
       for (let iteration = 1; iteration <= this.getMaxToolIterations(); iteration += 1) {
-        const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
+        const session = this.getRequiredSession(input.workspace.id, input.sessionId);
         if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
         }
@@ -477,16 +477,16 @@ export class QueryLoop {
             lastMessageAt: repairedMessages.appendedMessages.at(-1)?.createdAt ?? session.lastMessageAt,
             messageCount:
               repairedMessages.appendedMessages.at(-1)?.sequenceNo ??
-              this.options.transcriptStore.listMessages(input.workspace.rootPath, input.sessionId).length
+              this.options.transcriptStore.listMessages(input.workspace.id, input.sessionId).length
           });
         }
 
         const compaction = this.options.transcriptStore.readCompaction(
-          input.workspace.rootPath,
+          input.workspace.id,
           input.sessionId
         );
         const messages = this.options.transcriptStore.listMessages(
-          input.workspace.rootPath,
+          input.workspace.id,
           input.sessionId
         );
 
@@ -501,11 +501,11 @@ export class QueryLoop {
           input.signal
         );
 
-        const refreshedSession = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
+        const refreshedSession = this.getRequiredSession(input.workspace.id, input.sessionId);
         // When compaction did not happen, the compaction snapshot is unchanged.
         const refreshedCompaction = reusedView
           ? compaction
-          : this.options.transcriptStore.readCompaction(input.workspace.rootPath, input.sessionId);
+          : this.options.transcriptStore.readCompaction(input.workspace.id, input.sessionId);
 
         let visibleMessages: TranscriptMessageSnapshot[];
         let visibleRepair: ReturnType<typeof repairTranscriptForRuntime>;
@@ -516,7 +516,7 @@ export class QueryLoop {
           normalizedTranscript = reusedView.normalizedTranscript;
         } else {
           visibleMessages = this.getVisibleTranscript(
-            input.workspace.rootPath,
+            input.workspace.id,
             input.sessionId,
             refreshedCompaction
           );
@@ -535,7 +535,7 @@ export class QueryLoop {
           status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
         });
 
-        const activeTask = this.getActiveTaskForTurn(input.workspace.rootPath, refreshedSession);
+        const activeTask = this.getActiveTaskForTurn(input.workspace.id, refreshedSession);
         if (!this.isTaskClosurePending(activeTask, substantiveWorkVersion, lastTaskUpdateVersion)) {
           taskClosureRepairCount = 0;
           taskClosureRepairNotes = [];
@@ -614,11 +614,18 @@ export class QueryLoop {
         );
         const appSettings = this.options.getAppSettings();
         const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
-          workspaceRoot: input.workspace.rootPath,
-          sessionId: refreshedSession.id
+          workspaceRoot: input.workspace.id,
+          sessionId: refreshedSession.id,
+          toolWorkspaceRoot: input.workspace.rootPath
         });
+        const workspaceFolderRoots = (input.workspace.folders ?? []).map((f) => f.path).filter(Boolean);
+        const effectiveAllowedRoots = Array.from(new Set([
+          ...sessionWorkingDirectories.allowedRoots,
+          ...workspaceFolderRoots,
+        ]));
         const prompt = buildQueryTurnPrompt({
           workspaceRoot: input.workspace.rootPath,
+          workspaceFolders: input.workspace.folders,
           accessPermission: appSettings.accessPermission,
           sessionDataDir: sessionWorkingDirectories.sessionDataDir,
           sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
@@ -665,7 +672,7 @@ export class QueryLoop {
               prompt,
               workspaceRoot: input.workspace.rootPath,
               accessPermission: appSettings.accessPermission,
-              allowedRoots: sessionWorkingDirectories.allowedRoots,
+              allowedRoots: effectiveAllowedRoots,
               sessionDataDir: sessionWorkingDirectories.sessionDataDir,
               sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
               sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
@@ -726,7 +733,7 @@ export class QueryLoop {
               ? planToolPrompt(input.initialUserPrompt, {
                   workspaceRoot: input.workspace.rootPath,
                   accessPermission: appSettings.accessPermission,
-                  allowedRoots: sessionWorkingDirectories.allowedRoots,
+                  allowedRoots: effectiveAllowedRoots,
                   sessionDataDir: sessionWorkingDirectories.sessionDataDir,
                   sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
                   sessionScratchDir: sessionWorkingDirectories.sessionScratchDir
@@ -824,7 +831,7 @@ export class QueryLoop {
         return;
       }
 
-      const session = this.getRequiredSession(input.workspace.rootPath, input.sessionId);
+      const session = this.getRequiredSession(input.workspace.id, input.sessionId);
       const stoppedMessage = this.appendMessage(input.workspace, input.sessionId, {
         role: "assistant",
         kind: "error",
@@ -836,13 +843,13 @@ export class QueryLoop {
       this.finishSession(input.workspace, session, stoppedMessage.createdAt, "error");
     } catch (error) {
       if (input.signal?.aborted) {
-        const session = this.options.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
+        const session = this.options.sessionStore.getSession(input.workspace.id, input.sessionId);
         if (session && this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
         }
       }
       this.options.logger.error({ err: error, sessionId: input.sessionId }, "Query loop failed");
-      const session = this.options.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
+      const session = this.options.sessionStore.getSession(input.workspace.id, input.sessionId);
       const failureMessage = this.appendMessage(input.workspace, input.sessionId, {
         role: "assistant",
         kind: "error",
@@ -1032,7 +1039,7 @@ export class QueryLoop {
         : structuredSummary,
       createdAt: new Date().toISOString()
     };
-    this.options.transcriptStore.writeCompaction(workspace.rootPath, compaction);
+    this.options.transcriptStore.writeCompaction(workspace.id, compaction);
     const summaryMessage = this.appendMessage(workspace, session.id, {
       role: "system",
       kind: "summary",
@@ -1119,11 +1126,11 @@ export class QueryLoop {
     agentType: string
   ): Promise<SessionMemorySnapshot | null> {
     if (messages.length === 0) {
-      return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+      return this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
     }
 
     const latestSequenceNo = messages.at(-1)?.sequenceNo ?? 0;
-    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
     if (
       !force &&
       existingMemory &&
@@ -1183,7 +1190,7 @@ export class QueryLoop {
         existingMemory
       });
 
-    return this.options.sessionMemoryStore.writeMemory(workspace.rootPath, {
+    return this.options.sessionMemoryStore.writeMemory(workspace.id, {
       sessionId: session.id,
       upToSequenceNo: latestSequenceNo,
       content: memoryContent
@@ -2284,7 +2291,7 @@ export class QueryLoop {
       promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
-    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, {
+    const message = this.options.transcriptStore.appendMessage(workspace.id, sessionId, {
       ...input,
       content: input.content ?? undefined
     });
@@ -2306,7 +2313,7 @@ export class QueryLoop {
       contextUsage?: SessionSnapshot["contextUsage"];
     }
   ): SessionSnapshot {
-    const nextSession = this.options.sessionStore.updateSession(workspace.rootPath, sessionId, update);
+    const nextSession = this.options.sessionStore.updateSession(workspace.id, sessionId, update);
     this.options.onSessionUpdated(workspace.id, nextSession);
     return nextSession;
   }
@@ -2339,7 +2346,7 @@ export class QueryLoop {
     lastMessageAt: string,
     status: SessionSnapshot["status"]
   ): void {
-    const finalMessages = this.options.transcriptStore.listMessages(workspace.rootPath, session.id);
+    const finalMessages = this.options.transcriptStore.listMessages(workspace.id, session.id);
     const updatedSession = this.updateSession(workspace, session.id, {
       status,
       lastMessageAt,

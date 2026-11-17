@@ -4,6 +4,11 @@ import type {
   AppSettings,
   AppStateSnapshot,
   BrowserSessionSnapshot,
+  CreateWorkspaceInput,
+  AddWorkspaceFoldersInput,
+  RemoveWorkspaceFolderInput,
+  SetWorkspaceDefaultFolderInput,
+  RenameWorkspaceInput,
   RuntimeEvent,
   RuntimeStreamDelta,
   SessionSnapshot,
@@ -543,6 +548,51 @@ class PaopaoStore {
         }));
       }
     },
+    createWorkspace: async (input: CreateWorkspaceInput = {}): Promise<void> => {
+      this.setError(null);
+      try {
+        const result = await window.paopao.createWorkspace(input);
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to create workspace.");
+      }
+    },
+    addWorkspaceFolders: async (workspaceId: string, folderPaths: string[] = []): Promise<void> => {
+      this.setError(null);
+      try {
+        const result = await window.paopao.addWorkspaceFolders({ workspaceId, folderPaths });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to add folders.");
+      }
+    },
+    removeWorkspaceFolder: async (workspaceId: string, folderId: string): Promise<void> => {
+      this.setError(null);
+      try {
+        const result = await window.paopao.removeWorkspaceFolder({ workspaceId, folderId });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to remove folder.");
+      }
+    },
+    setWorkspaceDefaultFolder: async (workspaceId: string, folderId: string): Promise<void> => {
+      this.setError(null);
+      try {
+        const result = await window.paopao.setWorkspaceDefaultFolder({ workspaceId, folderId });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to set default folder.");
+      }
+    },
+    renameWorkspace: async (workspaceId: string, name: string): Promise<void> => {
+      this.setError(null);
+      try {
+        const result = await window.paopao.renameWorkspace({ workspaceId, name });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to rename workspace.");
+      }
+    },
     sendMessage: async (
       draft: string,
       attachments: PendingAttachmentInput[] = []
@@ -677,11 +727,11 @@ class PaopaoStore {
         this.setError(error instanceof Error ? error.message : "Failed to close workspace.");
       }
     },
-    openWorkspaceInFinder: async (workspaceId: string): Promise<void> => {
+    openWorkspaceInFinder: async (workspaceId: string, folderPath?: string): Promise<void> => {
       this.setError(null);
 
       try {
-        await window.paopao.openWorkspaceInFinder({ workspaceId });
+        await window.paopao.openWorkspaceInFinder({ workspaceId, folderPath });
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to open workspace in Finder.");
       }

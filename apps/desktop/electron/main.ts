@@ -18,6 +18,11 @@ import {
 } from "../src/appMetadata";
 import type {
   AppSettings,
+  CreateWorkspaceInput,
+  AddWorkspaceFoldersInput,
+  RemoveWorkspaceFolderInput,
+  SetWorkspaceDefaultFolderInput,
+  RenameWorkspaceInput,
   CreateAutomationInput,
   CancelSessionInput,
   CloseWorkspaceInput,
@@ -31,6 +36,7 @@ import type {
   ListAutomationsInput,
   ListWorkspaceDirectoryInput,
   OpenAttachmentInput,
+  OpenWorkspaceInFinderInput,
   ReloadSkillsInput,
   RenameSessionInput,
   ReorderWorkspacesInput,
@@ -228,17 +234,57 @@ app.whenReady().then(async () => {
     if (!nextRootPath) {
       const result = await dialog.showOpenDialog({
         title: "Open Workspace",
-        properties: ["openDirectory"]
+        properties: ["openDirectory", "multiSelections"]
       });
 
       if (result.canceled || result.filePaths.length === 0) {
         return null;
       }
 
+      if (result.filePaths.length > 1) {
+        return runtime.createWorkspaceForApp({
+          folderPaths: result.filePaths
+        });
+      }
+
       nextRootPath = result.filePaths[0];
     }
 
     return runtime.openWorkspaceForApp(nextRootPath);
+  });
+
+  handleIpc("paopao:workspace-create", (input: CreateWorkspaceInput) => {
+    return runtime.createWorkspaceForApp(input);
+  });
+
+  handleIpc("paopao:workspace-add-folders", async (input: { workspaceId: string; folderPaths?: string[] }) => {
+    let folderPaths = input.folderPaths ?? [];
+    if (folderPaths.length === 0) {
+      const result = await dialog.showOpenDialog({
+        title: "Add Folders to Workspace",
+        properties: ["openDirectory", "multiSelections"]
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return runtime.bootstrapApp();
+      }
+      folderPaths = result.filePaths;
+    }
+    return runtime.addWorkspaceFoldersForApp({
+      workspaceId: input.workspaceId,
+      folderPaths
+    });
+  });
+
+  handleIpc("paopao:workspace-remove-folder", (input: RemoveWorkspaceFolderInput) => {
+    return runtime.removeWorkspaceFolderForApp(input);
+  });
+
+  handleIpc("paopao:workspace-set-default-folder", (input: SetWorkspaceDefaultFolderInput) => {
+    return runtime.setWorkspaceDefaultFolderForApp(input);
+  });
+
+  handleIpc("paopao:workspace-rename", (input: RenameWorkspaceInput) => {
+    return runtime.renameWorkspaceForApp(input);
   });
 
   handleIpc("paopao:app-bootstrap", () => {
@@ -249,7 +295,11 @@ app.whenReady().then(async () => {
     return runtime.closeWorkspaceForApp(input);
   });
 
-  handleIpc("paopao:workspace-open-in-finder", async (input: { workspaceId: string }) => {
+  handleIpc("paopao:workspace-open-in-finder", async (input: OpenWorkspaceInFinderInput) => {
+    if (input.folderPath && fs.existsSync(input.folderPath)) {
+      await shell.openPath(input.folderPath);
+      return;
+    }
     const rootPath = runtime.getOpenWorkspaceRoot(input.workspaceId);
     if (!rootPath) {
       throw new Error("Workspace not found.");

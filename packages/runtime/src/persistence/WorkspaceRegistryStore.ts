@@ -3,7 +3,9 @@ import type { WorkspaceSnapshot } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 
 export type WorkspaceRegistryWorkspaceState = {
-  rootPath: string;
+  id?: string;
+  name?: string;
+  rootPath?: string;
   isCollapsed: boolean;
   isOverflowExpanded: boolean;
   sessionListMode: "default" | "automation";
@@ -36,7 +38,9 @@ export class WorkspaceRegistryStore {
       Object.entries(input?.workspaces ?? {}).map(([workspaceId, workspace]) => [
         workspaceId,
         {
-          rootPath: typeof workspace?.rootPath === "string" ? workspace.rootPath : "",
+          id: workspaceId,
+          name: typeof workspace?.name === "string" ? workspace.name : undefined,
+          rootPath: typeof workspace?.rootPath === "string" ? workspace.rootPath : undefined,
           isCollapsed: workspace?.isCollapsed === true,
           isOverflowExpanded: workspace?.isOverflowExpanded === true,
           sessionListMode: workspace?.sessionListMode === "automation" ? "automation" : "default",
@@ -48,7 +52,7 @@ export class WorkspaceRegistryStore {
 
     const openWorkspaceIds = Array.from(
       new Set((input?.openWorkspaceIds ?? []).filter((workspaceId) => typeof workspaceId === "string"))
-    ).filter((workspaceId) => Boolean(workspaces[workspaceId]?.rootPath));
+    ).filter((workspaceId) => Boolean(workspaces[workspaceId]));
 
     return {
       openWorkspaceIds,
@@ -102,6 +106,8 @@ export class WorkspaceRegistryStore {
       workspaces: {
         ...current.workspaces,
         [workspace.id]: {
+          id: workspace.id,
+          name: workspace.name,
           rootPath: workspace.rootPath,
           isCollapsed: existing?.isCollapsed ?? false,
           isOverflowExpanded: existing?.isOverflowExpanded ?? false,

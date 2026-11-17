@@ -22,6 +22,21 @@ const api: DesktopApi = {
   openWorkspace(rootPath?: string) {
     return ipcRenderer.invoke("paopao:workspace-open", rootPath);
   },
+  createWorkspace(input) {
+    return ipcRenderer.invoke("paopao:workspace-create", input);
+  },
+  addWorkspaceFolders(input) {
+    return ipcRenderer.invoke("paopao:workspace-add-folders", input);
+  },
+  removeWorkspaceFolder(input) {
+    return ipcRenderer.invoke("paopao:workspace-remove-folder", input);
+  },
+  setWorkspaceDefaultFolder(input) {
+    return ipcRenderer.invoke("paopao:workspace-set-default-folder", input);
+  },
+  renameWorkspace(input) {
+    return ipcRenderer.invoke("paopao:workspace-rename", input);
+  },
   closeWorkspace(input) {
     return ipcRenderer.invoke("paopao:workspace-close", input);
   },

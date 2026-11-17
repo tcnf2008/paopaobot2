@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
@@ -102,23 +103,34 @@ export const GlobTool = buildTool({
       args.push("--glob", input.pattern);
     }
 
-    const root = input.path ?? context.workspaceRoot;
-    let allLines: string[];
+    const rootsToScan = input.path
+      ? [input.path]
+      : (context.workspaceRoots && context.workspaceRoots.length > 0
+          ? context.workspaceRoots.filter((r) => fs.existsSync(r))
+          : [context.workspaceRoot]);
 
-    try {
-      const result = await execFileAsync("rg", args, {
-        cwd: root,
-        maxBuffer: 8 * 1024 * 1024
-      });
+    const validRoots = rootsToScan.filter((root) => fs.existsSync(root));
+    const scanPromises = validRoots.map(async (root) => {
+      try {
+        const result = await execFileAsync("rg", args, {
+          cwd: root,
+          maxBuffer: 8 * 1024 * 1024
+        });
 
-      allLines = result.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((relativePath) => path.resolve(root, relativePath));
-    } catch {
-      allLines = await listFilesWithFallback(root, input.pattern);
-    }
+        return result.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((relativePath) => path.resolve(root, relativePath));
+      } catch {
+        return await listFilesWithFallback(root, input.pattern);
+      }
+    });
+
+    const scannedResults = await Promise.all(scanPromises);
+    const collectedFiles: string[] = scannedResults.flat();
+
+    const allLines = Array.from(new Set(collectedFiles));
 
     const offset = input.offset ?? 0;
     const headLimit = input.head_limit ?? 200;

@@ -317,6 +317,7 @@ export const BashTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
+    const defaultRoot = context.defaultCwd || context.workspaceRoot;
     const workingDirectory =
       input.cwd_mode === "session_output"
         ? context.sessionOutputDir
@@ -324,7 +325,7 @@ export const BashTool = buildTool({
           ? context.sessionScratchDir
           : input.cwd_mode === "session_data"
             ? context.sessionDataDir
-            : context.workspaceRoot;
+            : defaultRoot;
     if (!workingDirectory) {
       throw new Error(`cwd_mode ${input.cwd_mode ?? "workspace_root"} is not available in this session.`);
     }

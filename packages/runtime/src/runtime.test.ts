@@ -25,12 +25,8 @@ function workspaceIdFromRoot(rootPath: string): string {
 }
 
 function projectDirFromRoot(dataRoot: string, rootPath: string): string {
-  const sanitized = path
-    .resolve(rootPath)
-    .replace(/[\\/]+/g, "-")
-    .replace(/[^A-Za-z0-9._-]/g, "_")
-    .replace(/^-+/, "");
-  return path.join(dataRoot, "projects", sanitized);
+  const wsId = workspaceIdFromRoot(rootPath);
+  return path.join(dataRoot, "workspaces", wsId);
 }
 
 function wait(ms: number): Promise<void> {

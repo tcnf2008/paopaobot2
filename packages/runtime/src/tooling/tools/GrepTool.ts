@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
@@ -419,11 +420,39 @@ export const GrepTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
-    const searchTarget = input.path ?? context.workspaceRoot;
-    const searchTargetKind = ensureExistingFileOrDirectory(searchTarget);
+    const searchTargets = input.path
+      ? [input.path]
+      : (context.workspaceRoots && context.workspaceRoots.length > 0
+          ? context.workspaceRoots.filter((r) => fsSync.existsSync(r))
+          : (context.workspaceRoot && fsSync.existsSync(context.workspaceRoot) ? [context.workspaceRoot] : []));
+
+    if (searchTargets.length === 0) {
+      return {
+        rawOutputText: "",
+        preview: "(no matches)",
+        mimeType: "text/plain",
+        artifactKind: "tool_result" as const,
+        llmContent: {
+          pattern: input.pattern,
+          path: input.path ?? context.workspaceRoot,
+          matches: [],
+          applied_limit: input.head_limit ?? 50
+        },
+        buildPersistedLlmContent: ({ previewSizeBytes }) => ({
+          pattern: input.pattern,
+          path: input.path ?? context.workspaceRoot,
+          matches: [],
+          applied_limit: input.head_limit ?? 50,
+          preview_size_bytes: previewSizeBytes
+        })
+      };
+    }
+
+    const primaryTarget = searchTargets[0];
+    const searchTargetKind = ensureExistingFileOrDirectory(primaryTarget);
 
     const args: string[] = ["--color", "never"];
-    if (searchTargetKind === "file") {
+    if (searchTargetKind === "file" || searchTargets.length > 1) {
       args.push("--with-filename");
     }
     if (input.output_mode === "files_with_matches") {
@@ -456,13 +485,13 @@ export const GrepTool = buildTool({
     if (input.multiline) {
       args.push("--multiline");
     }
-    args.push(input.pattern, searchTarget);
+    args.push(input.pattern, ...searchTargets);
 
     let stdout = "";
 
     try {
       const result = await execFileAsync("rg", args, {
-        cwd: context.workspaceRoot,
+        cwd: primaryTarget,
         maxBuffer: 8 * 1024 * 1024
       });
       stdout = result.stdout;
@@ -471,7 +500,15 @@ export const GrepTool = buildTool({
       if (failure.code === 1) {
         stdout = failure.stdout ?? "";
       } else {
-        stdout = await grepWithFallback(input, searchTarget, searchTargetKind);
+        const fallbackResults: string[] = [];
+        for (const target of searchTargets) {
+          const kind = ensureExistingFileOrDirectory(target);
+          const out = await grepWithFallback(input, target, kind);
+          if (out.trim()) {
+            fallbackResults.push(out.trimEnd());
+          }
+        }
+        stdout = fallbackResults.join("\n");
       }
     }
 

@@ -550,7 +550,7 @@ export class ToolExecutionPipeline {
   }
 
   repairTranscript(workspace: WorkspaceSnapshot, sessionId: string) {
-    const messages = this.options.transcriptStore.listMessages(workspace.rootPath, sessionId);
+    const messages = this.options.transcriptStore.listMessages(workspace.id, sessionId);
     const repaired = repairTranscriptForRuntime({
       transcriptStore: this.options.transcriptStore,
       workspace,
@@ -635,7 +635,7 @@ export class ToolExecutionPipeline {
       signal?.throwIfAborted();
       const { agentType, toolWorkspaceRoot } = this.resolveSidechainContext(workspace, session);
       const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
-        workspaceRoot: workspace.rootPath,
+        workspaceRoot: workspace.id,
         sessionId: session.id,
         toolWorkspaceRoot
       });
@@ -662,9 +662,16 @@ export class ToolExecutionPipeline {
       let transcriptMessagesCache: TranscriptMessageSnapshot[] | undefined;
       const executionContext = {
         workspaceRoot: toolWorkspaceRoot,
+        workspaceRoots: workspace.folders.map((f) => f.path),
+        defaultCwd: workspace.folders.find((f) => f.id === workspace.defaultFolderId)?.path ?? toolWorkspaceRoot,
         workspaceId: workspace.id,
         accessPermission: this.options.getAppSettings().accessPermission,
-        allowedRoots: sessionWorkingDirectories.allowedRoots,
+        allowedRoots: [
+          ...new Set([
+            ...sessionWorkingDirectories.allowedRoots,
+            ...workspace.folders.map((f) => f.path)
+          ])
+        ],
         sessionDataDir: sessionWorkingDirectories.sessionDataDir,
         sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
         sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
@@ -698,7 +705,7 @@ export class ToolExecutionPipeline {
         get transcriptMessages(): TranscriptMessageSnapshot[] | undefined {
           if (!transcriptMessagesCache) {
             transcriptMessagesCache = transcriptStore.listMessages(
-              workspace.rootPath,
+              workspace.id,
               session.id
             );
           }
@@ -742,7 +749,7 @@ export class ToolExecutionPipeline {
         rawOutputText: result.rawOutputText,
         toolName: execution.plan.toolName,
         artifactStore: this.options.artifactStore,
-        workspaceRoot: workspace.rootPath,
+        workspaceRoot: workspace.id,
         sessionId: session.id,
         existingPersisted: persisted,
         mimeType: result.mimeType
@@ -1043,7 +1050,7 @@ export class ToolExecutionPipeline {
       expectedOutput,
       acceptanceCriteria
     });
-    const task = this.options.taskStore.getTask(workspace.rootPath, sidechain.taskId);
+    const task = this.options.taskStore.getTask(workspace.id, sidechain.taskId);
     if (task) {
       this.options.onTaskUpdated(workspace.id, task);
     }
@@ -1098,7 +1105,7 @@ export class ToolExecutionPipeline {
     // tool workspace root from it (previously these were two separate methods
     // that each called readMetadata).
     const metadata = session.parentSessionId
-      ? this.options.subagentStore.readMetadata(workspace.rootPath, session.parentSessionId, session.id)
+      ? this.options.subagentStore.readMetadata(workspace.id, session.parentSessionId, session.id)
       : null;
     const agentType = getAgentDefinition(metadata?.agentType).agentType;
     const toolWorkspaceRoot =
@@ -1124,7 +1131,7 @@ export class ToolExecutionPipeline {
       promptId?: string | null;
     }
   ): TranscriptMessageSnapshot {
-    const message = this.options.transcriptStore.appendMessage(workspace.rootPath, sessionId, {
+    const message = this.options.transcriptStore.appendMessage(workspace.id, sessionId, {
       ...input,
       content: input.content ?? undefined
     });
@@ -1148,7 +1155,7 @@ export class ToolExecutionPipeline {
     }
 
     return this.options.artifactStore.persistArtifact({
-      rootPath: workspace.rootPath,
+      rootPath: workspace.id,
       sessionId: session.id,
       mimeType: result.mimeType,
       artifactKind: result.artifactKind,
@@ -1168,7 +1175,7 @@ export class ToolExecutionPipeline {
       latestToolName?: SessionSnapshot["latestToolName"];
     }
   ): SessionSnapshot {
-    const nextSession = this.options.sessionStore.updateSession(workspace.rootPath, sessionId, update);
+    const nextSession = this.options.sessionStore.updateSession(workspace.id, sessionId, update);
     this.options.onSessionUpdated(workspace.id, nextSession);
     return nextSession;
   }

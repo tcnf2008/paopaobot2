@@ -154,12 +154,58 @@ export function buildAttachmentPromptSummary(
   return `${options?.label ?? "Attachments"}: ${summary}`;
 }
 
+export type WorkspaceFolderSnapshot = {
+  id: string;
+  name: string;
+  path: string;
+  isDefaultCwd: boolean;
+  addedAt: string;
+};
+
 export type WorkspaceSnapshot = {
   id: string;
   name: string;
-  rootPath: string;
+  folders: WorkspaceFolderSnapshot[];
+  defaultFolderId: string | null;
+  createdAt: string;
   lastOpenedAt: string | null;
+  /** 兼容性字段：指向默认执行目录或首个文件夹路径，若无文件夹则为空字符串 */
+  rootPath: string;
 };
+
+export function getWorkspaceRoots(workspace: WorkspaceSnapshot | Partial<WorkspaceSnapshot> | null | undefined): string[] {
+  if (!workspace || !Array.isArray(workspace.folders)) {
+    return workspace?.rootPath ? [workspace.rootPath] : [];
+  }
+  return workspace.folders.map((folder) => folder.path);
+}
+
+export function getWorkspaceDefaultCwd(workspace: WorkspaceSnapshot | Partial<WorkspaceSnapshot> | null | undefined): string | null {
+  if (!workspace || !Array.isArray(workspace.folders) || workspace.folders.length === 0) {
+    return workspace?.rootPath || null;
+  }
+  const target = workspace.folders.find((f) => f.id === workspace.defaultFolderId);
+  return target?.path ?? workspace.folders[0].path;
+}
+
+export function findWorkspaceFolderByPath(
+  workspace: WorkspaceSnapshot | Partial<WorkspaceSnapshot> | null | undefined,
+  targetPath: string
+): WorkspaceFolderSnapshot | null {
+  if (!workspace || !Array.isArray(workspace.folders)) {
+    return null;
+  }
+  const normalizedTarget = targetPath.replace(/\\/g, "/");
+  return (
+    workspace.folders.find((folder) => {
+      const normalizedFolder = folder.path.replace(/\\/g, "/");
+      return (
+        normalizedTarget === normalizedFolder ||
+        normalizedTarget.startsWith(normalizedFolder.endsWith("/") ? normalizedFolder : `${normalizedFolder}/`)
+      );
+    }) ?? null
+  );
+}
 
 export type AppAccessPermission = "workspace_only" | "full_disk_access";
 
@@ -628,12 +674,40 @@ export type CancelSessionInput = {
   reason?: string;
 };
 
+export type CreateWorkspaceInput = {
+  name?: string;
+  folderPaths?: string[];
+  folders?: Array<{ name?: string; path: string }>;
+};
+
+export type AddWorkspaceFoldersInput = {
+  workspaceId: string;
+  folderPaths: string[];
+};
+
+export type RemoveWorkspaceFolderInput = {
+  workspaceId: string;
+  folderId: string;
+};
+
+export type SetWorkspaceDefaultFolderInput = {
+  workspaceId: string;
+  folderId: string;
+};
+
+export type RenameWorkspaceInput = {
+  workspaceId: string;
+  name: string;
+};
+
 export type CloseWorkspaceInput = {
   workspaceId: string;
 };
 
 export type OpenWorkspaceInFinderInput = {
   workspaceId: string;
+  folderId?: string;
+  folderPath?: string;
 };
 
 export type ReorderWorkspacesInput = {
@@ -849,6 +923,11 @@ export type ListWorkspaceDirectoryResult = {
 export interface DesktopApi {
   bootstrapApp(): Promise<AppStateSnapshot>;
   openWorkspace(rootPath?: string): Promise<AppStateSnapshot | null>;
+  createWorkspace(input?: CreateWorkspaceInput): Promise<AppStateSnapshot>;
+  addWorkspaceFolders(input: AddWorkspaceFoldersInput): Promise<AppStateSnapshot>;
+  removeWorkspaceFolder(input: RemoveWorkspaceFolderInput): Promise<AppStateSnapshot>;
+  setWorkspaceDefaultFolder(input: SetWorkspaceDefaultFolderInput): Promise<AppStateSnapshot>;
+  renameWorkspace(input: RenameWorkspaceInput): Promise<AppStateSnapshot>;
   closeWorkspace(input: CloseWorkspaceInput): Promise<AppStateSnapshot>;
   openWorkspaceInFinder(input: OpenWorkspaceInFinderInput): Promise<void>;
   openAttachment(input: OpenAttachmentInput): Promise<void>;

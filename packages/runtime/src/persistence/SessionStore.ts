@@ -4,8 +4,10 @@ import type {
   SessionSnapshot,
   SessionContextUsageSnapshot,
   SessionOrigin,
-  WorkspaceSnapshot
+  WorkspaceSnapshot,
+  WorkspaceFolderSnapshot
 } from "@paopao/shared";
+import { getWorkspaceDefaultCwd } from "@paopao/shared";
 import { writeJsonAtomic } from "./taskStoreUtils.ts";
 import { StorageLayout } from "./storageLayout.ts";
 import { TranscriptStore } from "./TranscriptStore.ts";
@@ -15,7 +17,7 @@ type SessionStoreOptions = {
   nowIso: () => string;
   storageLayout: StorageLayout;
   transcriptStore: TranscriptStore;
-  workspaceIdFromRoot: (rootPath: string) => string;
+  workspaceIdFromRoot?: (rootPath: string) => string;
 };
 
 type SessionUpdate = {
@@ -45,19 +47,23 @@ export class SessionStore {
 
   static readonly DEFAULT_SESSION_TITLE = "新会话";
 
-  // hydrateSession (read path) is called multiple times per agent turn and on
-  // every updateSession. The session-state JSON and workspace-state JSON were
-  // re-read + re-parsed each call. Cache the parsed results; the only in-
-  // process mutation paths are writeSession / writeWorkspaceState (and
-  // deleteSession), which refresh or drop the cache. null is a valid cached
-  // value, so *Known sets track resolved keys.
   private readonly sessionCache = new Map<string, SessionSnapshot | null>();
   private readonly sessionCacheKnown = new Set<string>();
   private readonly workspaceStateCache = new Map<string, WorkspaceState | null>();
   private readonly workspaceStateCacheKnown = new Set<string>();
 
-  private sessionCacheKey(rootPath: string, sessionId: string): string {
-    return `${rootPath} ${sessionId}`;
+  private resolveKey(workspaceRef: string): string {
+    return this.options.storageLayout.resolveWorkspaceId(workspaceRef);
+  }
+
+  private sessionCacheKey(workspaceRef: string, sessionId: string): string {
+    return `${this.resolveKey(workspaceRef)} ${sessionId}`;
+  }
+
+  private invalidateSessionCache(workspaceRef: string, sessionId: string): void {
+    const key = this.sessionCacheKey(workspaceRef, sessionId);
+    this.sessionCacheKnown.delete(key);
+    this.sessionCache.delete(key);
   }
 
   private readWorkspaceStateFile(statePath: string): WorkspaceState | null {
@@ -65,85 +71,150 @@ export class SessionStore {
       return null;
     }
 
-    return JSON.parse(fs.readFileSync(statePath, "utf8")) as WorkspaceState;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(statePath, "utf8")) as Partial<WorkspaceState>;
+      if (!parsed?.workspace) {
+        return null;
+      }
+
+      const workspace = this.normalizeWorkspaceSnapshot(parsed.workspace);
+      return {
+        workspace,
+        currentSessionId: parsed.currentSessionId ?? null,
+        sessionIds: Array.isArray(parsed.sessionIds) ? parsed.sessionIds : []
+      };
+    } catch {
+      return null;
+    }
   }
 
-  private readWorkspaceState(rootPath: string): WorkspaceState | null {
-    if (this.workspaceStateCacheKnown.has(rootPath)) {
-      return this.workspaceStateCache.get(rootPath) ?? null;
+  private normalizeWorkspaceSnapshot(raw: any): WorkspaceSnapshot {
+    const now = this.options.nowIso();
+    const id = typeof raw.id === "string" ? raw.id : this.options.createId("ws");
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "工作区";
+    const rawFolders = Array.isArray(raw.folders) ? raw.folders : [];
+    
+    // 如果没有 folders 但有老版的 rootPath，自动迁移为单 folder
+    const folders: WorkspaceFolderSnapshot[] = rawFolders.length > 0
+      ? rawFolders.map((f: any, idx: number) => ({
+          id: typeof f.id === "string" ? f.id : `fld_${idx + 1}`,
+          name: typeof f.name === "string" && f.name.trim() ? f.name.trim() : path.basename(f.path || `folder_${idx + 1}`),
+          path: typeof f.path === "string" ? path.resolve(f.path) : "",
+          isDefaultCwd: Boolean(f.isDefaultCwd),
+          addedAt: typeof f.addedAt === "string" ? f.addedAt : now
+        })).filter((f: WorkspaceFolderSnapshot) => Boolean(f.path))
+      : (typeof raw.rootPath === "string" && raw.rootPath.trim()
+          ? [{
+              id: "fld_1",
+              name: path.basename(path.resolve(raw.rootPath)) || "root",
+              path: path.resolve(raw.rootPath),
+              isDefaultCwd: true,
+              addedAt: now
+            }]
+          : []);
+
+    // 确定 defaultFolderId
+    let defaultFolderId = typeof raw.defaultFolderId === "string" ? raw.defaultFolderId : null;
+    if (!defaultFolderId || !folders.some((f) => f.id === defaultFolderId)) {
+      const markedDefault = folders.find((f) => f.isDefaultCwd);
+      defaultFolderId = markedDefault?.id ?? (folders[0]?.id ?? null);
     }
-    const statePath = this.options.storageLayout.resolveWorkspaceStatePath(rootPath);
+
+    // 确保有且仅有一个 isDefaultCwd 为 true
+    for (const folder of folders) {
+      folder.isDefaultCwd = folder.id === defaultFolderId;
+    }
+
+    const defaultCwd = folders.find((f) => f.id === defaultFolderId)?.path ?? folders[0]?.path ?? "";
+
+    return {
+      id,
+      name,
+      folders,
+      defaultFolderId,
+      createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
+      lastOpenedAt: typeof raw.lastOpenedAt === "string" ? raw.lastOpenedAt : now,
+      rootPath: defaultCwd
+    };
+  }
+
+  private readWorkspaceState(workspaceRef: string): WorkspaceState | null {
+    const key = this.resolveKey(workspaceRef);
+    if (this.workspaceStateCacheKnown.has(key)) {
+      return this.workspaceStateCache.get(key) ?? null;
+    }
+    const statePath = this.options.storageLayout.resolveWorkspaceStatePath(key);
     const state = statePath ? this.readWorkspaceStateFile(statePath) : null;
-    this.workspaceStateCacheKnown.add(rootPath);
-    this.workspaceStateCache.set(rootPath, state);
+    this.workspaceStateCacheKnown.add(key);
+    this.workspaceStateCache.set(key, state);
     return state;
   }
 
-  private writeWorkspaceState(rootPath: string, state: WorkspaceState): void {
-    const statePath = this.options.storageLayout.getWorkspaceStatePath(rootPath);
+  private writeWorkspaceState(workspaceRef: string, state: WorkspaceState): void {
+    const key = this.resolveKey(workspaceRef);
+    const statePath = this.options.storageLayout.getWorkspaceStatePath(key);
     this.options.storageLayout.ensureDir(statePath);
     writeJsonAtomic(statePath, state);
-    this.workspaceStateCacheKnown.add(rootPath);
-    this.workspaceStateCache.set(rootPath, state);
+    this.workspaceStateCacheKnown.add(key);
+    this.workspaceStateCache.set(key, state);
   }
 
-  private writeSession(rootPath: string, session: SessionSnapshot): void {
-    const sessionPath = this.options.storageLayout.getSessionStatePath(rootPath, session.id);
+  private writeSession(workspaceRef: string, session: SessionSnapshot): void {
+    const key = this.resolveKey(workspaceRef);
+    const sessionPath = this.options.storageLayout.getSessionStatePath(key, session.id);
     this.options.storageLayout.ensureDir(sessionPath);
     writeJsonAtomic(sessionPath, session);
-    const key = this.sessionCacheKey(rootPath, session.id);
-    this.sessionCacheKnown.add(key);
-    this.sessionCache.set(key, session);
+    const cacheKey = this.sessionCacheKey(key, session.id);
+    this.sessionCacheKnown.add(cacheKey);
+    this.sessionCache.set(cacheKey, session);
   }
 
-  private readSession(rootPath: string, sessionId: string): SessionSnapshot | null {
-    const key = this.sessionCacheKey(rootPath, sessionId);
-    if (this.sessionCacheKnown.has(key)) {
-      return this.sessionCache.get(key) ?? null;
+  private readSession(workspaceRef: string, sessionId: string): SessionSnapshot | null {
+    const key = this.resolveKey(workspaceRef);
+    const cacheKey = this.sessionCacheKey(key, sessionId);
+    if (this.sessionCacheKnown.has(cacheKey)) {
+      return this.sessionCache.get(cacheKey) ?? null;
     }
 
-    const session = this.readSessionFromDisk(rootPath, sessionId);
-    this.sessionCacheKnown.add(key);
-    this.sessionCache.set(key, session);
+    const session = this.readSessionFromDisk(key, sessionId);
+    this.sessionCacheKnown.add(cacheKey);
+    this.sessionCache.set(cacheKey, session);
     return session;
   }
 
-  private readSessionFromDisk(rootPath: string, sessionId: string): SessionSnapshot | null {
-    const sessionPath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
+  private readSessionFromDisk(workspaceRef: string, sessionId: string): SessionSnapshot | null {
+    const key = this.resolveKey(workspaceRef);
+    const sessionPath = this.options.storageLayout.resolveSessionStatePath(key, sessionId);
     if (!sessionPath || !fs.existsSync(sessionPath)) {
       return null;
     }
 
-    const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
-    return {
-      ...parsed,
-      titleSource: parsed.titleSource ?? "default",
-      sessionOrigin: parsed.sessionOrigin ?? "user",
-      latestPromptId: parsed.latestPromptId ?? null,
-      contextUsage: parsed.contextUsage ?? null
-    };
-  }
-
-  private invalidateSessionCache(rootPath: string, sessionId: string): void {
-    const key = this.sessionCacheKey(rootPath, sessionId);
-    this.sessionCacheKnown.delete(key);
-    this.sessionCache.delete(key);
+    try {
+      const parsed = JSON.parse(fs.readFileSync(sessionPath, "utf8")) as SessionSnapshot;
+      return {
+        ...parsed,
+        titleSource: parsed.titleSource ?? "default",
+        sessionOrigin: parsed.sessionOrigin ?? "user"
+      };
+    } catch {
+      return null;
+    }
   }
 
   private deriveSessionFromTranscript(
-    rootPath: string,
+    workspaceRef: string,
     sessionId: string
   ): SessionSnapshot | null {
-    const recovery = this.options.transcriptStore.getRecoverySnapshot(rootPath, sessionId);
+    const key = this.resolveKey(workspaceRef);
+    const recovery = this.options.transcriptStore.getRecoverySnapshot(key, sessionId);
     if (!recovery) {
       return null;
     }
 
-    const locator = this.options.storageLayout.findTranscriptLocator(rootPath, sessionId);
-    const workspaceId = this.options.workspaceIdFromRoot(rootPath);
+    const locator = this.options.storageLayout.findTranscriptLocator(key, sessionId);
     return {
       id: sessionId,
-      workspaceId,
+      workspaceId: key,
       title: recovery.title ?? SessionStore.DEFAULT_SESSION_TITLE,
       titleSource: recovery.title ? "auto" : "default",
       kind: recovery.kind,
@@ -164,38 +235,35 @@ export class SessionStore {
     };
   }
 
-  private hydrateSession(rootPath: string, sessionId: string): SessionSnapshot | null {
-    const stored = this.readSession(rootPath, sessionId);
-    const transcriptDerived = this.options.transcriptStore.getRecoverySnapshot(rootPath, sessionId);
+  private hydrateSession(workspaceRef: string, sessionId: string): SessionSnapshot | null {
+    const key = this.resolveKey(workspaceRef);
+    const stored = this.readSession(key, sessionId);
+    const transcriptDerived = this.options.transcriptStore.getRecoverySnapshot(key, sessionId);
     if (!stored && !transcriptDerived) {
       return null;
     }
 
-    const locator = this.options.storageLayout.findTranscriptLocator(rootPath, sessionId);
-    const base =
-      stored ??
-      this.deriveSessionFromTranscript(rootPath, sessionId);
+    const locator = this.options.storageLayout.findTranscriptLocator(key, sessionId);
+    const base = stored ?? this.deriveSessionFromTranscript(key, sessionId);
     if (!base) {
       return null;
     }
 
     if (!transcriptDerived) {
-      return {
-        ...base,
-        parentSessionId: base.parentSessionId ?? locator?.parentSessionId ?? null
-      };
+      return base;
     }
 
-    const status =
-      stored &&
-      stored.messageCount >= transcriptDerived.messageCount &&
-      stored.updatedAt >= transcriptDerived.updatedAt
+    const status: SessionSnapshot["status"] =
+      stored?.status === "compacting" || stored?.status === "waiting_user"
         ? stored.status
-        : transcriptDerived.status;
+        : (stored?.status === "idle" && (stored.messageCount ?? 0) >= transcriptDerived.messageCount
+            ? "idle"
+            : transcriptDerived.status);
 
     return {
       ...base,
-      title: stored?.title?.trim() || transcriptDerived.title || base.title,
+      workspaceId: base.workspaceId || key,
+      title: stored?.title ?? transcriptDerived.title ?? base.title ?? SessionStore.DEFAULT_SESSION_TITLE,
       titleSource:
         stored?.titleSource ??
         (transcriptDerived.title ? "auto" : base.titleSource ?? "default"),
@@ -217,34 +285,26 @@ export class SessionStore {
     };
   }
 
-  private listKnownSessionIds(rootPath: string): string[] {
+  private listKnownSessionIds(workspaceRef: string): string[] {
+    const key = this.resolveKey(workspaceRef);
     const sessionIds = new Set<string>();
-    const workspaceState = this.readWorkspaceState(rootPath);
+    const workspaceState = this.readWorkspaceState(key);
     for (const sessionId of workspaceState?.sessionIds ?? []) {
       sessionIds.add(sessionId);
     }
 
-    for (const locator of this.options.storageLayout.listTranscriptLocators(rootPath)) {
+    for (const locator of this.options.storageLayout.listTranscriptLocators(key)) {
       sessionIds.add(locator.sessionId);
     }
 
-    const projectDir = this.options.storageLayout.getProjectDir(rootPath);
+    const projectDir = this.options.storageLayout.getProjectDir(key);
     if (fs.existsSync(projectDir)) {
       for (const entry of fs.readdirSync(projectDir, { withFileTypes: true })) {
         if (entry.isDirectory()) {
-          const statePath = this.options.storageLayout.getSessionStatePath(rootPath, entry.name);
+          const statePath = this.options.storageLayout.getSessionStatePath(key, entry.name);
           if (fs.existsSync(statePath)) {
             sessionIds.add(entry.name);
           }
-        }
-      }
-    }
-
-    const legacySessionsDir = `${this.options.storageLayout.getLegacyWorkspaceDir(rootPath)}/sessions`;
-    if (fs.existsSync(legacySessionsDir)) {
-      for (const fileName of fs.readdirSync(legacySessionsDir)) {
-        if (fileName.endsWith(".json")) {
-          sessionIds.add(fileName.replace(/\.json$/, ""));
         }
       }
     }
@@ -254,29 +314,15 @@ export class SessionStore {
 
   listWorkspaces(): WorkspaceSnapshot[] {
     const workspaces = new Map<string, WorkspaceSnapshot>();
-    const projectsDir = this.options.storageLayout.getProjectsDir();
-    if (fs.existsSync(projectsDir)) {
-      for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+    const workspacesDir = this.options.storageLayout.getWorkspacesDir();
+    if (fs.existsSync(workspacesDir)) {
+      for (const entry of fs.readdirSync(workspacesDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) {
           continue;
         }
-        const statePath = path.join(projectsDir, entry.name, "workspace.json");
+        const statePath = path.join(workspacesDir, entry.name, "workspace.json");
         const state = this.readWorkspaceStateFile(statePath);
         if (state?.workspace) {
-          workspaces.set(state.workspace.id, state.workspace);
-        }
-      }
-    }
-
-    const legacyRoot = this.options.storageLayout.getLegacyWorkspacesDir();
-    if (fs.existsSync(legacyRoot)) {
-      for (const entry of fs.readdirSync(legacyRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory()) {
-          continue;
-        }
-        const statePath = path.join(legacyRoot, entry.name, "workspace.json");
-        const state = this.readWorkspaceStateFile(statePath);
-        if (state?.workspace && !workspaces.has(state.workspace.id)) {
           workspaces.set(state.workspace.id, state.workspace);
         }
       }
@@ -287,25 +333,74 @@ export class SessionStore {
     );
   }
 
-  upsertWorkspace(rootPath: string): WorkspaceSnapshot {
+  getWorkspace(workspaceRef: string): WorkspaceSnapshot | null {
+    return this.readWorkspaceState(workspaceRef)?.workspace ?? null;
+  }
+
+  /**
+   * 创建或打开工作区。输入可以是一个物理路径（兼容老用法），也可以是完整的配置对象。
+   */
+  upsertWorkspace(input: string | Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
     const now = this.options.nowIso();
-    const existingState = this.readWorkspaceState(rootPath);
-    const workspace: WorkspaceSnapshot = existingState
-      ? {
+    if (typeof input === "string") {
+      const workspaceRef = input;
+      const key = this.resolveKey(workspaceRef);
+      const existingState = this.readWorkspaceState(key);
+      if (existingState?.workspace) {
+        const workspace: WorkspaceSnapshot = {
           ...existingState.workspace,
-          name: rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? rootPath,
-          rootPath,
-          lastOpenedAt: now
-        }
-      : {
-          id: this.options.workspaceIdFromRoot(rootPath),
-          name: rootPath.split(/[\\/]/).filter(Boolean).at(-1) ?? rootPath,
-          rootPath,
           lastOpenedAt: now
         };
+        this.writeWorkspaceState(key, {
+          ...existingState,
+          workspace
+        });
+        return workspace;
+      }
 
-    this.writeWorkspaceState(rootPath, {
-      workspace,
+      // 新建基于该物理路径的 Workspace
+      const normalizedPath = path.resolve(workspaceRef);
+      const baseName = path.basename(normalizedPath) || normalizedPath;
+      const folderId = "fld_1";
+      const folders: WorkspaceFolderSnapshot[] = [
+        {
+          id: folderId,
+          name: baseName,
+          path: normalizedPath,
+          isDefaultCwd: true,
+          addedAt: now
+        }
+      ];
+
+      const workspace: WorkspaceSnapshot = {
+        id: key,
+        name: baseName,
+        folders,
+        defaultFolderId: folderId,
+        createdAt: now,
+        lastOpenedAt: now,
+        rootPath: normalizedPath
+      };
+
+      this.writeWorkspaceState(key, {
+        workspace,
+        currentSessionId: null,
+        sessionIds: []
+      });
+      return workspace;
+    }
+
+    // 传入的是结构体
+    const rawWorkspace = input;
+    const workspace = this.normalizeWorkspaceSnapshot(rawWorkspace);
+    const key = workspace.id;
+    const existingState = this.readWorkspaceState(key);
+
+    this.writeWorkspaceState(key, {
+      workspace: {
+        ...workspace,
+        lastOpenedAt: now
+      },
       currentSessionId: existingState?.currentSessionId ?? null,
       sessionIds: existingState?.sessionIds ?? []
     });
@@ -313,19 +408,190 @@ export class SessionStore {
     return workspace;
   }
 
+  createWorkspace(input: {
+    id?: string;
+    name?: string;
+    folderPaths?: string[];
+    folders?: Array<{ name?: string; path: string }>;
+  }): WorkspaceSnapshot {
+    const now = this.options.nowIso();
+    const id = input.id ?? this.options.createId("ws");
+    const rawFolders: Array<{ name?: string; path: string }> =
+      input.folders ?? (input.folderPaths ?? []).map((p) => ({ path: p }));
+    const folders: WorkspaceFolderSnapshot[] = rawFolders.map((f, idx) => {
+      const resolved = path.resolve(f.path);
+      return {
+        id: `fld_${this.options.createId("fld")}`,
+        name: f.name?.trim() || path.basename(resolved) || `folder_${idx + 1}`,
+        path: resolved,
+        isDefaultCwd: idx === 0,
+        addedAt: now
+      };
+    });
+
+    const defaultFolderId = folders[0]?.id ?? null;
+    const defaultName = folders[0]?.name ?? "新工作区";
+    const workspace: WorkspaceSnapshot = {
+      id,
+      name: input.name?.trim() || defaultName,
+      folders,
+      defaultFolderId,
+      createdAt: now,
+      lastOpenedAt: now,
+      rootPath: folders[0]?.path ?? ""
+    };
+
+    this.writeWorkspaceState(id, {
+      workspace,
+      currentSessionId: null,
+      sessionIds: []
+    });
+
+    return workspace;
+  }
+
+  addFolders(workspaceRef: string, folderPaths: string[]): WorkspaceSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const state = this.readWorkspaceState(key);
+    if (!state) {
+      throw new Error(`Workspace not found: ${workspaceRef}`);
+    }
+
+    const now = this.options.nowIso();
+    const existingPaths = new Set(state.workspace.folders.map((f) => path.resolve(f.path)));
+    const newFolders: WorkspaceFolderSnapshot[] = [];
+
+    for (const rawPath of folderPaths) {
+      const resolved = path.resolve(rawPath);
+      if (!existingPaths.has(resolved)) {
+        existingPaths.add(resolved);
+        newFolders.push({
+          id: `fld_${this.options.createId("fld")}`,
+          name: path.basename(resolved) || "folder",
+          path: resolved,
+          isDefaultCwd: false,
+          addedAt: now
+        });
+      }
+    }
+
+    if (newFolders.length === 0) {
+      return state.workspace;
+    }
+
+    const updatedFolders = [...state.workspace.folders, ...newFolders];
+    const defaultFolderId = state.workspace.defaultFolderId ?? updatedFolders[0]?.id ?? null;
+    const updatedWorkspace: WorkspaceSnapshot = {
+      ...state.workspace,
+      folders: updatedFolders,
+      defaultFolderId,
+      rootPath: updatedFolders.find((f) => f.id === defaultFolderId)?.path ?? updatedFolders[0]?.path ?? ""
+    };
+
+    this.writeWorkspaceState(key, {
+      ...state,
+      workspace: updatedWorkspace
+    });
+
+    return updatedWorkspace;
+  }
+
+  removeFolder(workspaceRef: string, folderId: string): WorkspaceSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const state = this.readWorkspaceState(key);
+    if (!state) {
+      throw new Error(`Workspace not found: ${workspaceRef}`);
+    }
+
+    const updatedFolders = state.workspace.folders.filter((f) => f.id !== folderId);
+    let nextDefaultFolderId = state.workspace.defaultFolderId;
+    if (nextDefaultFolderId === folderId) {
+      nextDefaultFolderId = updatedFolders[0]?.id ?? null;
+    }
+
+    for (const folder of updatedFolders) {
+      folder.isDefaultCwd = folder.id === nextDefaultFolderId;
+    }
+
+    const updatedWorkspace: WorkspaceSnapshot = {
+      ...state.workspace,
+      folders: updatedFolders,
+      defaultFolderId: nextDefaultFolderId,
+      rootPath: updatedFolders.find((f) => f.id === nextDefaultFolderId)?.path ?? updatedFolders[0]?.path ?? ""
+    };
+
+    this.writeWorkspaceState(key, {
+      ...state,
+      workspace: updatedWorkspace
+    });
+
+    return updatedWorkspace;
+  }
+
+  setDefaultFolder(workspaceRef: string, folderId: string): WorkspaceSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const state = this.readWorkspaceState(key);
+    if (!state) {
+      throw new Error(`Workspace not found: ${workspaceRef}`);
+    }
+
+    const target = state.workspace.folders.find((f) => f.id === folderId);
+    if (!target) {
+      throw new Error(`Folder not found in workspace: ${folderId}`);
+    }
+
+    for (const folder of state.workspace.folders) {
+      folder.isDefaultCwd = folder.id === folderId;
+    }
+
+    const updatedWorkspace: WorkspaceSnapshot = {
+      ...state.workspace,
+      defaultFolderId: folderId,
+      rootPath: target.path
+    };
+
+    this.writeWorkspaceState(key, {
+      ...state,
+      workspace: updatedWorkspace
+    });
+
+    return updatedWorkspace;
+  }
+
+  renameWorkspace(workspaceRef: string, name: string): WorkspaceSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const state = this.readWorkspaceState(key);
+    if (!state) {
+      throw new Error(`Workspace not found: ${workspaceRef}`);
+    }
+
+    const updatedWorkspace: WorkspaceSnapshot = {
+      ...state.workspace,
+      name: name.trim() || state.workspace.name
+    };
+
+    this.writeWorkspaceState(key, {
+      ...state,
+      workspace: updatedWorkspace
+    });
+
+    return updatedWorkspace;
+  }
+
   getOrCreateLatestSession(workspace: WorkspaceSnapshot): SessionSnapshot {
-    const workspaceState = this.readWorkspaceState(workspace.rootPath);
+    const key = workspace.id;
+    const workspaceState = this.readWorkspaceState(key);
     if (workspaceState?.currentSessionId) {
-      const existing = this.hydrateSession(workspace.rootPath, workspaceState.currentSessionId);
+      const existing = this.hydrateSession(key, workspaceState.currentSessionId);
       if (existing) {
         return existing;
       }
     }
 
-    const existingSessions = this.listSessions(workspace.rootPath);
+    const existingSessions = this.listSessions(key);
     if (existingSessions.length > 0) {
       const latestSession = existingSessions[0];
-      this.writeWorkspaceState(workspace.rootPath, {
+      this.writeWorkspaceState(key, {
         workspace,
         currentSessionId: latestSession.id,
         sessionIds: [latestSession.id, ...(workspaceState?.sessionIds ?? []).filter((id) => id !== latestSession.id)]
@@ -348,9 +614,10 @@ export class SessionStore {
     } = {}
   ): SessionSnapshot {
     const now = this.options.nowIso();
+    const key = workspace.id;
     const session: SessionSnapshot = {
       id: this.options.createId("session"),
-      workspaceId: workspace.id,
+      workspaceId: key,
       title: input.title?.trim() || SessionStore.DEFAULT_SESSION_TITLE,
       titleSource: input.title?.trim() ? "manual" : "default",
       kind: input.kind ?? "primary",
@@ -370,10 +637,10 @@ export class SessionStore {
       updatedAt: now
     };
 
-    const workspaceState = this.readWorkspaceState(workspace.rootPath);
+    const workspaceState = this.readWorkspaceState(key);
     const makeCurrent = input.makeCurrent ?? (input.kind ?? "primary") !== "sidechain";
-    this.writeSession(workspace.rootPath, session);
-    this.writeWorkspaceState(workspace.rootPath, {
+    this.writeSession(key, session);
+    this.writeWorkspaceState(key, {
       workspace,
       currentSessionId: makeCurrent ? session.id : workspaceState?.currentSessionId ?? null,
       sessionIds: [session.id, ...(workspaceState?.sessionIds ?? []).filter((id) => id !== session.id)]
@@ -382,25 +649,27 @@ export class SessionStore {
     return session;
   }
 
-  getSession(rootPath: string, sessionId: string): SessionSnapshot | null {
-    return this.hydrateSession(rootPath, sessionId);
+  getSession(workspaceRef: string, sessionId: string): SessionSnapshot | null {
+    return this.hydrateSession(workspaceRef, sessionId);
   }
 
-  listSessions(rootPath: string): SessionSnapshot[] {
-    return this.listKnownSessionIds(rootPath)
-      .map((sessionId) => this.hydrateSession(rootPath, sessionId))
+  listSessions(workspaceRef: string): SessionSnapshot[] {
+    const key = this.resolveKey(workspaceRef);
+    return this.listKnownSessionIds(key)
+      .map((sessionId) => this.hydrateSession(key, sessionId))
       .filter((session): session is SessionSnapshot => session !== null)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
-  selectSession(rootPath: string, sessionId: string): SessionSnapshot {
-    const workspaceState = this.readWorkspaceState(rootPath);
-    const session = this.hydrateSession(rootPath, sessionId);
+  selectSession(workspaceRef: string, sessionId: string): SessionSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const workspaceState = this.readWorkspaceState(key);
+    const session = this.hydrateSession(key, sessionId);
     if (!workspaceState || !session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
-    this.writeWorkspaceState(rootPath, {
+    this.writeWorkspaceState(key, {
       workspace: workspaceState.workspace,
       currentSessionId: session.id,
       sessionIds: [session.id, ...workspaceState.sessionIds.filter((id) => id !== session.id)]
@@ -409,8 +678,9 @@ export class SessionStore {
     return session;
   }
 
-  updateSession(rootPath: string, sessionId: string, update: SessionUpdate): SessionSnapshot {
-    const current = this.hydrateSession(rootPath, sessionId);
+  updateSession(workspaceRef: string, sessionId: string, update: SessionUpdate): SessionSnapshot {
+    const key = this.resolveKey(workspaceRef);
+    const current = this.hydrateSession(key, sessionId);
     if (!current) {
       throw new Error(`Session not found: ${sessionId}`);
     }
@@ -446,10 +716,10 @@ export class SessionStore {
       updatedAt: this.options.nowIso()
     };
 
-    this.writeSession(rootPath, next);
-    const workspaceState = this.readWorkspaceState(rootPath);
+    this.writeSession(key, next);
+    const workspaceState = this.readWorkspaceState(key);
     if (workspaceState) {
-      this.writeWorkspaceState(rootPath, {
+      this.writeWorkspaceState(key, {
         workspace: workspaceState.workspace,
         currentSessionId: workspaceState.currentSessionId === sessionId ? sessionId : workspaceState.currentSessionId,
         sessionIds: [sessionId, ...workspaceState.sessionIds.filter((id) => id !== sessionId)]
@@ -459,32 +729,33 @@ export class SessionStore {
     return next;
   }
 
-  getCurrentSessionId(rootPath: string): string | null {
-    return this.readWorkspaceState(rootPath)?.currentSessionId ?? null;
+  getCurrentSessionId(workspaceRef: string): string | null {
+    return this.readWorkspaceState(workspaceRef)?.currentSessionId ?? null;
   }
 
-  deleteSession(rootPath: string, sessionId: string): void {
-    const session = this.hydrateSession(rootPath, sessionId);
-    const workspaceState = this.readWorkspaceState(rootPath);
+  deleteSession(workspaceRef: string, sessionId: string): void {
+    const key = this.resolveKey(workspaceRef);
+    const session = this.hydrateSession(key, sessionId);
+    const workspaceState = this.readWorkspaceState(key);
     if (!session || !workspaceState) {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
-    const preferredSessionStatePath = this.options.storageLayout.getSessionStatePath(rootPath, sessionId);
-    const resolvedSessionStatePath = this.options.storageLayout.resolveSessionStatePath(rootPath, sessionId);
-    const resolvedTranscriptPath = this.options.storageLayout.resolveTranscriptPath(rootPath, {
+    const preferredSessionStatePath = this.options.storageLayout.getSessionStatePath(key, sessionId);
+    const resolvedSessionStatePath = this.options.storageLayout.resolveSessionStatePath(key, sessionId);
+    const resolvedTranscriptPath = this.options.storageLayout.resolveTranscriptPath(key, {
       sessionId,
       kind: session.kind,
       parentSessionId: session.parentSessionId
     });
-    const resolvedCompactionPath = this.options.storageLayout.resolveCompactionPath(rootPath, sessionId);
-    const sessionMemoryPath = this.options.storageLayout.getSessionMemoryPath(rootPath, sessionId);
-    const sessionDir = this.options.storageLayout.getSessionDir(rootPath, sessionId);
-    const workspaceSessionDir = this.options.storageLayout.getWorkspaceSessionDir(rootPath, sessionId);
-    const sessionTempDir = this.options.storageLayout.getSessionTempDir(rootPath, sessionId);
-    const legacySessionPath = this.options.storageLayout.getLegacySessionStatePath(rootPath, sessionId);
-    const legacyTranscriptPath = this.options.storageLayout.getLegacyTranscriptPath(rootPath, sessionId);
-    const legacyCompactionPath = this.options.storageLayout.getLegacyCompactionPath(rootPath, sessionId);
+    const resolvedCompactionPath = this.options.storageLayout.resolveCompactionPath(key, sessionId);
+    const sessionMemoryPath = this.options.storageLayout.getSessionMemoryPath(key, sessionId);
+    const sessionDir = this.options.storageLayout.getSessionDir(key, sessionId);
+    const workspaceSessionDir = this.options.storageLayout.getWorkspaceSessionDir(key, sessionId);
+    const sessionTempDir = this.options.storageLayout.getSessionTempDir(key, sessionId);
+    const legacySessionPath = this.options.storageLayout.getLegacySessionStatePath(key, sessionId);
+    const legacyTranscriptPath = this.options.storageLayout.getLegacyTranscriptPath(key, sessionId);
+    const legacyCompactionPath = this.options.storageLayout.getLegacyCompactionPath(key, sessionId);
 
     for (const filePath of [
       resolvedTranscriptPath,
@@ -503,7 +774,7 @@ export class SessionStore {
 
     if (session.kind === "sidechain" && session.parentSessionId) {
       const subagentMetaPath = this.options.storageLayout.getSubagentMetaPath(
-        rootPath,
+        key,
         session.parentSessionId,
         session.id
       );
@@ -518,9 +789,9 @@ export class SessionStore {
       }
     }
 
-    this.invalidateSessionCache(rootPath, sessionId);
+    this.invalidateSessionCache(key, sessionId);
 
-    this.writeWorkspaceState(rootPath, {
+    this.writeWorkspaceState(key, {
       workspace: workspaceState.workspace,
       currentSessionId:
         workspaceState.currentSessionId === sessionId ? null : workspaceState.currentSessionId,

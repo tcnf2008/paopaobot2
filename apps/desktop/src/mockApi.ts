@@ -14,6 +14,17 @@ const mockWorkspace: WorkspaceSnapshot = {
   id: "mock-ws-1",
   name: "mock-project",
   rootPath: "/Users/mock/mock-project",
+  folders: [
+    {
+      id: "fld-1",
+      name: "mock-project",
+      path: "/Users/mock/mock-project",
+      isDefaultCwd: true,
+      addedAt: new Date().toISOString()
+    }
+  ],
+  defaultFolderId: "fld-1",
+  createdAt: new Date().toISOString(),
   lastOpenedAt: new Date().toISOString()
 };
 
@@ -62,6 +73,11 @@ export const createMockApi = (): DesktopApi => {
   const api: DesktopApi = {
     bootstrapApp: async () => mockAppState,
     openWorkspace: async () => mockAppState,
+    createWorkspace: async () => mockAppState,
+    addWorkspaceFolders: async () => mockAppState,
+    removeWorkspaceFolder: async () => mockAppState,
+    setWorkspaceDefaultFolder: async () => mockAppState,
+    renameWorkspace: async () => mockAppState,
     closeWorkspace: async () => mockAppState,
     openWorkspaceInFinder: async () => {},
     openAttachment: async () => {},

@@ -74,30 +74,36 @@ export class TaskStore {
     this.dropCachedTask(rootPath, task.id);
   }
 
+  private resolveKey(workspaceRef: string): string {
+    return this.options.storageLayout.resolveWorkspaceId(workspaceRef);
+  }
+
   // Keep the cached list in sync without forcing a full re-read on the next
   // listTasks/getTask. No-op when the cache is cold (the next read will pick
   // up the fresh on-disk state).
   private setCachedTask(rootPath: string, task: TaskSnapshot): void {
-    if (!this.taskListCacheKnown.has(rootPath)) {
+    const key = this.resolveKey(rootPath);
+    if (!this.taskListCacheKnown.has(key)) {
       return;
     }
-    const existing = this.taskListCache.get(rootPath) ?? [];
+    const existing = this.taskListCache.get(key) ?? [];
     const next = [...existing.filter((entry) => entry.id !== task.id), task].sort((left, right) =>
       right.updatedAt.localeCompare(left.updatedAt)
     );
-    this.taskListCache.set(rootPath, next);
+    this.taskListCache.set(key, next);
   }
 
   private dropCachedTask(rootPath: string, taskId: string): void {
-    if (!this.taskListCacheKnown.has(rootPath)) {
+    const key = this.resolveKey(rootPath);
+    if (!this.taskListCacheKnown.has(key)) {
       return;
     }
-    const existing = this.taskListCache.get(rootPath) ?? [];
+    const existing = this.taskListCache.get(key) ?? [];
     if (!existing.some((entry) => entry.id === taskId)) {
       return;
     }
     this.taskListCache.set(
-      rootPath,
+      key,
       existing.filter((entry) => entry.id !== taskId)
     );
   }
@@ -139,13 +145,14 @@ export class TaskStore {
   }
 
   listTasks(rootPath: string): TaskSnapshot[] {
-    if (this.taskListCacheKnown.has(rootPath)) {
-      return this.taskListCache.get(rootPath) ?? [];
+    const key = this.resolveKey(rootPath);
+    if (this.taskListCacheKnown.has(key)) {
+      return this.taskListCache.get(key) ?? [];
     }
 
     const tasks = this.listTasksFromDisk(rootPath);
-    this.taskListCacheKnown.add(rootPath);
-    this.taskListCache.set(rootPath, tasks);
+    this.taskListCacheKnown.add(key);
+    this.taskListCache.set(key, tasks);
     return tasks;
   }
 
