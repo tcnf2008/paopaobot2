@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { getDisplayedTurnMessage } from "./chatTurnPresentation";
+import { formatDuration } from "./ChatPanel";
 
 function createMessage(
   overrides: Partial<TranscriptMessageSnapshot>
@@ -107,4 +108,29 @@ test("getDisplayedTurnMessage keeps the final message attachments when they alre
   });
 
   assert.equal(displayed, finalMessage);
+});
+
+test("formatDuration formats seconds and minutes correctly with zero-clamp defense", () => {
+  const start = "2026-04-13T09:00:00.000Z";
+
+  // 1. 同一时间或时间倒流防御
+  assert.equal(formatDuration(start, start), "0s");
+  assert.equal(formatDuration(start, "2026-04-13T08:59:50.000Z"), "0s");
+
+  // 2. 秒级展示
+  assert.equal(formatDuration(start, "2026-04-13T09:00:15.000Z"), "15s");
+  assert.equal(formatDuration(start, "2026-04-13T09:00:59.000Z"), "59s");
+
+  // 3. 整分钟展示
+  assert.equal(formatDuration(start, "2026-04-13T09:02:00.000Z"), "2m");
+
+  // 4. 分钟 + 秒展示
+  assert.equal(formatDuration(start, "2026-04-13T09:03:25.000Z"), "3m 25s");
+
+  // 5. 异常日期防御
+  assert.equal(formatDuration("invalid", "invalid"), "0s");
+  assert.equal(formatDuration("", "2026-04-13T09:00:00.000Z"), "0s");
+
+  // 6. 临界进位测试 (59.6s -> 1m)
+  assert.equal(formatDuration(start, "2026-04-13T09:00:59.600Z"), "1m");
 });

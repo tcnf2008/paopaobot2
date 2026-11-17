@@ -19,11 +19,23 @@ export type AnthropicAgentTurnConfig = {
   model: string;
   timeoutMs: number;
   maxOutputTokens?: number;
+  enablePromptCaching?: boolean;
+};
+
+export type AnthropicCacheControl = {
+  type: "ephemeral";
+};
+
+type AnthropicSystemBlock = {
+  type: "text";
+  text: string;
+  cache_control?: AnthropicCacheControl;
 };
 
 type AnthropicTextBlock = {
   type: "text";
   text: string;
+  cache_control?: AnthropicCacheControl;
 };
 
 type AnthropicToolUseBlock = {
@@ -31,6 +43,7 @@ type AnthropicToolUseBlock = {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  cache_control?: AnthropicCacheControl;
 };
 
 type AnthropicToolResultBlock = {
@@ -38,6 +51,7 @@ type AnthropicToolResultBlock = {
   tool_use_id: string;
   content: string | AnthropicTextBlock[];
   is_error?: boolean;
+  cache_control?: AnthropicCacheControl;
 };
 
 type AnthropicMessage = {
@@ -45,16 +59,19 @@ type AnthropicMessage = {
   content: Array<AnthropicTextBlock | AnthropicToolUseBlock | AnthropicToolResultBlock>;
 };
 
+type AnthropicToolDefinition = {
+  name: string;
+  description: string;
+  input_schema: unknown;
+  cache_control?: AnthropicCacheControl;
+};
+
 type AnthropicMessagesRequest = {
   model: string;
   max_tokens: number;
-  system?: string;
+  system?: string | AnthropicSystemBlock[];
   messages: AnthropicMessage[];
-  tools?: Array<{
-    name: string;
-    description: string;
-    input_schema: unknown;
-  }>;
+  tools?: AnthropicToolDefinition[];
 };
 
 type AnthropicMessagesResponse = {
@@ -68,6 +85,12 @@ type AnthropicMessagesResponse = {
   stop_reason?: string | null;
   error?: {
     message?: string;
+  };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
   };
 };
 
@@ -104,6 +127,10 @@ export function readAnthropicAgentTurnConfig(
   const maxOutputTokensValue =
     overrides.maxOutputTokens ?? Number.parseInt(env.PAOPAO_LLM_MAX_OUTPUT_TOKENS ?? "8192", 10);
 
+  const enablePromptCaching =
+    overrides.enablePromptCaching ??
+    (env.PAOPAO_ANTHROPIC_DISABLE_PROMPT_CACHE !== "true" && env.PAOPAO_ANTHROPIC_DISABLE_PROMPT_CACHE !== "1");
+
   if (!baseUrl || !apiKey || !model) {
     return null;
   }
@@ -113,7 +140,8 @@ export function readAnthropicAgentTurnConfig(
     apiKey,
     model,
     timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000,
-    maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192
+    maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192,
+    enablePromptCaching
   };
 }
 
@@ -121,12 +149,17 @@ function mapToolResultContent(content: string): string | AnthropicTextBlock[] {
   return content.includes("\n") ? [{ type: "text", text: content }] : content;
 }
 
-function toAnthropicMessages(messages: QueryProtocolMessage[]): {
-  system: string;
+export function toAnthropicMessages(
+  messages: QueryProtocolMessage[],
+  options?: { enablePromptCaching?: boolean }
+): {
+  system?: AnthropicSystemBlock[];
   messages: AnthropicMessage[];
 } {
+  const systemBlocks: AnthropicSystemBlock[] = [];
   const systemParts: string[] = [];
   const projected: AnthropicMessage[] = [];
+  const enableCache = options?.enablePromptCaching ?? true;
 
   const pushContent = (
     role: AnthropicMessage["role"],
@@ -143,10 +176,23 @@ function toAnthropicMessages(messages: QueryProtocolMessage[]): {
     });
   };
 
+  let isFirstSystem = true;
   for (const message of messages) {
     if (message.role === "system") {
-      if (message.content.trim()) {
-        systemParts.push(message.content.trim());
+      const text = message.content.trim();
+      if (text) {
+        if (isFirstSystem) {
+          // 首条系统提示作为静态基础 System Prompt，注入 cache_control 实现长期前缀命中
+          systemBlocks.push({
+            type: "text",
+            text,
+            cache_control: enableCache ? { type: "ephemeral" } : undefined
+          });
+          isFirstSystem = false;
+        } else {
+          // 后续动态 ContextNotes 归集
+          systemParts.push(text);
+        }
       }
       continue;
     }
@@ -194,6 +240,14 @@ function toAnthropicMessages(messages: QueryProtocolMessage[]): {
     }
   }
 
+  // 若存在后续动态 system 备注，合并为一个不带 cache_control 的 block
+  if (systemParts.length > 0) {
+    systemBlocks.push({
+      type: "text",
+      text: systemParts.join("\n\n")
+    });
+  }
+
   // Anthropic API 严格要求消息历史的第一条必须为 user 角色。
   // 若因历史裁剪或单任务长工具链导致保留区首条消息为 assistant，自动注入一条用户提示，确保 100% 协议安全。
   if (projected.length > 0 && projected[0].role === "assistant") {
@@ -203,8 +257,26 @@ function toAnthropicMessages(messages: QueryProtocolMessage[]): {
     });
   }
 
+  // 多轮历史缓存断点：在倒数第二个 user message 的末尾 content block 上注入 cache_control
+  if (enableCache) {
+    const userMessageIndexes: number[] = [];
+    for (let i = 0; i < projected.length; i += 1) {
+      if (projected[i]?.role === "user") {
+        userMessageIndexes.push(i);
+      }
+    }
+    if (userMessageIndexes.length >= 2) {
+      const secondLastUserIndex = userMessageIndexes[userMessageIndexes.length - 2];
+      const targetUserMsg = projected[secondLastUserIndex];
+      const lastBlock = targetUserMsg?.content[targetUserMsg.content.length - 1];
+      if (lastBlock) {
+        lastBlock.cache_control = { type: "ephemeral" };
+      }
+    }
+  }
+
   return {
-    system: systemParts.join("\n\n"),
+    system: systemBlocks.length > 0 ? systemBlocks : undefined,
     messages: projected
   };
 }
@@ -291,17 +363,30 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
   }
 
   async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
-    const projected = toAnthropicMessages(input.prompt.queryMessages);
+    const enablePromptCaching = this.config.enablePromptCaching ?? true;
+    const projected = toAnthropicMessages(input.prompt.queryMessages, {
+      enablePromptCaching
+    });
+    const toolsPayload: AnthropicToolDefinition[] | undefined =
+      input.prompt.tools.length > 0
+        ? input.prompt.tools.map((tool, index, array) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+            // 在最后一个工具定义上注入 cache_control，将 system 到全部 tools 作为一个整体前缀缓存
+            cache_control:
+              enablePromptCaching && index === array.length - 1
+                ? ({ type: "ephemeral" } as const)
+                : undefined
+          }))
+        : undefined;
+
     const payload: AnthropicMessagesRequest = {
       model: this.config.model,
       max_tokens: this.config.maxOutputTokens ?? 8_192,
       system: projected.system || undefined,
       messages: projected.messages,
-      tools: input.prompt.tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        input_schema: tool.input_schema
-      }))
+      tools: toolsPayload
     };
     const response = await this.createMessage(payload, {
       sessionId: input.sessionId ?? null,
@@ -400,7 +485,8 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       headers: {
         "Content-Type": "application/json",
         "x-api-key": this.config.apiKey,
-        "anthropic-version": "2023-06-01"
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "prompt-caching-2024-07-31"
       },
       body: requestBodyJson,
       signal: logContext.signal
@@ -409,6 +495,24 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     });
 
     const bodyText = await response.text();
+    let parsed: AnthropicMessagesResponse;
+    try {
+      parsed = JSON.parse(bodyText) as AnthropicMessagesResponse;
+    } catch {
+      this.logger?.warn(
+        {
+          provider: "anthropic",
+          model: this.config.model,
+          baseUrl: this.config.baseUrl,
+          requestUrl,
+          responseStatus: response.status,
+          responseBodySnippet: bodyText.slice(0, 500)
+        },
+        "Anthropic returned non-JSON response"
+      );
+      throw new Error(`Anthropic returned non-JSON response (status ${response.status}): ${bodyText.slice(0, 500)}`);
+    }
+
     this.logger?.info(
       {
         provider: "anthropic",
@@ -418,17 +522,17 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         sessionId: logContext.sessionId ?? null,
         purpose: logContext.purpose ?? null,
         responseStatus: response.status,
-        responseBodyText: bodyText
+        promptCacheUsage: parsed.usage
+          ? {
+              inputTokens: parsed.usage.input_tokens,
+              outputTokens: parsed.usage.output_tokens,
+              cacheCreationInputTokens: parsed.usage.cache_creation_input_tokens ?? 0,
+              cacheReadInputTokens: parsed.usage.cache_read_input_tokens ?? 0
+            }
+          : null
       },
       "LLM response"
     );
-
-    let parsed: AnthropicMessagesResponse;
-    try {
-      parsed = JSON.parse(bodyText) as AnthropicMessagesResponse;
-    } catch {
-      throw new Error(`Anthropic returned non-JSON response: ${bodyText.slice(0, 500)}`);
-    }
 
     if (!response.ok) {
       throw new Error(parsed.error?.message || `Model request failed with status ${response.status}.`);

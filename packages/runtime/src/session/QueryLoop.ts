@@ -348,6 +348,7 @@ export function shouldRewriteBrowserOpenToWebFetch(
 
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
+  static readonly COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
 
   static readonly MAX_COMPACTED_SUMMARY_TOKENS = 2_000;
 
@@ -524,7 +525,9 @@ export class QueryLoop {
             messages: visibleMessages
           });
           normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
-            issues: visibleRepair.issues
+            issues: visibleRepair.issues,
+            collapseContext: true,
+            collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS
           });
         }
 
@@ -931,7 +934,9 @@ export class QueryLoop {
       messages: visibleMessages
     });
     const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
-      issues: visibleRepair.issues
+      issues: visibleRepair.issues,
+      collapseContext: true,
+      collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS
     });
     // This repair+normalize is exactly what run() needs to build the turn
     // prompt. Hand it back when we do not compact so the caller can reuse it

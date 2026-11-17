@@ -204,8 +204,15 @@ function buildFallbackContextUsage(
   };
 }
 
-function formatDuration(start: string, end: string): string {
-  const durationMs = Math.max(0, new Date(end).getTime() - new Date(start).getTime());
+export function formatDuration(start: string, end: string): string {
+  const startMs = new Date(start).getTime();
+  const endMs = new Date(end).getTime();
+
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    return "0s";
+  }
+
+  const durationMs = Math.max(0, endMs - startMs);
   const totalSeconds = Math.round(durationMs / 1000);
 
   if (totalSeconds < 60) {
@@ -941,6 +948,45 @@ function buildRenderItems(
   return items;
 }
 
+export const TurnExecutionDividerLabel = React.memo(function TurnExecutionDividerLabel({
+  isRunning,
+  startTime,
+  endTime
+}: {
+  isRunning: boolean;
+  startTime: string;
+  endTime: string;
+}) {
+  const [currentNow, setCurrentNow] = useState(() => (isRunning ? new Date().toISOString() : ""));
+  const isFirstMountRef = useRef(true);
+
+  useEffect(() => {
+    if (!isRunning) {
+      return;
+    }
+
+    if (!isFirstMountRef.current) {
+      setCurrentNow(new Date().toISOString());
+    } else {
+      isFirstMountRef.current = false;
+    }
+
+    const interval = setInterval(() => {
+      setCurrentNow(new Date().toISOString());
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+    };
+  }, [isRunning]);
+
+  const label = isRunning
+    ? `处理中 · ${formatDuration(startTime, currentNow)}`
+    : `处理完成 · ${formatDuration(startTime, endTime)}`;
+
+  return <span>{label}</span>;
+});
+
 const ThoughtSandbox = React.memo(function ThoughtSandbox({
   content,
   isRunning
@@ -1193,7 +1239,6 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
-  const [now, setNow] = useState(() => new Date().toISOString());
 
   const renderItems = useMemo<PreparedRenderItem[]>(() => {
     return buildRenderItems(messages, session?.status).map((item) =>
@@ -1205,23 +1250,6 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         : item
     );
   }, [messages, session?.status]);
-
-  const hasRunningTurn = useMemo(() => renderItems.some((item) => item.type === "turn" && item.isRunning), [renderItems]);
-
-  useEffect(() => {
-    if (!hasRunningTurn) {
-      return;
-    }
-
-    setNow(new Date().toISOString());
-    const interval = setInterval(() => {
-      setNow(new Date().toISOString());
-    }, 1000);
-
-    return () => {
-      clearInterval(interval);
-    };
-  }, [hasRunningTurn]);
 
   const contextUsage = useMemo(() => {
     if (session?.contextUsage) {
@@ -1505,10 +1533,6 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
       : null;
     const lastVisibleMessage =
       displayedFinalMessage ?? item.processMessages[item.processMessages.length - 1] ?? item.userMessage;
-    const executionLabel = item.isRunning
-      ? `处理中 · ${formatDuration(item.userMessage.createdAt, now)}`
-      : `处理完成 · ${formatDuration(item.userMessage.createdAt, lastVisibleMessage.createdAt)}`;
-
     const showProcessDetails = !item.isRunning && item.finalMessage !== null && item.processMessages.length > 0;
     const shouldShowSteps = item.isRunning || (showProcessDetails && isExpanded);
 
@@ -1517,7 +1541,11 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         {item.isRunning || showProcessDetails ? (
           <div className="execution-shell">
             <div className="execution-divider">
-              <span>{executionLabel}</span>
+              <TurnExecutionDividerLabel
+                isRunning={item.isRunning}
+                startTime={item.userMessage.createdAt}
+                endTime={lastVisibleMessage.createdAt}
+              />
             </div>
 
             {!item.isRunning ? (

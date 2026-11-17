@@ -29,7 +29,7 @@ const CORE_ITEM_LIMIT = 6;
 const PROJECT_MEMORY_SCHEMA_VERSION = 2;
 
 type MemoryStoreOptions = {
-  nowIso: () => string;
+  nowIso?: () => string;
   storageLayout: StorageLayout;
 };
 
@@ -357,13 +357,82 @@ function buildManifest(
   ].join("\n").slice(0, MAX_INDEX_CHARS);
 }
 
-function scoreMemory(query: string, topic: MemoryTopic): number {
-  const tokens = query
-    .toLowerCase()
-    .split(/[^a-z0-9_./-]+/i)
-    .filter((token) => token.length >= 3);
-  const haystack = `${topic.slug} ${topic.title} ${topic.description} ${topic.content}`.toLowerCase();
-  return tokens.reduce((score, token) => score + (haystack.includes(token) ? 1 : 0), 0);
+export function tokenizeQueryForSearch(query: string): string[] {
+  const normalized = (query ?? "").toLowerCase().trim();
+  if (!normalized) {
+    return [];
+  }
+
+  const tokens = new Set<string>();
+
+  // 1. 英文、数字及代码符号标识符（至少 2 个字符，且必须包含至少一个字母或数字，避免 '---' 或 '...' 误匹配）
+  const asciiMatches = normalized.match(/[a-z0-9_./-]*[a-z0-9][a-z0-9_./-]*/gi) ?? [];
+  for (const token of asciiMatches) {
+    if (token.length >= 2) {
+      tokens.add(token.toLowerCase());
+    }
+  }
+
+  // 2. 利用多语言 Intl.Segmenter 切割中英文词语
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    try {
+      const segmenter = new Intl.Segmenter(["zh-CN", "en"], { granularity: "word" });
+      for (const segment of segmenter.segment(normalized)) {
+        if (segment.isWordLike) {
+          const word = segment.segment.trim().toLowerCase();
+          const isCjk = /[\u4e00-\u9fff\u3400-\u4dbf]/.test(word);
+          // 中文允许单字（如“池”、“库”、“锁”），非 CJK 必须至少 2 个字符，避免单字母如 'a' 产生大面积泛匹配
+          if ((word.length >= 2 || isCjk) && !/^[0-9]$/.test(word)) {
+            tokens.add(word);
+          }
+        }
+      }
+    } catch {
+      // 容错降级
+    }
+  }
+
+  // 3. 中文 CJK 连续块内部切片兜底 (2-gram)，先提取连续汉字块，避免跨标点符号产生虚假组合
+  const cjkBlocks = normalized.match(/[\u4e00-\u9fff\u3400-\u4dbf]+/g) ?? [];
+  for (const block of cjkBlocks) {
+    if (block.length >= 2) {
+      for (let i = 0; i < block.length - 1; i += 1) {
+        tokens.add(block[i] + block[i + 1]);
+      }
+    }
+  }
+
+  return Array.from(tokens);
+}
+
+export function scoreMemory(query: string, topic: MemoryTopic): number {
+  const tokens = tokenizeQueryForSearch(query);
+  if (tokens.length === 0) {
+    return 0;
+  }
+
+  const topicSlug = (topic.slug ?? "").toLowerCase();
+  const topicTitle = (topic.title ?? "").toLowerCase();
+  const topicDesc = (topic.description ?? "").toLowerCase();
+  const topicContent = (topic.content ?? "").toLowerCase();
+  const haystack = `${topicSlug} ${topicTitle} ${topicDesc} ${topicContent}`;
+
+  let score = 0;
+  for (const token of tokens) {
+    if (haystack.includes(token)) {
+      // 标题和 slug 命中赋予更高相关性权重 (+3)，内容匹配赋予基础分 (+1)
+      const inTitleOrSlug = topicTitle.includes(token) || topicSlug.includes(token);
+      score += inTitleOrSlug ? 3 : 1;
+    }
+  }
+
+  // 整体短语包含加权：若 haystack 直接包含整段 query，给予额外匹配加分
+  const trimmedQuery = query.trim().toLowerCase();
+  if (trimmedQuery.length >= 2 && haystack.includes(trimmedQuery)) {
+    score += 5;
+  }
+
+  return score;
 }
 
 export class MemoryStore {
@@ -381,6 +450,10 @@ export class MemoryStore {
   private readonly topicCacheSig = new Map<string, string>();
   private readonly indexCache = new Map<string, string | null>();
   private readonly indexCacheMtime = new Map<string, number>();
+
+  private getNowIso(): string {
+    return this.options.nowIso?.() ?? new Date().toISOString();
+  }
 
   private memoryLocationKey(rootPath: string, location: MemoryLocation): string {
     return `${rootPath}::${location.scope}::${location.agentType ?? ""}`;
@@ -463,7 +536,7 @@ export class MemoryStore {
         ...entry,
         scope: location.scope,
         agentType: location.scope === "agent" ? validateAgentType(location.agentType) : null,
-        createdAt: this.options.nowIso()
+        createdAt: this.getNowIso()
       })}\n`,
       "utf8"
     );
@@ -513,7 +586,7 @@ export class MemoryStore {
       content: input.content,
       source: input.source
     });
-    const updatedAt = this.options.nowIso();
+    const updatedAt = this.getNowIso();
     const filePath = this.getTopicPath(rootPath, input.slug, location);
     this.options.storageLayout.ensureDir(filePath);
     fs.writeFileSync(
@@ -564,7 +637,7 @@ export class MemoryStore {
       return {
         scope: "project",
         version: parsed.version,
-        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : this.options.nowIso()
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : this.getNowIso()
       };
     } catch {
       return null;
@@ -577,7 +650,7 @@ export class MemoryStore {
     const marker: ProjectMemorySchemaMarker = {
       scope: "project",
       version,
-      updatedAt: this.options.nowIso()
+      updatedAt: this.getNowIso()
     };
     fs.writeFileSync(`${schemaPath}.tmp`, `${JSON.stringify(marker, null, 2)}\n`, "utf8");
     fs.renameSync(`${schemaPath}.tmp`, schemaPath);
@@ -608,7 +681,7 @@ export class MemoryStore {
     fs.mkdirSync(trashDir, { recursive: true });
     const trashPath = path.join(
       trashDir,
-      `${this.options.nowIso().replace(/[:.]/g, "-")}-${memory.slug}.md`
+      `${this.getNowIso().replace(/[:.]/g, "-")}-${memory.slug}.md`
     );
     fs.renameSync(memory.filePath, trashPath);
     return trashPath;
@@ -657,7 +730,7 @@ export class MemoryStore {
         continue;
       }
 
-      const updatedAt = this.options.nowIso();
+      const updatedAt = this.getNowIso();
       fs.writeFileSync(
         `${memory.filePath}.tmp`,
         buildTopicFile({
