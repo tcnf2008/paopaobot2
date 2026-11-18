@@ -7,7 +7,24 @@ import { createPaopaoRuntime } from "./index.ts";
 import { GlobTool } from "./tooling/tools/GlobTool.ts";
 import { GrepTool } from "./tooling/tools/GrepTool.ts";
 import { ModelGateway } from "./model/gateway.ts";
-import type { QueryTurnProviderRequest, QueryTurnDecision, QueryTurnProviderEvent } from "./planning/providerProtocol.ts";
+import type { QueryTurnProviderRequest, QueryTurnDecision, QueryTurnProviderEvent } from "./model/types.ts";
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5_000
+): Promise<void> {
+  const start = Date.now();
+  while (!(await predicate())) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("Timed out waiting for condition.");
+    }
+    await wait(25);
+  }
+}
 
 function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -239,7 +256,9 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
         plan: {
           toolName: "Read",
           input: { file_path: path.join(folderBackend, "api.json") },
-          inputSummary: "Read api.json"
+          inputJson: JSON.stringify({ file_path: path.join(folderBackend, "api.json") }),
+          inputSummary: "Read api.json",
+          stepTitle: "Read api.json"
         },
         turnLabel: "read-backend-file",
         finishReason: "tool_use",
@@ -321,8 +340,14 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
   const sendResult = await runtime.sendMessage({
     workspaceId: ws.id,
     sessionId: session.id,
-    content: "Inspect the backend status",
-    awaitCompletion: true
+    content: "Inspect the backend status"
+  });
+  await waitFor(async () => {
+    const app = runtime.bootstrapApp();
+    const currentSession = app.sidebar.groups
+      .find((g) => g.workspace.id === ws.id)
+      ?.sessions.find((s) => s.id === session.id);
+    return currentSession?.status === "idle";
   });
   assert.equal(sendResult.message.contentText, "Inspect the backend status");
   assert.equal(mainTurnCount, 2, "Should have executed 2 model turns (tool_use then stop)");
@@ -346,8 +371,14 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
   const sendResult2 = await runtime.sendMessage({
     workspaceId: ws.id,
     sessionId: session.id,
-    content: "Second message after default cwd switched",
-    awaitCompletion: true
+    content: "Second message after default cwd switched"
+  });
+  await waitFor(async () => {
+    const app = runtime.bootstrapApp();
+    const currentSession = app.sidebar.groups
+      .find((g) => g.workspace.id === ws.id)
+      ?.sessions.find((s) => s.id === session.id);
+    return currentSession?.status === "idle";
   });
   assert.equal(sendResult2.message.contentText, "Second message after default cwd switched");
 });
