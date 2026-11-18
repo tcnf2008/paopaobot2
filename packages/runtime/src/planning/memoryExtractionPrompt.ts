@@ -60,8 +60,20 @@ function summarizeMemoryTopic(memory: MemoryTopic): string {
 
 function renderTranscriptMessage(message: QueryProtocolMessage): string {
   const role = message.role;
-  const text =
-    typeof message.content === "string" ? message.content.trim().replace(/\s+/g, " ") : "";
+  let text = "";
+  if (typeof message.content === "string") {
+    text = message.content.trim().replace(/\s+/g, " ");
+  } else if (Array.isArray(message.content)) {
+    const parts: string[] = [];
+    for (const part of message.content) {
+      if (part.type === "text") {
+        parts.push(part.text);
+      } else if (part.type === "image") {
+        parts.push(`[Image: ${part.name || "image"}]`);
+      }
+    }
+    text = parts.join(" ").trim().replace(/\s+/g, " ");
+  }
   if (text) {
     return `- ${role}: ${text.slice(0, 900)}`;
   }

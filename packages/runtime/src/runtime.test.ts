@@ -4478,11 +4478,11 @@ test("runtime supports subagent context mode, structured handoff, and background
   let sawRecentContext = false;
 
   const gateway = new ScriptedGateway((input) => {
-    const latestUserMessage =
-      [...input.prompt.queryMessages]
-        .reverse()
-        .find((message) => message.role === "user" && typeof message.content === "string")
-        ?.content ?? "";
+    const latestUserMsg = [...input.prompt.queryMessages]
+      .reverse()
+      .find((message) => message.role === "user");
+    const latestUserMessage: string =
+      typeof latestUserMsg?.content === "string" ? latestUserMsg.content : "";
     const assistantText = getAssistantText(input.prompt.queryMessages);
     const isWorkerSidechain = input.prompt.systemPrompt.includes("你是一个被委派的实现型 worker");
 
@@ -4825,11 +4825,11 @@ test("runtime cancels a running background subagent task cooperatively", async (
   });
 
   const gateway = new ScriptedGateway(async (input) => {
-    const latestUserMessage =
-      [...input.prompt.queryMessages]
-        .reverse()
-        .find((message) => message.role === "user" && typeof message.content === "string")
-        ?.content ?? "";
+    const latestUserMsg = [...input.prompt.queryMessages]
+      .reverse()
+      .find((message) => message.role === "user");
+    const latestUserMessage: string =
+      typeof latestUserMsg?.content === "string" ? latestUserMsg.content : "";
     const assistantText = getAssistantText(input.prompt.queryMessages);
     const isWorkerSidechain = input.prompt.systemPrompt.includes("你是一个被委派的实现型 worker");
 

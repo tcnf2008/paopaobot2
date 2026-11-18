@@ -5,7 +5,11 @@ import { buildCompactSummaryPrompt } from "./compactPrompt.ts";
 import { buildMemoryConsolidationPrompt } from "./memoryConsolidationPrompt.ts";
 import { buildMemoryDreamPrompt } from "./memoryDreamPrompt.ts";
 import { buildMemoryExtractionPrompt } from "./memoryExtractionPrompt.ts";
-import { buildQueryTurnPrompt, type QueryProtocolMessage } from "./prompt.ts";
+import {
+  buildQueryTurnPrompt,
+  getQueryProtocolMessageText,
+  type QueryProtocolMessage
+} from "./prompt.ts";
 import { buildSessionMemoryUpdatePrompt } from "./sessionMemoryPrompt.ts";
 import {
   WORKSPACE_MEMORY_V2_TYPES,
@@ -295,7 +299,7 @@ test("compaction and session memory prompts preserve material web sources", () =
     /保留具体查询词、URL、来源标题\/域名/
   );
   assert.match(
-    compactMessages.at(-1)?.role === "user" ? compactMessages.at(-1)?.content ?? "" : "",
+    getQueryProtocolMessageText(compactMessages.at(-1)!),
     /重要的 Web 来源/
   );
 
@@ -311,7 +315,7 @@ test("compaction and session memory prompts preserve material web sources", () =
   });
 
   assert.match(
-    sessionMemoryMessages[1]?.role === "user" ? sessionMemoryMessages[1].content : "",
+    getQueryProtocolMessageText(sessionMemoryMessages[1]),
     /精确的查询词、URL、页面标题或来源域名/
   );
 });
@@ -393,8 +397,8 @@ test("workspace project consolidation prompt uses v2 thin-index semantics", () =
 
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index, not a summary dump\./);
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /user, feedback, project, and reference/);
-  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /Existing MEMORY\.md index:/);
-  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /"type":"user\|feedback\|project\|reference"/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /Existing MEMORY\.md index:/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|project\|reference"/);
 });
 
 test("workspace project dream prompt uses v2 thin-index semantics", () => {
@@ -427,6 +431,6 @@ test("workspace project dream prompt uses v2 thin-index semantics", () => {
 
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /workspace memory dream/i);
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index\./);
-  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /Recent session memories:/);
-  assert.match(messages[1]?.role === "user" ? messages[1].content : "", /"type":"user\|feedback\|project\|reference"/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /Recent session memories:/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|project\|reference"/);
 });

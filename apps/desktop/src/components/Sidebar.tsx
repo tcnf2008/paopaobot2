@@ -331,6 +331,14 @@ function WorkspaceGroupItem({
     );
   }
 
+  const workspaceTooltip = useMemo(() => {
+    const folders = group.workspace.folders;
+    if (folders && folders.length > 1) {
+      return `${group.workspace.name} (${folders.length} 个挂载目录):\n${folders.map((f) => f.path).join("\n")}`;
+    }
+    return `${group.workspace.name}\n${group.workspace.rootPath || ""}`;
+  }, [group.workspace]);
+
   return (
     <section
       ref={setNodeRef}
@@ -345,10 +353,12 @@ function WorkspaceGroupItem({
           type="button"
           className="workspace-main-button"
           onClick={() => onSetWorkspaceCollapsed(group.workspace.id, !group.isCollapsed)}
-          title={group.isCollapsed ? "展开会话列表" : "折叠会话列表"}
+          title={workspaceTooltip}
+          aria-expanded={!group.isCollapsed}
+          aria-label={`${group.workspace.name}，${group.isCollapsed ? "已折叠" : "已展开"}`}
         >
           <span className={`workspace-chevron ${group.isCollapsed ? "collapsed" : ""}`}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
               <polyline points="9 18 15 12 9 6" />
             </svg>
           </span>
@@ -357,57 +367,52 @@ function WorkspaceGroupItem({
               <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
             </svg>
           </span>
-          <span className="workspace-title-block">
-            <span className="workspace-title">{group.workspace.name}</span>
-            <span className="workspace-path-line">
-              {group.workspace.folders && group.workspace.folders.length > 1
-                ? `${group.workspace.folders[0]?.name ?? "主目录"} (+${group.workspace.folders.length - 1} 个文件夹)`
-                : group.workspace.rootPath}
-            </span>
+          <span className="workspace-title">
+            {group.workspace.name}
           </span>
+          {group.workspace.folders && group.workspace.folders.length > 1 ? (
+            <span className="workspace-folders-count" title={`已挂载 ${group.workspace.folders.length} 个文件夹`}>
+              {group.workspace.folders.length}
+            </span>
+          ) : null}
         </button>
 
-        <div className="workspace-actions" ref={isMenuOpen ? menuRef : undefined}>
+        <div className={`workspace-actions ${isMenuOpen ? "menu-open" : ""}`} ref={isMenuOpen ? menuRef : undefined}>
           <button
             type="button"
             className="icon-button mini-action"
-          title={`在 ${group.workspace.name} 中新建会话`}
+            title={`在 ${group.workspace.name} 中新建会话`}
+            aria-label={`在 ${group.workspace.name} 中新建会话`}
             onClick={() => onCreateSession(group.workspace.id)}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
               <path d="M12 5v14" />
               <path d="M5 12h14" />
             </svg>
           </button>
-          <button
-            type="button"
-            className={`icon-button mini-action ${group.sessionListMode === "automation" ? "active" : ""}`}
-            title={group.sessionListMode === "automation" ? "切换到常规会话列表" : "切换到自动化会话列表"}
-            onClick={() =>
-              onSetWorkspaceSessionListMode(
-                group.workspace.id,
-                group.sessionListMode === "automation" ? "default" : "automation"
-              )
-            }
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 2v4" />
-              <path d="M12 18v4" />
-              <path d="M2 12h4" />
-              <path d="M18 12h4" />
-              <path d="M5 5l3 3" />
-              <path d="M16 16l3 3" />
-              <path d="M5 19l3-3" />
-              <path d="M16 8l3-3" />
-            </svg>
-          </button>
+          {group.sessionListMode === "automation" ? (
+            <button
+              type="button"
+              className="icon-button mini-action active"
+              title="切换到常规会话列表"
+              aria-label="切换到常规会话列表"
+              onClick={() => onSetWorkspaceSessionListMode(group.workspace.id, "default")}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+              </svg>
+            </button>
+          ) : null}
           <button
             type="button"
             className="icon-button mini-action"
-            title="工作区菜单"
+            title="更多操作"
+            aria-label={`更多操作：${group.workspace.name}`}
+            aria-haspopup="menu"
+            aria-expanded={isMenuOpen}
             onClick={() => setMenuWorkspaceId(isMenuOpen ? null : group.workspace.id)}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
               <circle cx="5" cy="12" r="2" />
               <circle cx="12" cy="12" r="2" />
               <circle cx="19" cy="12" r="2" />
@@ -421,7 +426,7 @@ function WorkspaceGroupItem({
             {...attributes}
             {...listeners}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M10 6h10" />
               <path d="M10 12h10" />
               <path d="M10 18h10" />
@@ -432,10 +437,11 @@ function WorkspaceGroupItem({
           </button>
 
           {isMenuOpen ? (
-            <div className="workspace-menu">
+            <div className="workspace-menu" role="menu">
               <button
                 type="button"
                 className="workspace-menu-item"
+                role="menuitem"
                 onClick={() => {
                   setMenuWorkspaceId(null);
                   onManageFolders(group.workspace.id);
@@ -446,6 +452,7 @@ function WorkspaceGroupItem({
               <button
                 type="button"
                 className="workspace-menu-item"
+                role="menuitem"
                 onClick={() => {
                   setMenuWorkspaceId(null);
                   void actions.addWorkspaceFolders(group.workspace.id);
@@ -456,6 +463,7 @@ function WorkspaceGroupItem({
               <button
                 type="button"
                 className="workspace-menu-item"
+                role="menuitem"
                 onClick={() => {
                   setMenuWorkspaceId(null);
                   onOpenWorkspaceInFinder(group.workspace.id);
@@ -466,6 +474,21 @@ function WorkspaceGroupItem({
               <button
                 type="button"
                 className="workspace-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuWorkspaceId(null);
+                  onSetWorkspaceSessionListMode(
+                    group.workspace.id,
+                    group.sessionListMode === "automation" ? "default" : "automation"
+                  );
+                }}
+              >
+                {group.sessionListMode === "automation" ? "切换到常规会话" : "切换到自动化会话"}
+              </button>
+              <button
+                type="button"
+                className="workspace-menu-item"
+                role="menuitem"
                 onClick={() => {
                   setMenuWorkspaceId(null);
                   onCreateSession(group.workspace.id);
@@ -476,6 +499,7 @@ function WorkspaceGroupItem({
               <button
                 type="button"
                 className="workspace-menu-item danger"
+                role="menuitem"
                 onClick={() => {
                   setMenuWorkspaceId(null);
                   onCloseWorkspace(group.workspace.id);
@@ -490,9 +514,9 @@ function WorkspaceGroupItem({
 
       {!group.isCollapsed ? (
         <div className="workspace-session-list">
-          <div className="workspace-session-mode-label">
-            {group.sessionListMode === "automation" ? "自动化会话" : "常规会话"}
-          </div>
+          {group.sessionListMode === "automation" ? (
+            <div className="workspace-session-mode-label">自动化会话</div>
+          ) : null}
           {visibleSessionNodes.map((node) => renderSessionNode(node))}
 
           {visibleSessionNodes.length === 0 ? (

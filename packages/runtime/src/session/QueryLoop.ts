@@ -1086,7 +1086,8 @@ export class QueryLoop {
     });
     const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
       issues: repaired.issues,
-      collapseContext: true
+      collapseContext: true,
+      includeImages: false
     });
 
     try {
@@ -1147,7 +1148,8 @@ export class QueryLoop {
       messages
     });
     const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
-      issues: repaired.issues
+      issues: repaired.issues,
+      includeImages: false
     });
 
     let content: string | null = null;

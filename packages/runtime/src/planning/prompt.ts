@@ -20,28 +20,60 @@ import {
 } from "../agents/AgentRegistry.ts";
 import { buildWorkspaceMemoryV2RecallSection } from "./workspaceMemoryV2Prompt.ts";
 
+export type QueryProtocolImageContentPart = {
+  type: "image";
+  mimeType: string;
+  dataBase64: string;
+  name?: string;
+};
+
+export type QueryProtocolTextContentPart = {
+  type: "text";
+  text: string;
+};
+
+export type QueryProtocolContentPart =
+  | QueryProtocolTextContentPart
+  | QueryProtocolImageContentPart;
+
 export type QueryProtocolMessage =
   | {
-    role: "system" | "user";
-    content: string;
-  }
+      role: "system";
+      content: string;
+    }
   | {
-    role: "assistant";
-    content: string | null;
-    tool_calls?: Array<{
-      id: string;
-      type: "function";
-      function: {
-        name: string;
-        arguments: string;
-      };
-    }>;
-  }
+      role: "user";
+      content: string | QueryProtocolContentPart[];
+    }
   | {
-    role: "tool";
-    tool_call_id: string;
-    content: string;
-  };
+      role: "assistant";
+      content: string | null;
+      tool_calls?: Array<{
+        id: string;
+        type: "function";
+        function: {
+          name: string;
+          arguments: string;
+        };
+      }>;
+    }
+  | {
+      role: "tool";
+      tool_call_id: string;
+      content: string;
+    };
+
+export function getQueryProtocolMessageText(message: QueryProtocolMessage): string {
+  if (typeof message.content === "string") {
+    return message.content;
+  }
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part) => (part.type === "text" ? part.text : `[Image: ${part.name || "image"}]`))
+      .join("\n");
+  }
+  return "";
+}
 
 export type QueryTurnPrompt = {
   systemPrompt: string;

@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 
@@ -14,6 +17,8 @@ function makeMessage(
     kind: partial.kind,
     contentText: partial.contentText,
     contentJson: partial.contentJson ?? null,
+    metadata: partial.metadata ?? null,
+    attachments: partial.attachments ?? null,
     createdAt: partial.createdAt ?? new Date().toISOString()
   };
 }
@@ -283,5 +288,272 @@ test("normalizeTranscriptForModel does not collapse tool calls when collapseCont
   assert.equal(toolMessages.length, 10);
   for (let i = 0; i < 10; i += 1) {
     assert.ok(!toolMessages[i].content.includes("<collapsed_tool_call"));
+  }
+});
+
+test("normalizeTranscriptForModel projects multimodal image content for recent turns and degrades older turns", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-img-test-"));
+  const imgPath1 = path.join(tmpDir, "img1.png");
+  const imgPath2 = path.join(tmpDir, "img2.png");
+  const imgBuffer1 = Buffer.from("fake-png-1-bytes");
+  const imgBuffer2 = Buffer.from("fake-png-2-bytes");
+  fs.writeFileSync(imgPath1, imgBuffer1);
+  fs.writeFileSync(imgPath2, imgBuffer2);
+
+  try {
+    const messages: TranscriptMessageSnapshot[] = [
+      makeMessage({
+        id: "msg_user_1",
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        contentText: "First turn with old image",
+        attachments: [
+          {
+            assetId: "asset_1",
+            workspaceId: "ws_1",
+            sessionId: "session_1",
+            name: "img1.png",
+            originalName: "img1.png",
+            attachmentType: "local_file",
+            attachmentUri: imgPath1,
+            mimeType: "image/png",
+            extension: "png",
+            sizeBytes: imgBuffer1.length,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: imgPath1,
+            textPreview: null,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      }),
+      makeMessage({
+        sequenceNo: 2,
+        role: "assistant",
+        kind: "text",
+        contentText: "I saw your first image."
+      }),
+      makeMessage({
+        id: "msg_user_2",
+        sequenceNo: 3,
+        role: "user",
+        kind: "text",
+        contentText: "Second turn with recent image",
+        attachments: [
+          {
+            assetId: "asset_2",
+            workspaceId: "ws_1",
+            sessionId: "session_1",
+            name: "img2.png",
+            originalName: "img2.png",
+            attachmentType: "local_file",
+            attachmentUri: imgPath2,
+            mimeType: "image/png",
+            extension: "png",
+            sizeBytes: imgBuffer2.length,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: imgPath2,
+            textPreview: null,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      })
+    ];
+
+    // maxRecentImageUserTurns: 1 -> 第1条用户消息应降级为占位符，第2条用户消息保留完整的 base64 image part
+    const normalized = normalizeTranscriptForModel(messages, { maxRecentImageUserTurns: 1 });
+    const userMessages = normalized.messages.filter((m) => m.role === "user");
+    assert.equal(userMessages.length, 2);
+
+    // 第 1 条是纯文本加降级占位符
+    assert.equal(typeof userMessages[0].content, "string");
+    assert.ok((userMessages[0].content as string).includes("[Image: img1.png (previously provided)]"));
+
+    // 第 2 条是多模态数组
+    assert.ok(Array.isArray(userMessages[1].content));
+    const parts = userMessages[1].content as Array<{ type: string; [key: string]: unknown }>;
+    assert.equal(parts.length, 2);
+    assert.equal(parts[0].type, "text");
+    assert.equal(parts[1].type, "image");
+    assert.equal(parts[1].dataBase64, imgBuffer2.toString("base64"));
+    assert.equal(parts[1].mimeType, "image/png");
+
+    // includeImages: false 场景
+    const normalizedNoImages = normalizeTranscriptForModel(messages, { includeImages: false });
+    const userMessagesNoImg = normalizedNoImages.messages.filter((m) => m.role === "user");
+    assert.equal(typeof userMessagesNoImg[1].content, "string");
+    assert.ok((userMessagesNoImg[1].content as string).includes("[Image: img2.png]"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("normalizeTranscriptForModel preserves image in latest user turn across long tool call chains (> 10 tool messages)", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-long-toolchain-img-"));
+  const imgPath = path.join(tmpDir, "active.png");
+  const imgBuffer = Buffer.from("active-turn-png-bytes");
+  fs.writeFileSync(imgPath, imgBuffer);
+
+  try {
+    const messages: TranscriptMessageSnapshot[] = [
+      makeMessage({
+        id: "msg_user_active",
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        contentText: "Fix this screenshot error",
+        attachments: [
+          {
+            assetId: "asset_active",
+            workspaceId: "ws_1",
+            sessionId: "session_1",
+            name: "active.png",
+            originalName: "active.png",
+            attachmentType: "local_file",
+            attachmentUri: imgPath,
+            mimeType: "image/png; charset=binary",
+            extension: "png",
+            sizeBytes: imgBuffer.length,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: imgPath,
+            textPreview: null,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      })
+    ];
+
+    // 模拟接下来执行了 6 轮工具调用（共 12 条 tool_use + tool_result 消息），消息总距离达到 12
+    for (let i = 1; i <= 6; i += 1) {
+      messages.push(
+        makeMessage({
+          id: `msg_assistant_tool_${i}`,
+          sequenceNo: 1 + i * 2 - 1,
+          role: "assistant",
+          kind: "tool_use",
+          contentText: `Calling Tool ${i}`,
+          contentJson: {
+            tool_calls: [
+              {
+                id: `call_${i}`,
+                type: "function",
+                function: {
+                  name: "Read",
+                  arguments: JSON.stringify({ path: `file${i}.ts` })
+                }
+              }
+            ]
+          }
+        }),
+        makeMessage({
+          id: `msg_tool_result_${i}`,
+          sequenceNo: 1 + i * 2,
+          role: "tool",
+          kind: "tool_result",
+          contentText: `Result from Tool ${i}`,
+          metadata: {
+            tool_call_id: `call_${i}`,
+            tool_name: "Read"
+          }
+        })
+      );
+    }
+
+    // 即使距离该用户消息已经超过了 12 条消息，由于它是当前最新的用户轮次，其图片必须完整保留
+    const normalized = normalizeTranscriptForModel(messages);
+    const userMessages = normalized.messages.filter((m) => m.role === "user");
+    assert.equal(userMessages.length, 1);
+    assert.ok(Array.isArray(userMessages[0].content));
+
+    const parts = userMessages[0].content as Array<{ type: string; [key: string]: unknown }>;
+    assert.equal(parts.length, 2);
+    assert.equal(parts[0].type, "text");
+    assert.equal(parts[1].type, "image");
+    assert.equal(parts[1].dataBase64, imgBuffer.toString("base64"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("normalizeTranscriptForModel guards against unsupported MIME types and empty text messages", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-guard-test-"));
+  const validImgPath = path.join(tmpDir, "valid.jpg");
+  const svgPath = path.join(tmpDir, "icon.svg");
+  fs.writeFileSync(validImgPath, Buffer.from("fake-jpg"));
+  fs.writeFileSync(svgPath, Buffer.from("<svg></svg>"));
+
+  try {
+    const messages: TranscriptMessageSnapshot[] = [
+      makeMessage({
+        id: "msg_user_no_text",
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        contentText: "", // 空文本纯图片
+        attachments: [
+          {
+            assetId: "asset_valid",
+            workspaceId: "ws_1",
+            sessionId: "session_1",
+            name: "valid.jpg",
+            originalName: "valid.jpg",
+            attachmentType: "local_file",
+            attachmentUri: validImgPath,
+            mimeType: "image/jpg", // 应该被归一化为 image/jpeg
+            extension: "jpg",
+            sizeBytes: 8,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: validImgPath,
+            textPreview: null,
+            createdAt: new Date().toISOString()
+          },
+          {
+            assetId: "asset_svg",
+            workspaceId: "ws_1",
+            sessionId: "session_1",
+            name: "icon.svg",
+            originalName: "icon.svg",
+            attachmentType: "local_file",
+            attachmentUri: svgPath,
+            mimeType: "image/svg+xml", // 不支持的图片格式，应降级为占位符
+            extension: "svg",
+            sizeBytes: 13,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: svgPath,
+            textPreview: null,
+            createdAt: new Date().toISOString()
+          }
+        ]
+      })
+    ];
+
+    const normalized = normalizeTranscriptForModel(messages);
+    assert.equal(normalized.messages.length, 1);
+    const userMsg = normalized.messages[0];
+    assert.equal(userMsg.role, "user");
+    assert.ok(Array.isArray(userMsg.content));
+
+    const parts = userMsg.content as Array<{ type: string; [key: string]: unknown }>;
+    // 应该包含自动保底的提示文本和 SVG 占位符
+    assert.equal(parts[0].type, "text");
+    assert.ok((parts[0].text as string).includes("请查看附带的图片"));
+    assert.ok((parts[0].text as string).includes("[Image: icon.svg (unsupported format: image/svg+xml)]"));
+
+    // valid.jpg 应该被正确编码且 mimeType 规范化为 image/jpeg
+    assert.equal(parts[1].type, "image");
+    assert.equal(parts[1].mimeType, "image/jpeg");
+    assert.equal(parts[1].dataBase64, Buffer.from("fake-jpg").toString("base64"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

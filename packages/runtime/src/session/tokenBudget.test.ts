@@ -1,0 +1,35 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  ESTIMATED_TOKENS_PER_IMAGE,
+  estimateQueryProtocolMessageTokens,
+  estimateTextTokens
+} from "./tokenBudget.ts";
+import type { QueryProtocolMessage } from "../planning/prompt.ts";
+
+test("estimateQueryProtocolMessageTokens computes reasonable tokens for multimodal image parts", () => {
+  const textMessage: QueryProtocolMessage = {
+    role: "user",
+    content: "Please describe this image."
+  };
+  const textTokens = estimateQueryProtocolMessageTokens(textMessage);
+  assert.equal(textTokens, estimateTextTokens("Please describe this image.") + 8);
+
+  // 模拟一个包含巨大 Base64 数据的多模态消息（例如 2MB 图片 base64）
+  const hugeBase64 = "A".repeat(2_000_000);
+  const multimodalMessage: QueryProtocolMessage = {
+    role: "user",
+    content: [
+      { type: "text", text: "Please describe this image." },
+      { type: "image", mimeType: "image/png", dataBase64: hugeBase64, name: "large.png" }
+    ]
+  };
+
+  const multimodalTokens = estimateQueryProtocolMessageTokens(multimodalMessage);
+  // 应按固定每图 1600 tokens 计算，而不是将 200 万字符当作 50 万 token
+  assert.equal(
+    multimodalTokens,
+    8 + estimateTextTokens("Please describe this image.") + ESTIMATED_TOKENS_PER_IMAGE
+  );
+  assert.ok(multimodalTokens < 2_000);
+});

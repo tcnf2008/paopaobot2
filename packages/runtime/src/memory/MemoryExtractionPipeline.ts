@@ -142,7 +142,8 @@ export class MemoryExtractionPipeline {
       const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
         issues: repaired.issues,
         recentToolResultCount: 2,
-        toolResultCharBudget: 800
+        toolResultCharBudget: 800,
+        includeImages: false
       });
 
       if (normalized.messages.length < minMessages) {

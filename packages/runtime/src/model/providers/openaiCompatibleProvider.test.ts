@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Logger } from "pino";
-import { OpenAICompatibleAgentTurnProvider } from "./openaiCompatibleProvider.ts";
+import { OpenAICompatibleAgentTurnProvider, toOpenAIMessages } from "./openaiCompatibleProvider.ts";
 import type { QueryTurnProviderRequest } from "../types.ts";
 import type { ModelToolDefinition } from "../../tooling/types.ts";
 
@@ -494,4 +494,49 @@ test("provider streaming idle timeout aborts when no chunk arrives before timeou
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("toOpenAIMessages maps QueryProtocolContentPart image blocks into OpenAI image_url format", () => {
+  const messages = [
+    {
+      role: "system" as const,
+      content: "system prompt"
+    },
+    {
+      role: "user" as const,
+      content: [
+        { type: "text" as const, text: "Check this screenshot" },
+        {
+          type: "image" as const,
+          mimeType: "image/png",
+          dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          name: "pixel.png"
+        }
+      ]
+    },
+    {
+      role: "user" as const,
+      content: "plain text user message"
+    }
+  ];
+
+  const mapped = toOpenAIMessages(messages);
+  assert.equal(mapped.length, 3);
+  assert.equal(mapped[0].role, "system");
+  assert.equal(mapped[0].content, "system prompt");
+
+  assert.equal(mapped[1].role, "user");
+  assert.ok(Array.isArray(mapped[1].content));
+  const userParts = mapped[1].content as Array<{ type: string; [key: string]: unknown }>;
+  assert.equal(userParts.length, 2);
+  assert.deepEqual(userParts[0], { type: "text", text: "Check this screenshot" });
+  assert.deepEqual(userParts[1], {
+    type: "image_url",
+    image_url: {
+      url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+  });
+
+  assert.equal(mapped[2].role, "user");
+  assert.equal(mapped[2].content, "plain text user message");
 });

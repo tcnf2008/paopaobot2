@@ -10,6 +10,7 @@ type PendingComposerAttachment = {
   sizeBytes: number;
   sourceLabel: string;
   upload: PendingAttachmentInput;
+  previewUrl?: string;
 };
 
 interface ComposerProps {
@@ -25,14 +26,17 @@ function createComposerAttachmentId(): string {
   return `pending_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function readFileAsBase64(file: File): Promise<string> {
-  const buffer = await file.arrayBuffer();
-  let binary = "";
-  const bytes = new Uint8Array(buffer);
-  for (let index = 0; index < bytes.length; index += 1) {
-    binary += String.fromCharCode(bytes[index]);
-  }
-  return btoa(binary);
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      const commaIndex = result.indexOf(",");
+      resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file as base64"));
+    reader.readAsDataURL(file);
+  });
 }
 
 function getElectronFilePath(file: File): string | null {
@@ -43,6 +47,18 @@ function getElectronFilePath(file: File): string | null {
 }
 
 async function toPendingAttachment(file: File, sourceLabel: string): Promise<PendingComposerAttachment> {
+  const isImage =
+    (file.type?.startsWith("image/") && !file.type.includes("svg")) ||
+    /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+  let previewUrl: string | undefined;
+  if (isImage) {
+    try {
+      previewUrl = URL.createObjectURL(file);
+    } catch {
+      // ignore
+    }
+  }
+
   const localPath = getElectronFilePath(file);
   if (localPath) {
     return {
@@ -54,7 +70,8 @@ async function toPendingAttachment(file: File, sourceLabel: string): Promise<Pen
       upload: {
         kind: "local_file",
         localPath
-      }
+      },
+      previewUrl
     };
   }
 
@@ -70,7 +87,8 @@ async function toPendingAttachment(file: File, sourceLabel: string): Promise<Pen
       fileName: file.name || "pasted-image.png",
       mimeType: file.type || "application/octet-stream",
       bytesBase64
-    }
+    },
+    previewUrl
   };
 }
 
@@ -209,6 +227,11 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
         attachments.map((attachment) => attachment.upload)
       );
       setDraft("");
+      for (const attachment of attachments) {
+        if (attachment.previewUrl) {
+          URL.revokeObjectURL(attachment.previewUrl);
+        }
+      }
       setAttachments([]);
     } finally {
       setIsSending(false);
@@ -288,6 +311,13 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
         <div className="composer-attachments">
           {attachments.map((attachment) => (
             <div key={attachment.id} className="composer-attachment-chip">
+              {attachment.previewUrl ? (
+                <img
+                  src={attachment.previewUrl}
+                  alt={attachment.name}
+                  className="composer-attachment-chip-thumb"
+                />
+              ) : null}
               <div className="composer-attachment-chip-main">
                 <span className="composer-attachment-chip-name">{attachment.name}</span>
                 <span className="composer-attachment-chip-meta">
@@ -298,6 +328,9 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
                 type="button"
                 className="composer-attachment-chip-remove"
                 onClick={() => {
+                  if (attachment.previewUrl) {
+                    URL.revokeObjectURL(attachment.previewUrl);
+                  }
                   setAttachments((current) => current.filter((item) => item.id !== attachment.id));
                 }}
                 disabled={disabled || isSending}

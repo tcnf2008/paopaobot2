@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   toAnthropicMessages,
-  readAnthropicAgentTurnConfig
+  readAnthropicAgentTurnConfig,
+  sanitizeAnthropicJsonForLog
 } from "./anthropicProvider.ts";
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
 
@@ -114,4 +115,103 @@ test("toAnthropicMessages respects enablePromptCaching: false", () => {
       assert.equal(block.cache_control, undefined, "Message blocks should not have cache_control when disabled");
     }
   }
+});
+
+test("toAnthropicMessages maps QueryProtocolContentPart image blocks into Anthropic image block format", () => {
+  const messages: QueryProtocolMessage[] = [
+    { role: "system", content: "System instructions" },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Look at this UI screenshot" },
+        {
+          type: "image",
+          mimeType: "image/png",
+          dataBase64: "dGVzdC1iYXNlNjQ=",
+          name: "screenshot.png"
+        }
+      ]
+    }
+  ];
+
+  const result = toAnthropicMessages(messages);
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.messages[0].role, "user");
+  assert.equal(result.messages[0].content.length, 2);
+
+  assert.deepEqual(result.messages[0].content[0], {
+    type: "text",
+    text: "Look at this UI screenshot"
+  });
+
+  assert.deepEqual(result.messages[0].content[1], {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: "image/png",
+      data: "dGVzdC1iYXNlNjQ="
+    }
+  });
+});
+
+test("sanitizeAnthropicJsonForLog sanitizes base64 image data in transport JSON regardless of key order", () => {
+  const jsonWithNormalOrder = JSON.stringify({
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: "image/png",
+              data: "super-huge-base64-content"
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const sanitizedNormal = sanitizeAnthropicJsonForLog(jsonWithNormalOrder);
+  assert.ok(!sanitizedNormal.includes("super-huge-base64-content"));
+  assert.ok(sanitizedNormal.includes('[omitted]'));
+
+  const jsonWithReversedOrder = JSON.stringify({
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: {
+              data: "super-huge-base64-reversed-content",
+              media_type: "image/png",
+              type: "base64"
+            }
+          }
+        ]
+      }
+    ]
+  });
+
+  const sanitizedReversed = sanitizeAnthropicJsonForLog(jsonWithReversedOrder);
+  assert.ok(!sanitizedReversed.includes("super-huge-base64-reversed-content"));
+  assert.ok(sanitizedReversed.includes('[omitted]'));
+
+  // 测试带缩进/空格格式化的 JSON 字符串同样能被脱敏
+  const formattedJson = JSON.stringify(
+    {
+      source: {
+        type: "base64",
+        media_type: "image/png",
+        data: "formatted-base64-payload"
+      }
+    },
+    null,
+    2
+  );
+  const sanitizedFormatted = sanitizeAnthropicJsonForLog(formattedJson);
+  assert.ok(!sanitizedFormatted.includes("formatted-base64-payload"));
+  assert.ok(sanitizedFormatted.includes('[omitted]'));
 });

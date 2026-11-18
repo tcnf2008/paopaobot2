@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   getTranscriptMessageMetadata,
   getTranscriptMessageText,
@@ -5,8 +6,12 @@ import {
   getTranscriptToolResultText,
   sanitizeAssistantTextForDisplay
 } from "@paopao/shared";
-import type { TranscriptMessageSnapshot } from "@paopao/shared";
-import type { QueryProtocolMessage } from "../planning/prompt.ts";
+import type { AttachmentAssetSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
+import type {
+  QueryProtocolContentPart,
+  QueryProtocolImageContentPart,
+  QueryProtocolMessage
+} from "../planning/prompt.ts";
 import {
   getToolCallId,
   getToolName,
@@ -42,9 +47,8 @@ function truncateText(value: string, maxChars: number): string {
   return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 }
 
-function buildAttachmentSummary(message: TranscriptMessageSnapshot): string | null {
-  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
-  if (attachments.length === 0) {
+function buildAttachmentSummaryFromList(attachments: AttachmentAssetSnapshot[]): string | null {
+  if (!attachments || attachments.length === 0) {
     return null;
   }
 
@@ -68,6 +72,141 @@ function buildAttachmentSummary(message: TranscriptMessageSnapshot): string | nu
   });
 
   return ["Attachments:", ...lines].join("\n");
+}
+
+function buildAttachmentSummary(message: TranscriptMessageSnapshot): string | null {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  return buildAttachmentSummaryFromList(attachments);
+}
+
+const SUPPORTED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif"
+]);
+
+const MAX_IMAGE_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function normalizeImageMimeType(rawMime?: string | null, fileName?: string): string | null {
+  let mime = rawMime?.split(";")[0]?.trim().toLowerCase();
+  if (mime === "image/jpg") {
+    mime = "image/jpeg";
+  }
+  if (!mime || mime === "application/octet-stream") {
+    const ext = fileName?.split(".").pop()?.toLowerCase();
+    if (ext === "png") mime = "image/png";
+    else if (ext === "jpg" || ext === "jpeg") mime = "image/jpeg";
+    else if (ext === "webp") mime = "image/webp";
+    else if (ext === "gif") mime = "image/gif";
+  }
+  return mime && SUPPORTED_IMAGE_MIMES.has(mime) ? mime : null;
+}
+
+function processUserMessageContent(
+  message: TranscriptMessageSnapshot,
+  options?: {
+    includeImages?: boolean;
+    isRecentImageTurn?: boolean;
+  }
+): string | QueryProtocolContentPart[] {
+  const baseText = getTranscriptMessageText(message).trim();
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  if (attachments.length === 0) {
+    return baseText;
+  }
+
+  const nonImageAttachments = attachments.filter(
+    (att) => att.previewKind !== "image" && !att.mimeType?.startsWith("image/")
+  );
+  const imageAttachments = attachments.filter(
+    (att) => att.previewKind === "image" || att.mimeType?.startsWith("image/")
+  );
+
+  const nonImageSummary = nonImageAttachments.length > 0
+    ? buildAttachmentSummaryFromList(nonImageAttachments)
+    : null;
+
+  const textParts: string[] = [];
+  if (baseText) {
+    textParts.push(baseText);
+  } else if (imageAttachments.length > 0) {
+    textParts.push("请查看附带的图片。");
+  }
+  if (nonImageSummary) {
+    textParts.push(nonImageSummary);
+  }
+
+  const imageParts: QueryProtocolImageContentPart[] = [];
+  const includeImages = options?.includeImages ?? true;
+  const isRecentTurn = options?.isRecentImageTurn ?? true;
+
+  for (const img of imageAttachments) {
+    const normalizedMime = normalizeImageMimeType(img.mimeType, img.name);
+    if (!normalizedMime) {
+      textParts.push(`[Image: ${img.name || "image"} (unsupported format: ${img.mimeType || "unknown"})]`);
+      continue;
+    }
+
+    if (!includeImages) {
+      textParts.push(`[Image: ${img.name || "image"}]`);
+      continue;
+    }
+
+    if (!isRecentTurn) {
+      textParts.push(`[Image: ${img.name || "image"} (previously provided)]`);
+      continue;
+    }
+
+    try {
+      if (img.storagePath && fs.existsSync(img.storagePath)) {
+        const stats = fs.statSync(img.storagePath);
+        if (stats.size <= 0) {
+          textParts.push(`[Image: ${img.name || "image"} (empty file)]`);
+          continue;
+        }
+        if (stats.size > MAX_IMAGE_FILE_SIZE_BYTES) {
+          textParts.push(`[Image: ${img.name || "image"} (exceeds size limit 10MB)]`);
+          continue;
+        }
+
+        const buffer = fs.readFileSync(img.storagePath);
+        imageParts.push({
+          type: "image",
+          mimeType: normalizedMime,
+          dataBase64: buffer.toString("base64"),
+          name: img.name
+        });
+      } else {
+        textParts.push(`[Image: ${img.name || "image"} (file unavailable)]`);
+      }
+    } catch {
+      textParts.push(`[Image: ${img.name || "image"} (read error)]`);
+    }
+  }
+
+  const mergedText = textParts.join("\n\n").trim();
+
+  // 若没有成功解码的图片部分，保持纯字符串返回，确保最大向后兼容
+  if (imageParts.length === 0) {
+    return mergedText;
+  }
+
+  const parts: QueryProtocolContentPart[] = [];
+  if (mergedText) {
+    parts.push({
+      type: "text",
+      text: mergedText
+    });
+  } else {
+    // 纯图片保底文本，兼容限制严苛的本地或中转网关
+    parts.push({
+      type: "text",
+      text: "请查看附带的图片。"
+    });
+  }
+  parts.push(...imageParts);
+  return parts;
 }
 
 function mergeTextWithAttachmentSummary(
@@ -179,6 +318,8 @@ export function normalizeTranscriptForModel(
     toolResultCharBudget?: number;
     collapseContext?: boolean;
     collapseThresholdToolCalls?: number;
+    includeImages?: boolean;
+    maxRecentImageUserTurns?: number;
   }
 ): TranscriptProtocolNormalization {
   const normalized: QueryProtocolMessage[] = [];
@@ -202,6 +343,38 @@ export function normalizeTranscriptForModel(
       ? toolMessages.slice(0, toolMessages.length - collapseThreshold).map((m) => m.id)
       : []
   );
+
+  const allUserMessages = messages.filter((message) => message.role === "user");
+  const latestUserMessage = allUserMessages[allUserMessages.length - 1];
+
+  const userMessagesWithImages = allUserMessages.filter(
+    (message) =>
+      Array.isArray(message.attachments) &&
+      message.attachments.some(
+        (att) => att.previewKind === "image" || att.mimeType?.startsWith("image/")
+      )
+  );
+  const maxRecentImageTurns = Math.max(1, options?.maxRecentImageUserTurns ?? 2);
+  const recentImageMessageIds = new Set<string>();
+
+  // 1. 当前轮次保护：如果会话中最新的用户输入携带了图片，只要用户未发起新一轮输入，
+  //    在整个工具调用执行链中（无论中间产生了多少步 assistant/tool 消息），该图片必须始终保留，绝不能中途丢失。
+  if (latestUserMessage && userMessagesWithImages.some((m) => m.id === latestUserMessage.id)) {
+    recentImageMessageIds.add(latestUserMessage.id);
+  }
+
+  // 2. 针对历史用户轮次：基于“用户轮次数（User Turns）”而非物理消息总数进行窗口保留
+  const candidateImageMessages = userMessagesWithImages.slice(-1 * maxRecentImageTurns);
+  for (const candidate of candidateImageMessages) {
+    if (candidate.id === latestUserMessage?.id) {
+      continue;
+    }
+    const userTurnIndex = allUserMessages.findIndex((m) => m.id === candidate.id);
+    const userTurnsAgo = allUserMessages.length - 1 - userTurnIndex;
+    if (userTurnsAgo < maxRecentImageTurns) {
+      recentImageMessageIds.add(candidate.id);
+    }
+  }
 
   let droppedDuplicateToolUses = 0;
   let droppedOrphanToolResults = 0;
@@ -299,10 +472,21 @@ export function normalizeTranscriptForModel(
       continue;
     }
 
-    if (message.role === "system" || message.role === "user") {
+    if (message.role === "system") {
       normalized.push({
-        role: message.role,
+        role: "system",
         content: mergeTextWithAttachmentSummary(getTranscriptMessageText(message), message)
+      });
+      continue;
+    }
+
+    if (message.role === "user") {
+      normalized.push({
+        role: "user",
+        content: processUserMessageContent(message, {
+          includeImages: options?.includeImages ?? true,
+          isRecentImageTurn: recentImageMessageIds.has(message.id)
+        })
       });
     }
   }

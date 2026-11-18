@@ -6,6 +6,7 @@ const DEFAULT_RESERVED_OUTPUT_TOKENS = 8_192;
 const DEFAULT_COMPACTION_BUFFER_TOKENS = 24_576;
 const DEFAULT_COMPACT_SUMMARY_MAX_TOKENS = 4_096;
 const CHARS_PER_TOKEN = 4;
+export const ESTIMATED_TOKENS_PER_IMAGE = 1_600;
 
 export type ContextBudgetSettings = {
   contextWindowTokens: number;
@@ -74,8 +75,21 @@ export function readContextBudgetSettings(overrides: Partial<ContextBudgetSettin
 export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage): number {
   switch (message.role) {
     case "system":
-    case "user":
       return estimateTextTokens(message.content) + 8;
+    case "user": {
+      if (typeof message.content === "string") {
+        return estimateTextTokens(message.content) + 8;
+      }
+      let tokens = 8;
+      for (const part of message.content) {
+        if (part.type === "text") {
+          tokens += estimateTextTokens(part.text);
+        } else if (part.type === "image") {
+          tokens += ESTIMATED_TOKENS_PER_IMAGE;
+        }
+      }
+      return tokens;
+    }
     case "tool":
       return estimateTextTokens(message.content) + estimateTextTokens(message.tool_call_id) + 12;
     case "assistant":

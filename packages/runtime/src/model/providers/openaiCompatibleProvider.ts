@@ -68,10 +68,120 @@ type OpenAICompatibleChatCompletionChunk = {
   };
 };
 
+export function sanitizeMessagesForTrace(messages: QueryProtocolMessage[]): QueryProtocolMessage[] {
+  return messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) {
+      return message;
+    }
+    return {
+      ...message,
+      content: message.content.map((part) => {
+        if (part.type === "image") {
+          return {
+            ...part,
+            dataBase64: `[base64 omitted (${part.dataBase64.length} chars)]`
+          };
+        }
+        return part;
+      })
+    };
+  });
+}
+
+export function sanitizeJsonForLog(jsonStr: string): string {
+  if (!jsonStr || !jsonStr.includes(";base64,")) {
+    return jsonStr;
+  }
+  return jsonStr.replace(/(data:[a-zA-Z0-9/+-]+;base64,)[^"'\\]+/g, "$1[omitted]");
+}
+
+export type OpenAIChatMessage =
+  | {
+      role: "system";
+      content: string;
+    }
+  | {
+      role: "user";
+      content:
+        | string
+        | Array<
+            | { type: "text"; text: string }
+            | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } }
+          >;
+    }
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls?: Array<{
+        id: string;
+        type: "function";
+        function: {
+          name: string;
+          arguments: string;
+        };
+      }>;
+    }
+  | {
+      role: "tool";
+      tool_call_id: string;
+      content: string;
+    };
+
+export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMessage[] {
+  return messages.map((message) => {
+    if (message.role === "user") {
+      if (Array.isArray(message.content)) {
+        return {
+          role: "user",
+          content: message.content.map((part) => {
+            if (part.type === "image") {
+              return {
+                type: "image_url",
+                image_url: {
+                  url: `data:${part.mimeType};base64,${part.dataBase64}`
+                }
+              };
+            }
+            return {
+              type: "text",
+              text: part.text
+            };
+          })
+        };
+      }
+      return {
+        role: "user",
+        content: message.content
+      };
+    }
+
+    if (message.role === "assistant") {
+      return {
+        role: "assistant",
+        content: message.content,
+        tool_calls: message.tool_calls
+      };
+    }
+
+    if (message.role === "tool") {
+      return {
+        role: "tool",
+        tool_call_id: message.tool_call_id,
+        content: message.content
+      };
+    }
+
+    return {
+      role: "system",
+      content: message.content
+    };
+  });
+}
+
 type ChatCompletionRequestPayload = {
   model: string;
   temperature: number;
-  messages: QueryProtocolMessage[];
+  messages: OpenAIChatMessage[];
   stream?: boolean;
   max_tokens?: number;
   parallel_tool_calls?: boolean;
@@ -203,7 +313,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     for await (const _event of this.streamChatCompletion({
       model: this.config.model,
       temperature: MODEL_TEMPERATURE,
-      messages: input.messages,
+      messages: toOpenAIMessages(input.messages),
       max_tokens: input.maxOutputTokens ?? this.config.maxOutputTokens ?? 8_192
     }, aggregation, {
       sessionId: input.sessionId,
@@ -366,7 +476,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         stream: input.stream,
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
-        requestBodyJson: input.requestBodyJson
+        requestBodyJson: sanitizeJsonForLog(input.requestBodyJson)
       },
       "LLM request"
     );
@@ -457,7 +567,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     return isSimulatedToolCallText(aggregation.assistantText);
   }
 
-  private insertRetrySystemPrompt(messages: QueryProtocolMessage[]): QueryProtocolMessage[] {
+  private insertRetrySystemPrompt(messages: OpenAIChatMessage[]): OpenAIChatMessage[] {
     const insertedMessages = [...messages];
     let insertIndex = 0;
     while (insertIndex < insertedMessages.length && insertedMessages[insertIndex]?.role === "system") {
@@ -1038,17 +1148,18 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       toolDefinitionsJson: input.prompt.toolDefinitionsJson,
       transcriptDebugText: input.prompt.transcriptDebugText,
       transcriptMessageCount: input.prompt.queryMessages.length,
-      transcriptMessages: input.prompt.queryMessages,
+      transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
       compacted: input.prompt.compacted
     } as const;
 
+    const openAiMessages = toOpenAIMessages(input.prompt.queryMessages);
     const payload: ChatCompletionRequestPayload = {
       model: this.config.model,
       temperature: MODEL_TEMPERATURE,
       parallel_tool_calls: false,
       tool_choice: "auto",
       max_tokens: this.config.maxOutputTokens ?? 8_192,
-      messages: input.prompt.queryMessages,
+      messages: openAiMessages,
       tools: input.prompt.tools.map((tool) => ({
         type: "function",
         function: {
@@ -1089,7 +1200,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         if (attempt === 0) {
           payloadForAttempt = {
             ...payload,
-            messages: this.insertRetrySystemPrompt(input.prompt.queryMessages)
+            messages: this.insertRetrySystemPrompt(openAiMessages)
           };
           continue;
         }

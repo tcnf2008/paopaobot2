@@ -1,4 +1,5 @@
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
+import { sanitizeMessagesForTrace } from "./openaiCompatibleProvider.ts";
 import {
   buildQueryTurnDecisionFromToolCalls,
   type AggregatedToolCall
@@ -54,9 +55,24 @@ type AnthropicToolResultBlock = {
   cache_control?: AnthropicCacheControl;
 };
 
+type AnthropicImageBlock = {
+  type: "image";
+  source: {
+    type: "base64";
+    media_type: string;
+    data: string;
+  };
+  cache_control?: AnthropicCacheControl;
+};
+
 type AnthropicMessage = {
   role: "user" | "assistant";
-  content: Array<AnthropicTextBlock | AnthropicToolUseBlock | AnthropicToolResultBlock>;
+  content: Array<
+    | AnthropicTextBlock
+    | AnthropicToolUseBlock
+    | AnthropicToolResultBlock
+    | AnthropicImageBlock
+  >;
 };
 
 type AnthropicToolDefinition = {
@@ -96,6 +112,21 @@ type AnthropicMessagesResponse = {
 
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
+}
+
+export function sanitizeAnthropicJsonForLog(jsonStr: string): string {
+  if (!jsonStr || !/"type"\s*:\s*"base64"/.test(jsonStr)) {
+    return jsonStr;
+  }
+  return jsonStr
+    .replace(
+      /("type"\s*:\s*"base64"[^}]*?"data"\s*:\s*")[^"]+/g,
+      "$1[omitted]"
+    )
+    .replace(
+      /("data"\s*:\s*")[^"]+("[^}]*?"type"\s*:\s*"base64")/g,
+      "$1[omitted]$2"
+    );
 }
 
 function normalizeAnthropicBaseUrl(value: string): string {
@@ -198,10 +229,30 @@ export function toAnthropicMessages(
     }
 
     if (message.role === "user") {
-      pushContent("user", {
-        type: "text",
-        text: message.content
-      });
+      if (typeof message.content === "string") {
+        pushContent("user", {
+          type: "text",
+          text: message.content
+        });
+      } else if (Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (part.type === "text") {
+            pushContent("user", {
+              type: "text",
+              text: part.text
+            });
+          } else if (part.type === "image") {
+            pushContent("user", {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: part.mimeType,
+                data: part.dataBase64
+              }
+            });
+          }
+        }
+      }
       continue;
     }
 
@@ -407,9 +458,9 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         toolDefinitionsJson: input.prompt.toolDefinitionsJson,
         transcriptDebugText: input.prompt.transcriptDebugText,
         transcriptMessageCount: input.prompt.queryMessages.length,
-        transcriptMessages: input.prompt.queryMessages,
+        transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
         compacted: input.prompt.compacted,
-        transportRequestBodyJson: response.requestBodyJson
+        transportRequestBodyJson: sanitizeAnthropicJsonForLog(response.requestBodyJson)
       },
       response: {
         finishReason: mapStopReason(response.parsed.stop_reason),
@@ -475,7 +526,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         requestUrl,
         sessionId: logContext.sessionId ?? null,
         purpose: logContext.purpose ?? null,
-        requestBodyJson
+        requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
       },
       "LLM request"
     );
