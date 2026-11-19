@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { MentionMenu, MentionItem } from "./MentionMenu";
+import { SlashMenu, SlashCommandItem } from "./SlashMenu";
 import { isImeKeyboardEvent } from "./imeHandling";
 
 interface RichTextComposerInputProps {
@@ -7,6 +8,7 @@ interface RichTextComposerInputProps {
   onChange: (value: string) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
   onPaste?: (e: React.ClipboardEvent<HTMLDivElement>) => void;
+  onSlashAction?: (commandId: string) => void;
   disabled?: boolean;
   placeholder?: string;
   workspaceId: string;
@@ -42,6 +44,22 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
     left: 0
   });
 
+  const [slashState, setSlashState] = useState<{
+    active: boolean;
+    query: string;
+    node: Node | null;
+    offset: number;
+    top: number;
+    left: number;
+  }>({
+    active: false,
+    query: "",
+    node: null,
+    offset: 0,
+    top: 0,
+    left: 0
+  });
+
   // Sync value to innerHTML when changed from outside (e.g. cleared)
   useEffect(() => {
     if (editorRef.current && value === "") {
@@ -62,30 +80,76 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
     // Check if we are inside a text node
     if (node.nodeType === Node.TEXT_NODE) {
       const textUntilCursor = node.textContent?.slice(0, range.startOffset) || "";
-      const match = textUntilCursor.match(/@([^\s]*)$/);
+      const matchAt = textUntilCursor.match(/(?:^|\s)@([^\s]*)$/);
+      const matchSlash = textUntilCursor.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
 
-      if (match) {
+      if (matchAt) {
+        closeSlash();
         const rect = range.getBoundingClientRect();
-        // Fallback for editor rect
         const editorRect = editorRef.current.getBoundingClientRect();
+        const atOffset = range.startOffset - matchAt[1].length - 1;
         setMentionState({
           active: true,
-          query: match[1],
+          query: matchAt[1],
           node,
-          offset: range.startOffset - match[0].length,
+          offset: atOffset,
+          top: rect.top - editorRect.top,
+          left: rect.left - editorRect.left
+        });
+      } else if (matchSlash) {
+        closeMention();
+        const rect = range.getBoundingClientRect();
+        const editorRect = editorRef.current.getBoundingClientRect();
+        const slashWord = matchSlash[1];
+        const slashOffset = range.startOffset - slashWord.length - 1;
+        setSlashState({
+          active: true,
+          query: slashWord,
+          node,
+          offset: slashOffset,
           top: rect.top - editorRect.top,
           left: rect.left - editorRect.left
         });
       } else {
         closeMention();
+        closeSlash();
       }
     } else {
       closeMention();
+      closeSlash();
     }
   };
 
   const closeMention = () => {
     setMentionState((prev) => ({ ...prev, active: false }));
+  };
+
+  const closeSlash = () => {
+    setSlashState((prev) => ({ ...prev, active: false }));
+  };
+
+  const insertSlash = (item: SlashCommandItem) => {
+    const { node, offset } = slashState;
+    if (!node || !editorRef.current) return;
+
+    const selection = window.getSelection();
+    if (!selection) return;
+
+    const textContent = node.textContent || "";
+    const queryLen = slashState.query.length + 1; // +1 for the '/' character
+
+    // Replace "/query" with command text followed by a space
+    const insertText = `${item.command} `;
+    node.textContent = textContent.slice(0, offset) + insertText + textContent.slice(offset + queryLen);
+
+    const range = document.createRange();
+    range.setStart(node, offset + insertText.length);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    closeSlash();
+    onChange(editorRef.current.innerHTML);
   };
 
   const insertMention = (item: MentionItem) => {
@@ -172,16 +236,23 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
       return;
     }
 
-    if (mentionState.active) {
+    if (mentionState.active || slashState.active) {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         closeMention();
+        closeSlash();
         return;
       }
-      // Up, Down, Enter are handled by the MentionMenu component if we propagate it, 
-      // but to intercept we might need a ref to it.
-      // We will let MentionMenu handle its own global keyboard events or pass them.
-      // But actually it's easier to catch them here and pass to MentionMenu.
+      if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
+
+    if (e.defaultPrevented) {
+      return;
     }
 
     // Handle backspace for capsules
@@ -189,15 +260,21 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
       const selection = window.getSelection();
       if (selection && selection.isCollapsed && selection.rangeCount > 0) {
         const range = selection.getRangeAt(0);
-        if (range.startOffset === 0) {
-          // Check if previous sibling is a pill
-          const prevSibling = range.startContainer.previousSibling;
-          if (prevSibling && prevSibling.nodeType === Node.ELEMENT_NODE && (prevSibling as HTMLElement).classList.contains("composer-mention-pill")) {
-            e.preventDefault();
-            prevSibling.remove();
-            onChange(editorRef.current!.innerHTML);
-            return;
-          }
+        let nodeToDelete: ChildNode | null = null;
+        if (range.startContainer === editorRef.current && range.startOffset > 0) {
+          nodeToDelete = editorRef.current.childNodes[range.startOffset - 1] ?? null;
+        } else if (range.startOffset === 0 && range.startContainer.previousSibling) {
+          nodeToDelete = range.startContainer.previousSibling;
+        }
+        if (
+          nodeToDelete &&
+          nodeToDelete.nodeType === Node.ELEMENT_NODE &&
+          (nodeToDelete as HTMLElement).classList.contains("composer-mention-pill")
+        ) {
+          e.preventDefault();
+          nodeToDelete.remove();
+          onChange(editorRef.current!.innerHTML);
+          return;
         }
       }
     }
@@ -237,6 +314,23 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
           onSelect={insertMention}
           onClose={closeMention}
           position={{ top: mentionState.top, left: mentionState.left }}
+          isImeActive={() =>
+            isImeKeyboardEvent(
+              { key: "Enter" },
+              {
+                isComposing: isComposingRef.current,
+                lastCompositionEndTime: lastCompositionEndTimeRef.current
+              }
+            )
+          }
+        />
+      )}
+      {slashState.active && (
+        <SlashMenu
+          query={slashState.query}
+          onSelect={insertSlash}
+          onClose={closeSlash}
+          position={{ top: slashState.top, left: slashState.left }}
           isImeActive={() =>
             isImeKeyboardEvent(
               { key: "Enter" },

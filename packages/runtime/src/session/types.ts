@@ -35,6 +35,7 @@ export type QueryLoopToolExecution = {
   plan: ToolCallPlan;
   toolCallId: string;
   assistantText: string | null;
+  thought?: string | null;
   trace: QueryTurnTrace | null;
 };
 
@@ -42,6 +43,7 @@ export type QueryLoopTurnOperation =
   | {
       type: "assistant_text";
       text: string;
+      thought?: string | null;
       trace: QueryTurnTrace | null;
     }
   | {
@@ -67,11 +69,13 @@ export type QueryLoopTurnEvaluation =
   | {
       transition: "respond_to_user";
       assistantText: string;
+      thought?: string | null;
       trace: QueryTurnTrace | null;
     }
   | {
       transition: "await_user";
       assistantText: string;
+      thought?: string | null;
       trace: QueryTurnTrace | null;
     }
   | {

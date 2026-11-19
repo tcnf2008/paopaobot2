@@ -198,6 +198,7 @@ type ChatCompletionRequestPayload = {
 
 type StreamAggregation = {
   assistantText: string;
+  thoughtText: string;
   finishReason: string | null;
   toolCalls: AggregatedToolCall[];
   blocks: QueryTurnBlock[];
@@ -400,6 +401,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   private createEmptyAggregation(): StreamAggregation {
     return {
       assistantText: "",
+      thoughtText: "",
       finishReason: null,
       toolCalls: [],
       blocks: [],
@@ -644,6 +646,32 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     }
 
     let mutatedBlocks = false;
+
+    const rawDelta = delta as Record<string, unknown>;
+    const reasoningDelta =
+      typeof rawDelta.reasoning_content === "string"
+        ? rawDelta.reasoning_content
+        : typeof rawDelta.reasoning === "string"
+          ? rawDelta.reasoning
+          : undefined;
+
+    if (reasoningDelta) {
+      aggregation.thoughtText += reasoningDelta;
+      const previousBlock = aggregation.blocks.at(-1);
+      if (previousBlock?.type === "thinking") {
+        previousBlock.thinking += reasoningDelta;
+      } else {
+        aggregation.blocks.push({
+          type: "thinking",
+          thinking: reasoningDelta
+        });
+      }
+      mutatedBlocks = true;
+      events.push({
+        type: "thought_delta",
+        thoughtDelta: reasoningDelta
+      });
+    }
 
     if (delta.content) {
       aggregation.assistantText += delta.content;
@@ -1104,6 +1132,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       response: {
         finishReason: aggregation.finishReason,
         assistantText: aggregation.assistantText || null,
+        thought: aggregation.thoughtText || null,
         selectedToolName: aggregation.toolCalls[0]?.function.name || null,
         selectedArgumentsJson: aggregation.toolCalls[0]?.function.arguments || null,
         toolCalls,
@@ -1127,6 +1156,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       sessionScratchDir: input.sessionScratchDir,
       toolCalls: aggregation.toolCalls,
       assistantText: aggregation.assistantText || null,
+      thought: aggregation.thoughtText || null,
       finishReason: aggregation.finishReason,
       turnLabel: this.label,
       trace,

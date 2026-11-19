@@ -795,6 +795,7 @@ export class QueryLoop {
             role: "assistant",
             kind: "text",
             contentText: evaluation.assistantText,
+            thought: evaluation.thought ?? undefined,
             contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
             isSidechain: refreshedSession.kind === "sidechain",
             taskId: refreshedSession.taskId,
@@ -809,6 +810,7 @@ export class QueryLoop {
             role: "assistant",
             kind: "status",
             contentText: evaluation.assistantText,
+            thought: evaluation.thought ?? undefined,
             contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
             isSidechain: refreshedSession.kind === "sidechain",
             taskId: refreshedSession.taskId,
@@ -1224,6 +1226,7 @@ export class QueryLoop {
               plan: input.fallbackPlan,
               toolCallId: `fallback_${Date.now()}`,
               assistantText: null,
+              thought: input.decision?.thought ?? null,
               trace
             }
           }
@@ -1263,10 +1266,13 @@ export class QueryLoop {
       /need more|need a more specific|clarify|which file|which path|please provide|cannot continue/i.test(
         assistantText
       );
+    const thought = input.decision?.thought ?? null;
+
     if (looksBlocked) {
       return {
         transition: "await_user",
         assistantText,
+        thought,
         trace
       };
     }
@@ -1274,6 +1280,7 @@ export class QueryLoop {
     return {
       transition: "respond_to_user",
       assistantText,
+      thought,
       trace
     };
   }
@@ -1319,8 +1326,13 @@ export class QueryLoop {
           operations.push({
             type: "assistant_text",
             text,
+            thought: decision.thought ?? null,
             trace: decision.trace
           });
+          continue;
+        }
+
+        if (block.type === "thinking") {
           continue;
         }
 
@@ -1359,6 +1371,7 @@ export class QueryLoop {
               (block.toolCallIndex === 0 ? decision.toolCallId : null) ??
               `toolcall_${toolCallIdSeed}_${block.toolCallIndex}`,
             assistantText: null,
+            thought: decision.thought ?? null,
             trace: decision.trace
           }
         });
@@ -1416,6 +1429,7 @@ export class QueryLoop {
           (plannedToolCall.toolCallIndex === 0 && decision.toolCallId ? decision.toolCallId : null) ??
           `toolcall_${toolCallIdSeed}_${plannedToolCall.toolCallIndex}`,
         assistantText: index === 0 ? trimmedAssistantText : null,
+        thought: decision.thought ?? null,
         trace: decision.trace
       }
     }));
@@ -1550,6 +1564,7 @@ export class QueryLoop {
         const message = this.appendMessage(workspace, session.id, {
           role: "assistant",
           kind: "text",
+          thought: operation.thought ?? null,
           contentText: operation.text,
           contentJson: operation.trace ? { trace: operation.trace } : undefined,
           isSidechain: session.kind === "sidechain",
@@ -2286,6 +2301,7 @@ export class QueryLoop {
       content?: TranscriptMessageSnapshot["content"];
       metadata?: Record<string, unknown>;
       contentText?: string;
+      thought?: string | null;
       contentJson?: Record<string, unknown>;
       breakParentChain?: boolean;
       isSidechain?: boolean;

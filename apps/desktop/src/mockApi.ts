@@ -98,6 +98,7 @@ export const createMockApi = (): DesktopApi => {
     renameSession: async () => mockAppState,
     deleteSession: async () => mockAppState,
     cancelSession: async () => mockAppState,
+    truncateSession: async () => null,
     reorderWorkspaces: async () => mockAppState,
     setWorkspaceCollapsed: async () => mockAppState,
     setWorkspaceOverflowExpanded: async () => mockAppState,

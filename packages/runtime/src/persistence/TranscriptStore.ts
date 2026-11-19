@@ -32,6 +32,7 @@ type AppendMessageInput = {
   subtype?: string | null;
   metadata?: Record<string, unknown>;
   contentText?: string;
+  thought?: string | null;
   contentJson?: Record<string, unknown>;
   parentMessageId?: string | null;
   logicalParentMessageId?: string | null;
@@ -141,6 +142,7 @@ function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: Transcri
     taskId: parsed.taskId ?? null,
     promptId: parsed.promptId ?? null,
     subtype: parsed.subtype ?? null,
+    thought: parsed.thought ?? null,
     content,
     metadata,
     contentText: parsed.contentText ?? getTranscriptMessageText({ ...parsed, content, metadata }),
@@ -422,6 +424,7 @@ export class TranscriptStore {
       taskId: input.taskId ?? null,
       promptId: input.promptId ?? null,
       subtype: input.subtype ?? null,
+      thought: input.thought ?? null,
       content,
       metadata,
       contentText:
@@ -611,5 +614,49 @@ export class TranscriptStore {
     const key = this.messageCacheKey(rootPath, compaction.sessionId);
     this.compactionCacheKnown.add(key);
     this.compactionCache.set(key, compaction);
+  }
+
+  truncateMessages(
+    rootPath: string,
+    sessionId: string,
+    upToSequenceNo: number
+  ): TranscriptMessageSnapshot[] {
+    const existingMessages = this.loadMessages(rootPath, sessionId);
+    const keptMessages = existingMessages.filter(
+      (message) => message.sequenceNo <= upToSequenceNo
+    );
+
+    if (keptMessages.length === existingMessages.length) {
+      return keptMessages;
+    }
+
+    const transcriptPath = this.resolveTranscriptPath(rootPath, sessionId);
+    if (transcriptPath && fs.existsSync(transcriptPath)) {
+      const serialized =
+        keptMessages
+          .map((msg) => JSON.stringify(this.serializeMessageForTranscript(msg)))
+          .join("\n") + (keptMessages.length > 0 ? "\n" : "");
+      const tempPath = `${transcriptPath}.tmp-${Date.now()}`;
+      fs.writeFileSync(tempPath, serialized, "utf8");
+      fs.renameSync(tempPath, transcriptPath);
+    }
+
+    const key = this.messageCacheKey(rootPath, sessionId);
+    this.messageCache.set(key, keptMessages);
+
+    // 如果 compaction 超出截断范围，清空旧 compaction 避免混乱
+    const existingCompaction = this.readCompaction(rootPath, sessionId);
+    if (existingCompaction && existingCompaction.upToSequenceNo > upToSequenceNo) {
+      const compactionPath = this.options.storageLayout.resolveCompactionPath(rootPath, sessionId);
+      if (compactionPath && fs.existsSync(compactionPath)) {
+        try {
+          fs.unlinkSync(compactionPath);
+        } catch {}
+      }
+      this.compactionCache.delete(key);
+      this.compactionCacheKnown.delete(key);
+    }
+
+    return keptMessages;
   }
 }

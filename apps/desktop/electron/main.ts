@@ -361,6 +361,18 @@ app.whenReady().then(async () => {
     return runtime.cancelSessionForApp(input);
   });
 
+  handleIpc(
+    "paopao:session-truncate",
+    (input: {
+      workspaceId: string;
+      sessionId: string;
+      upToSequenceNo: number;
+      newPrompt?: string;
+    }) => {
+      return runtime.truncateSessionAndRetry(input);
+    }
+  );
+
   handleIpc("paopao:workspace-reorder", (input: ReorderWorkspacesInput) => {
     return runtime.reorderWorkspacesForApp(input);
   });

@@ -76,6 +76,9 @@ const api: DesktopApi = {
   cancelSession(input) {
     return ipcRenderer.invoke("paopao:session-cancel", input);
   },
+  truncateSession(input) {
+    return ipcRenderer.invoke("paopao:session-truncate", input);
+  },
   reorderWorkspaces(input) {
     return ipcRenderer.invoke("paopao:workspace-reorder", input);
   },

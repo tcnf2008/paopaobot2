@@ -5,12 +5,12 @@ import { promisify } from "node:util";
 import { buildTool } from "../buildTool.ts";
 import { getSyncedEnvironment } from "../shellEnvironment.ts";
 import { interpretCommandResult } from "./bashCommandSemantics.ts";
+import { bashProcessManager } from "../bashProcessManager.ts";
 import {
   assertCommandWithinAccessPolicy,
   coerceOptionalBoolean,
   coerceOptionalInteger,
   coerceOptionalString,
-  coerceRequiredString,
   tokenizeArgs,
   truncatePreview
 } from "../common.ts";
@@ -88,7 +88,9 @@ function resolveShell(): string {
 }
 
 type BashToolInput = {
-  command: string;
+  command?: string;
+  action?: "execute" | "get_output" | "kill" | "list";
+  process_id?: string;
   timeout?: number;
   description?: string;
   cwd_mode?: "workspace_root" | "session_output" | "session_scratch" | "session_data";
@@ -96,24 +98,23 @@ type BashToolInput = {
   dangerouslyDisableSandbox?: boolean;
 };
 
-const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令。
+const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令与管理后台常驻进程。
 
 用法：
-- 当 shell、git、构建、测试或其他命令行操作更适合用终端表达时，使用 Bash。
-- command 应该是你要执行的精确 shell 命令。
+- 默认 action='execute' 执行精确 shell 命令。
+- 当需要启动常驻后台服务（如开发服务器、长期构建、watch 测试等）时，把 run_in_background 设为 true，会立即返回 process_id。
+- 后续可通过 action='get_output' 与 process_id 查询后台进程的最新输出。
+- 需要停止后台服务时，传入 action='kill' 与 process_id。
+- 需要查看当前所有后台服务时，传入 action='list'。
+- command 应该是你要执行的精确 shell 命令（action='execute' 时必填）。
 - 默认会以 workspace root 作为当前工作目录执行。
 - 当命令主要用于生成临时脚本或中间产物时，优先把 cwd_mode 设为 session_scratch。
 - 当命令主要用于落最终交付文件时，优先把 cwd_mode 设为 session_output。
 - 需要访问 runtime sidecar 数据时，才使用 cwd_mode=session_data。
 - Bash 环境中会注入 \`PAOPAO_WORKSPACE_ROOT\`、\`PAOPAO_SESSION_OUTPUT_DIR\`、\`PAOPAO_SESSION_SCRATCH_DIR\`、\`PAOPAO_SESSION_DATA_DIR\`、\`PAOPAO_SESSION_DIR\`。
-- 在 win32 上，这个工具实际通过 PowerShell 执行，而不是通过 GNU bash 执行。
-- 因此在 win32 上只能使用 PowerShell 兼容命令；不要使用 \`find\`, \`head\`, \`tail\`, \`ls -la\`, \`grep\`, \`chmod\` 等 Unix-only 命令或 bash 专属语法。
-- 在 win32 上优先使用 \`Get-ChildItem\`, \`Select-Object\`, \`Where-Object\`, \`Select-String\`, \`Get-Content\`, \`Set-Content\` 等 PowerShell 命令。
-- 如果有帮助，可以用 description 记录一条简短、便于人理解的命令目的说明。
-- 对可能运行较久的命令，用 timeout 限定时长。
-- 不要通过追加 '&' 来后台执行。run_in_background 预留给未来支持，当前通常应保持未设置。
-- 除非用户明确要求破坏性操作，否则优先使用非破坏性命令。
-- 某些危险命令会被 runtime 阻止。`;
+- 在 win32 上，这个工具实际通过 PowerShell 执行，只能使用 PowerShell 兼容命令。
+- 如果有帮助，可以用 description 记录一条简短、便于人理解的目的说明。
+- 除非用户明确要求破坏性操作，否则优先使用非破坏性命令。`;
 
 function parseBashCommand(argsText: string): BashToolInput | null {
   const trimmed = argsText.trim();
@@ -241,16 +242,26 @@ export const BashTool = buildTool({
     type: "object",
     additionalProperties: false,
     properties: {
+      action: {
+        type: "string",
+        enum: ["execute", "get_output", "kill", "list"],
+        description:
+          "操作类型：execute 执行 shell 命令（默认）；get_output 获取后台进程的输出；kill 终止后台进程；list 列出当前活跃的后台进程。"
+      },
+      process_id: {
+        type: "string",
+        description: "后台进程 ID（action 为 get_output 或 kill 时必填）。"
+      },
       command: {
         type: "string",
         description:
-          "要执行的精确 shell 命令。默认在 workspace root 中运行；可通过 cwd_mode 切换到当前 session 的 output/scratch/data 目录。"
+          "要执行的精确 shell 命令（action 为 execute 时必填）。默认在 workspace root 中运行；可通过 cwd_mode 切换到 output/scratch/data 目录。"
       },
       timeout: {
         type: "integer",
         minimum: 1,
         description:
-          "可选的超时时间，单位毫秒。默认值为 60000 (60秒)。对于长时间运行的命令（如安装依赖、跑测试、构建等），请显式设置更大的超时数值（例如 300000）。"
+          "可选的超时时间，单位毫秒。默认值为 60000 (60秒)。后台任务不受此超时限制。"
       },
       description: {
         type: "string",
@@ -266,15 +277,14 @@ export const BashTool = buildTool({
       run_in_background: {
         type: "boolean",
         description:
-          "为后台执行预留的字段。设置它时不要在 command 里使用 '&'。当前 runtime 还不支持后台 Bash 任务，因此通常保持未设置。"
+          "设为 true 时在后台启动该命令（例如长效服务、watch 任务），立即返回 process_id。可通过 action='get_output' 查询最新日志，或 action='kill' 终止该进程。"
       },
       dangerouslyDisableSandbox: {
         type: "boolean",
         description:
           "为未来 sandbox 控制预留的兼容字段。除非 runtime 策略明确要求，否则保持未设置。"
       }
-    },
-    required: ["command"]
+    }
   },
   maxResultSizeChars: 20_000,
   isReadOnly: false,
@@ -284,8 +294,18 @@ export const BashTool = buildTool({
     return parseBashCommand(argsText);
   },
   normalizeInput(input): BashToolInput {
+    const rawAction = coerceOptionalString(input.action, "action");
+    const action = (rawAction as BashToolInput["action"]) ?? "execute";
+    const command = coerceOptionalString(input.command, "command");
+
+    if (action === "execute" && !command) {
+      throw new Error("command is required when action is 'execute'.");
+    }
+
     return {
-      command: coerceRequiredString(input.command, "command"),
+      action,
+      process_id: coerceOptionalString(input.process_id, "process_id"),
+      command,
       timeout: coerceOptionalInteger(input.timeout, "timeout"),
       description: coerceOptionalString(input.description, "description"),
       cwd_mode: normalizeCwdMode(coerceOptionalString(input.cwd_mode, "cwd_mode")),
@@ -297,11 +317,32 @@ export const BashTool = buildTool({
     };
   },
   getInputSummary(input): string {
-    const summary = input.description ? `${input.description}: ${input.command}` : input.command;
-    return input.cwd_mode ? `${summary} [cwd_mode=${input.cwd_mode}]` : summary;
+    if (input.action === "list") {
+      return "List background processes";
+    }
+    if (input.action === "get_output") {
+      return `Poll output for process: ${input.process_id}`;
+    }
+    if (input.action === "kill") {
+      return `Kill process: ${input.process_id}`;
+    }
+    const summary = input.description ? `${input.description}: ${input.command}` : input.command ?? "";
+    const bg = input.run_in_background ? " [background]" : "";
+    return input.cwd_mode ? `${summary}${bg} [cwd_mode=${input.cwd_mode}]` : `${summary}${bg}`;
   },
   getStepTitle(input): string {
-    return `Run shell command: ${input.command}`;
+    if (input.action === "list") {
+      return "List background processes";
+    }
+    if (input.action === "get_output") {
+      return `Get background output: ${input.process_id}`;
+    }
+    if (input.action === "kill") {
+      return `Kill background process: ${input.process_id}`;
+    }
+    return input.run_in_background
+      ? `Start background shell command: ${input.command}`
+      : `Run shell command: ${input.command}`;
   },
   async execute(input, context): Promise<{
     rawOutputText: string;
@@ -317,6 +358,101 @@ export const BashTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
+    const action = input.action ?? "execute";
+
+    if (action === "list") {
+      const processes = bashProcessManager.listProcesses(context.sessionId);
+      const rawOutputText = processes.length === 0
+        ? "当前没有正在运行的后台进程。"
+        : processes
+            .map(
+              (p) =>
+                `ID: ${p.id} | PID: ${p.pid ?? "unknown"} | Status: ${p.status} | Runtime: ${Math.round(p.runtimeDurationMs / 1000)}s | Command: ${p.command}`
+            )
+            .join("\n");
+
+      return {
+        rawOutputText,
+        preview: truncatePreview(rawOutputText),
+        mimeType: "text/plain",
+        artifactKind: "log",
+        llmContent: {
+          action: "list",
+          processes
+        },
+        buildPersistedLlmContent: () => ({
+          action: "list",
+          processes
+        })
+      };
+    }
+
+    if (action === "get_output") {
+      if (!input.process_id) {
+        throw new Error("process_id is required for action 'get_output'.");
+      }
+      const proc = bashProcessManager.getProcess(input.process_id);
+      if (!proc) {
+        throw new Error(`Background process ${input.process_id} not found.`);
+      }
+
+      const rawOutputText = [
+        `Process ID: ${proc.record.id} (PID: ${proc.record.pid ?? "unknown"})`,
+        `Command: ${proc.record.command}`,
+        `Status: ${proc.record.status} (Runtime: ${Math.round(proc.runtimeDurationMs / 1000)}s)`,
+        `--- Recent Output (${proc.record.outputBuffer.length} lines) ---`,
+        proc.recentOutput || "(no output yet)"
+      ].join("\n");
+
+      return {
+        rawOutputText,
+        preview: truncatePreview(rawOutputText),
+        mimeType: "text/plain",
+        artifactKind: "log",
+        llmContent: {
+          action: "get_output",
+          process_id: proc.record.id,
+          pid: proc.record.pid,
+          status: proc.record.status,
+          runtime_duration_ms: proc.runtimeDurationMs,
+          output: proc.recentOutput
+        },
+        buildPersistedLlmContent: () => ({
+          action: "get_output",
+          process_id: proc.record.id,
+          status: proc.record.status,
+          runtime_duration_ms: proc.runtimeDurationMs
+        })
+      };
+    }
+
+    if (action === "kill") {
+      if (!input.process_id) {
+        throw new Error("process_id is required for action 'kill'.");
+      }
+      const success = await bashProcessManager.killProcess(input.process_id);
+      const rawOutputText = success
+        ? `Background process ${input.process_id} has been terminated.`
+        : `Background process ${input.process_id} not found or already stopped.`;
+
+      return {
+        rawOutputText,
+        preview: truncatePreview(rawOutputText),
+        mimeType: "text/plain",
+        artifactKind: "log",
+        llmContent: {
+          action: "kill",
+          process_id: input.process_id,
+          success
+        },
+        buildPersistedLlmContent: () => ({
+          action: "kill",
+          process_id: input.process_id,
+          success
+        })
+      };
+    }
+
     const defaultRoot = context.defaultCwd || context.workspaceRoot;
     const workingDirectory =
       input.cwd_mode === "session_output"
@@ -331,7 +467,7 @@ export const BashTool = buildTool({
     }
 
     assertCommandWithinAccessPolicy(
-      input.command,
+      input.command!,
       context.workspaceRoot,
       context.accessPermission,
       {
@@ -339,16 +475,7 @@ export const BashTool = buildTool({
         resolveRelativeTo: workingDirectory
       }
     );
-    assertSafeBashCommand(input.command);
-
-    if (input.run_in_background) {
-      throw new Error("Background Bash execution is not implemented yet.");
-    }
-
-    let stdout = "";
-    let stderr = "";
-    let exitCode = 0;
-    const timeoutMs = input.timeout ?? 60_000;
+    assertSafeBashCommand(input.command!);
 
     const baseEnvironment = getSyncedEnvironment();
     const environment = {
@@ -373,12 +500,70 @@ export const BashTool = buildTool({
         : {})
     };
 
+    if (input.run_in_background) {
+      let shellPath = resolveShell();
+      let shellArgs = ["-c", input.command!];
+      if (process.platform === "win32") {
+        shellPath = resolveWindowsShell();
+        shellArgs = buildWindowsPowerShellArgs(shellPath, input.command!);
+      }
+
+      const { record, initialOutput } = await bashProcessManager.startProcess({
+        command: input.command!,
+        cwd: workingDirectory,
+        env: environment,
+        shellPath,
+        shellArgs,
+        sessionId: context.sessionId
+      });
+
+      const rawOutputText = [
+        `Command started in background with process ID: ${record.id} (PID: ${record.pid ?? "unknown"}).`,
+        `Status: ${record.status}`,
+        initialOutput
+          ? `Initial output:\n${initialOutput}`
+          : `(No immediate output yet. Use action='get_output' with process_id='${record.id}' to inspect output later.)`
+      ].join("\n");
+
+      return {
+        rawOutputText,
+        preview: truncatePreview(rawOutputText),
+        mimeType: "text/plain",
+        artifactKind: "log",
+        llmContent: {
+          command: input.command,
+          background_task_id: record.id,
+          pid: record.pid,
+          status: record.status,
+          initial_output: initialOutput,
+          cwd: workingDirectory,
+          cwd_mode: input.cwd_mode ?? "workspace_root",
+          dangerously_disable_sandbox: input.dangerouslyDisableSandbox ?? false,
+          no_output_expected: false
+        },
+        buildPersistedLlmContent: () => ({
+          command: input.command,
+          background_task_id: record.id,
+          pid: record.pid,
+          status: record.status,
+          initial_output: initialOutput,
+          cwd: workingDirectory
+        })
+      };
+    }
+
+    const commandToRun = input.command!;
+    const timeoutMs = input.timeout ?? 60_000;
+    let stdout = "";
+    let stderr = "";
+    let exitCode = 0;
+
     try {
       if (process.platform === "win32") {
         const shellPath = resolveWindowsShell();
         const result = await execFileAsync(
           shellPath,
-          buildWindowsPowerShellArgs(shellPath, input.command),
+          buildWindowsPowerShellArgs(shellPath, commandToRun),
           {
             cwd: workingDirectory,
             timeout: timeoutMs,
@@ -393,7 +578,7 @@ export const BashTool = buildTool({
         stderr = result.stderr;
         exitCode = 0;
       } else {
-        const result = await execAsync(input.command, {
+        const result = await execAsync(commandToRun, {
           cwd: workingDirectory,
           timeout: timeoutMs,
           maxBuffer: 8 * 1024 * 1024,
@@ -440,7 +625,7 @@ export const BashTool = buildTool({
       }
     }
 
-    const semantic = interpretCommandResult(input.command, exitCode, stdout, stderr);
+    const semantic = interpretCommandResult(commandToRun, exitCode, stdout, stderr);
 
     const parts: string[] = [];
     const trimmedStdout = stdout.trimEnd();

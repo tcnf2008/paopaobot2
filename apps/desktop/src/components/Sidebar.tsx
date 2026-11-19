@@ -597,14 +597,36 @@ export function Sidebar({
 
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
-      if (menuRef.current && event.target instanceof Node && !menuRef.current.contains(event.target)) {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target) return;
+      const el = target instanceof Element ? target : target.parentElement;
+      if (!el) return;
+      if (
+        el.closest(".workspace-menu") ||
+        el.closest(".session-menu") ||
+        el.closest("[aria-haspopup='menu']")
+      ) {
+        return;
+      }
+      setMenuWorkspaceId(null);
+      setSessionMenuKey(null);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
         setMenuWorkspaceId(null);
         setSessionMenuKey(null);
+        setEditingSessionKey(null);
+        setPendingDeleteKey(null);
       }
     };
 
     window.addEventListener("mousedown", handlePointerDown);
-    return () => window.removeEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   const activeWorkspaceId = sidebar.activeWorkspaceId ?? workspace?.id ?? null;

@@ -60,7 +60,7 @@ function normalizeDecisionBlocks(
   }
 
   return providedBlocks.map((block) => {
-    if (block.type === "text") {
+    if (block.type === "text" || block.type === "thinking") {
       return block;
     }
 
@@ -303,6 +303,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   sessionScratchDir?: string;
   toolCalls: AggregatedToolCall[] | undefined;
   assistantText: string | null;
+  thought?: string | null;
   finishReason: string | null;
   turnLabel: string;
   trace: QueryTurnTrace;
@@ -341,6 +342,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
     turnLabel: input.turnLabel,
     finishReason: input.finishReason,
     assistantText,
+    thought: input.thought ?? null,
     toolCallId: toolCalls[0]?.id ?? null,
     toolCalls,
     plannedToolCalls,

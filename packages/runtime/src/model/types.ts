@@ -8,6 +8,10 @@ export type QueryTurnStreamEvent =
       textDelta: string;
     }
   | {
+      type: "thought_delta";
+      thoughtDelta: string;
+    }
+  | {
       type: "tool_call_delta";
       toolCallIndex: number;
       toolCallId: string | null;
@@ -42,6 +46,7 @@ export type QueryTurnRequestSummary = {
 export type QueryTurnResponseSummary = {
   finishReason: string | null;
   assistantText: string | null;
+  thought?: string | null;
   selectedToolName: string | null;
   selectedArgumentsJson: string | null;
   toolCalls?: Array<{
@@ -89,6 +94,10 @@ export type QueryTurnBlock =
       text: string;
     }
   | {
+      type: "thinking";
+      thinking: string;
+    }
+  | {
       type: "tool_call";
       toolCallIndex: number;
       toolCallId: string | null;
@@ -107,6 +116,7 @@ export type QueryTurnDecision = {
   turnLabel: string;
   finishReason: string | null;
   assistantText: string | null;
+  thought?: string | null;
   toolCallId: string | null;
   toolCalls?: QueryTurnToolCall[];
   plannedToolCalls?: QueryTurnPlannedToolCall[];

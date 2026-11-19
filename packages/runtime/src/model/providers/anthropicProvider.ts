@@ -96,6 +96,7 @@ type AnthropicMessagesResponse = {
   role?: "assistant";
   content?: Array<
     | { type?: "text"; text?: string }
+    | { type?: "thinking"; thinking?: string }
     | { type?: "tool_use"; id?: string; name?: string; input?: Record<string, unknown> }
   >;
   stop_reason?: string | null;
@@ -339,6 +340,13 @@ function extractAssistantText(content: AnthropicMessagesResponse["content"]): st
     .join("");
 }
 
+function extractThoughtText(content: AnthropicMessagesResponse["content"]): string {
+  return (content ?? [])
+    .filter((block): block is { type?: "thinking"; thinking?: string } => block?.type === "thinking")
+    .map((block) => block.thinking ?? "")
+    .join("");
+}
+
 function extractToolCalls(content: AnthropicMessagesResponse["content"]): AggregatedToolCall[] {
   return (content ?? [])
     .filter(
@@ -445,6 +453,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     });
 
     const assistantText = extractAssistantText(response.parsed.content).trim() || null;
+    const thought = extractThoughtText(response.parsed.content).trim() || null;
     const toolCalls = extractToolCalls(response.parsed.content);
     const trace: QueryTurnTrace = {
       request: {
@@ -465,6 +474,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       response: {
         finishReason: mapStopReason(response.parsed.stop_reason),
         assistantText,
+        thought,
         selectedToolName: toolCalls[0]?.function.name ?? null,
         selectedArgumentsJson: toolCalls[0]?.function.arguments ?? null,
         toolCalls: toolCalls.map((toolCall) => ({
@@ -473,6 +483,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
           argumentsJson: toolCall.function.arguments
         })),
         blocks: [
+          ...(thought ? [{ type: "thinking", thinking: thought } as const] : []),
           ...(assistantText ? [{ type: "text", text: assistantText } as const] : []),
           ...toolCalls.map((toolCall, index) => ({
             type: "tool_call" as const,
@@ -497,6 +508,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       sessionScratchDir: input.sessionScratchDir,
       toolCalls,
       assistantText,
+      thought,
       finishReason: mapStopReason(response.parsed.stop_reason),
       turnLabel: this.label,
       trace

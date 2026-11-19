@@ -141,9 +141,10 @@ export function applyToolResultBudget(input: {
       preview: truncatePreview(input.rawOutputText, 800)
     });
 
+  const totalLines = input.rawOutputText.split("\n").length;
   const head = headChars > 0 ? sliceLineBoundaryHead(input.rawOutputText, headChars) : "";
   const tail = tailChars > 0 ? sliceLineBoundaryTail(input.rawOutputText, tailChars) : "";
-  const notice = `\n\n... [工具输出超出即时预算（约 ${estimatedTokens} tokens / ${originalChars} 字符），已自动截断。完整输出已保存至：${persisted.storageUri}] ...\n\n`;
+  const notice = `\n\n... [工具输出超出即时预算（共 ${totalLines} 行 / 约 ${estimatedTokens} tokens / ${originalChars} 字符），已自动截断。完整输出已保存至：${persisted.storageUri}。若需查阅中间具体日志，可使用 Read 工具指定 offset（起始行号，从 1 开始）和 limit（读取行数）读取该文件] ...\n\n`;
   const outputText = `${head}${notice}${tail}`;
 
   return {
@@ -591,6 +592,7 @@ export class ToolExecutionPipeline {
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
+      thought: execution.thought ?? null,
       content: contentBlocks,
       contentText: narration,
       metadata: {
@@ -1121,6 +1123,7 @@ export class ToolExecutionPipeline {
     input: {
       role: TranscriptMessageSnapshot["role"];
       kind: TranscriptMessageSnapshot["kind"];
+      thought?: string | null;
       content?: TranscriptMessageSnapshot["content"];
       metadata?: Record<string, unknown>;
       contentText?: string;

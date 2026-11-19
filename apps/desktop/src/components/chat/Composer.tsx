@@ -154,6 +154,21 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
     editorRef.current?.focus();
   }, [disabled, sessionId]);
 
+  useEffect(() => {
+    const handlePrefill = (event: Event) => {
+      const customEvent = event as CustomEvent<{ text: string }>;
+      if (customEvent.detail?.text) {
+        setDraft(customEvent.detail.text);
+        if (editorRef.current) {
+          editorRef.current.innerText = customEvent.detail.text;
+          editorRef.current.focus();
+        }
+      }
+    };
+    window.addEventListener("paopao:fill-composer", handlePrefill);
+    return () => window.removeEventListener("paopao:fill-composer", handlePrefill);
+  }, [sessionId]);
+
   function setDraft(nextDraft: string | ((previous: string) => string)): void {
     if (!sessionId) {
       return;
@@ -241,6 +256,9 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (isImeKeyboardEvent(e)) {
+      return;
+    }
+    if (e.defaultPrevented) {
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {

@@ -99,6 +99,7 @@ import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
 import type { SessionWorkingDirectories } from "./tooling/types.ts";
 import { syncProcessShellEnvironment, getSyncedEnvironment } from "./tooling/shellEnvironment.ts";
+import { bashProcessManager } from "./tooling/bashProcessManager.ts";
 
 type RuntimeOptions = {
   repoRoot?: string;
@@ -958,6 +959,7 @@ export class PaopaoRuntime {
     }
 
     void this.browserSessionManager.close(workspaceRoot, input.workspaceId, input.sessionId);
+    void bashProcessManager.killAllForSession(input.sessionId);
 
     this.taskStore.deleteTasksForSession(input.workspaceId, input.sessionId);
     this.sessionStore.deleteSession(input.workspaceId, input.sessionId);
@@ -1024,7 +1026,65 @@ export class PaopaoRuntime {
     }
 
     this.requestSessionCancellation(input.sessionId, reason);
+    void bashProcessManager.killAllForSession(input.sessionId);
     return this.buildAppStateSnapshot();
+  }
+
+  async truncateSessionAndRetry(input: {
+    workspaceId: string;
+    sessionId: string;
+    upToSequenceNo: number;
+    newPrompt?: string;
+  }): Promise<SendMessageResult | null> {
+    const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
+    if (this.runningSessions.has(input.sessionId)) {
+      throw new Error("The session is currently running. Please cancel or wait for it to finish first.");
+    }
+    const session = this.sessionStore.getSession(input.workspaceId, input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+
+    const keptMessages = this.transcriptStore.truncateMessages(
+      workspaceRoot,
+      input.sessionId,
+      input.upToSequenceNo
+    );
+
+    const lastMsg = keptMessages[keptMessages.length - 1];
+    this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
+      lastMessageAt: lastMsg?.createdAt ?? session.createdAt,
+      messageCount: keptMessages.length,
+      status: "idle"
+    });
+
+    const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+    const sessions = this.sessionStore.listSessions(input.workspaceId);
+    const currentSession = this.sessionStore.getSession(input.workspaceId, input.sessionId) ?? session;
+    const tasks = this.taskStore.listTasks(input.workspaceId);
+
+    this.emitEvent({
+      eventType: "workspace.updated",
+      workspaceId: input.workspaceId,
+      payload: {
+        workspace,
+        currentSession,
+        sessions,
+        tasks,
+        skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
+        browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, currentSession.id)
+      }
+    });
+
+    if (input.newPrompt && input.newPrompt.trim()) {
+      return this.appendUserMessageAndRun({
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        content: input.newPrompt.trim()
+      });
+    }
+
+    return null;
   }
 
   reorderWorkspacesForApp(input: ReorderWorkspacesInput): AppStateSnapshot {

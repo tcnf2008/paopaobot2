@@ -26,6 +26,7 @@ import {
 type StreamingPreviewState = {
   isStreaming: boolean;
   text: string;
+  thought: string;
   toolName: string | null;
   toolArguments: string;
 };
@@ -43,6 +44,7 @@ type PaopaoState = {
   skillLibrary: SkillLibrarySnapshot;
   browserSession: BrowserSessionSnapshot | null;
   streamingText: string;
+  streamingThought: string;
   streamingToolName: string | null;
   streamingToolArguments: string;
   isStreaming: boolean;
@@ -80,6 +82,7 @@ const INITIAL_STATE: PaopaoState = {
   },
   browserSession: null,
   streamingText: "",
+  streamingThought: "",
   streamingToolName: null,
   streamingToolArguments: "",
   isStreaming: false,
@@ -105,6 +108,7 @@ function normalizeStreamingPreview(state: StreamingPreviewState): StreamingPrevi
   return {
     isStreaming: state.isStreaming,
     text,
+    thought: state.thought,
     toolName,
     toolArguments
   };
@@ -117,6 +121,10 @@ function applyBlockSnapshot(
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("");
+  const thought = delta.blocks
+    .filter((block) => block.type === "thinking")
+    .map((block) => (block as { thinking: string }).thinking)
+    .join("");
   const latestToolCall = [...delta.blocks]
     .reverse()
     .find((block) => block.type === "tool_call");
@@ -124,6 +132,7 @@ function applyBlockSnapshot(
   return normalizeStreamingPreview({
     isStreaming: true,
     text,
+    thought,
     toolName: latestToolCall?.toolName ?? null,
     toolArguments: latestToolCall?.argumentsJson ?? ""
   });
@@ -135,6 +144,14 @@ function applyStreamDeltaToState(
 ): StreamingPreviewState {
   if (delta.type === "block_snapshot") {
     return applyBlockSnapshot(delta);
+  }
+
+  if (delta.type === "thought_delta") {
+    return normalizeStreamingPreview({
+      ...current,
+      isStreaming: true,
+      thought: current.thought + delta.thoughtDelta
+    });
   }
 
   if (delta.type === "text_delta") {
@@ -225,6 +242,7 @@ class PaopaoStore {
   private streamingPreview: StreamingPreviewState = {
     isStreaming: false,
     text: "",
+    thought: "",
     toolName: null,
     toolArguments: ""
   };
@@ -265,6 +283,7 @@ class PaopaoStore {
     const streamingState: StreamingPreviewState = {
       isStreaming: false,
       text: "",
+      thought: "",
       toolName: null,
       toolArguments: ""
     };
@@ -273,6 +292,7 @@ class PaopaoStore {
     return {
       ...target,
       streamingText: streamingState.text,
+      streamingThought: streamingState.thought,
       streamingToolName: streamingState.toolName,
       streamingToolArguments: streamingState.toolArguments,
       isStreaming: streamingState.isStreaming
@@ -311,6 +331,7 @@ class PaopaoStore {
     this.setState((current) => ({
       ...current,
       streamingText: nextStreamingState.text,
+      streamingThought: nextStreamingState.thought,
       streamingToolName: nextStreamingState.toolName,
       streamingToolArguments: nextStreamingState.toolArguments,
       isStreaming: nextStreamingState.isStreaming
@@ -714,6 +735,39 @@ class PaopaoStore {
         this.hydrateAppState(result);
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to stop session.");
+        throw error;
+      }
+    },
+    truncateSessionAndRetry: async (
+      workspaceId: string,
+      sessionId: string,
+      upToSequenceNo: number,
+      newPrompt?: string
+    ): Promise<void> => {
+      this.setError(null);
+
+      this.setState((current) => {
+        if (current.session?.id !== sessionId) {
+          return current;
+        }
+        return {
+          ...current,
+          messages: current.messages.filter((m) => m.sequenceNo <= upToSequenceNo),
+          isStreaming: false,
+          streamingText: "",
+          streamingThought: ""
+        };
+      });
+
+      try {
+        await window.paopao.truncateSession({
+          workspaceId,
+          sessionId,
+          upToSequenceNo,
+          newPrompt
+        });
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to retry message.");
         throw error;
       }
     },

@@ -516,6 +516,7 @@ export type TranscriptMessageSnapshot = {
   subtype?: string | null;
   content?: TranscriptContentBlock[] | null;
   metadata?: Record<string, unknown> | null;
+  thought?: string | null;
   contentText: string;
   contentJson?: Record<string, unknown> | null;
   attachments?: AttachmentAssetSnapshot[] | null;
@@ -779,6 +780,10 @@ export type RuntimeStreamBlock =
       text: string;
     }
   | {
+      type: "thinking";
+      thinking: string;
+    }
+  | {
       type: "tool_call";
       toolCallIndex: number;
       toolCallId: string | null;
@@ -790,6 +795,10 @@ export type RuntimeStreamDelta =
   | {
       type: "text_delta";
       textDelta: string;
+    }
+  | {
+      type: "thought_delta";
+      thoughtDelta: string;
     }
   | {
       type: "tool_call_delta";
@@ -941,6 +950,12 @@ export interface DesktopApi {
   renameSession(input: RenameSessionInput): Promise<AppStateSnapshot>;
   deleteSession(input: DeleteSessionInput): Promise<AppStateSnapshot>;
   cancelSession(input: CancelSessionInput): Promise<AppStateSnapshot>;
+  truncateSession(input: {
+    workspaceId: string;
+    sessionId: string;
+    upToSequenceNo: number;
+    newPrompt?: string;
+  }): Promise<SendMessageResult | null>;
   reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;
   setWorkspaceCollapsed(input: SetWorkspaceCollapsedInput): Promise<AppStateSnapshot>;
   setWorkspaceOverflowExpanded(input: SetWorkspaceOverflowExpandedInput): Promise<AppStateSnapshot>;

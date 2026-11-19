@@ -23,6 +23,7 @@ import {
 import { getDisplayedTurnMessage } from "./chatTurnPresentation";
 import { MessageContent } from "./MessageContent";
 import { MessageAttachments } from "./MessageAttachments";
+import { ThinkingPill } from "./ThinkingPill";
 import { Composer } from "./Composer";
 
 const FileChangeDiff = lazy(() =>
@@ -1066,11 +1067,17 @@ const MessageCard = React.memo(function MessageCard({
   message,
   onOpenAttachment,
   onSaveAttachment,
+  onEditResend,
+  onRegenerate,
+  onSelectSubagentSession,
   options
 }: {
   message: TranscriptMessageSnapshot;
   onOpenAttachment?: (assetId: string) => void;
   onSaveAttachment?: (assetId: string) => void;
+  onEditResend?: (message: TranscriptMessageSnapshot) => void;
+  onRegenerate?: (message: TranscriptMessageSnapshot) => void;
+  onSelectSubagentSession?: (sessionId: string) => void;
   options?: {
     className?: string;
   };
@@ -1081,17 +1088,27 @@ const MessageCard = React.memo(function MessageCard({
       .catch(() => toast.error("复制失败"));
   }, [message.contentText]);
   const subagentCompletion = getSubagentCompletionSummary(message);
+  const thoughtText =
+    message.thought ||
+    (message.content ?? [])
+      .filter((block): block is { type: "thinking"; thinking: string } => block.type === "thinking")
+      .map((b) => b.thinking)
+      .join("\n\n");
+
+  const trace = ((message.metadata ?? message.contentJson) as Record<string, unknown> | null | undefined)?.trace as { durationMs?: number } | undefined;
+  const durationMs = typeof trace?.durationMs === "number" ? trace.durationMs : undefined;
 
   return (
     <div className={`message-wrapper message-wrapper-${message.role}`}>
       <article
         className={`message-card message-${message.role}${subagentCompletion ? " message-subagent-completion" : ""}${options?.className ? ` ${options.className}` : ""}`}
       >
+        {thoughtText ? <ThinkingPill thought={thoughtText} durationMs={durationMs} /> : null}
         {subagentCompletion ? (
           <div className="subagent-completion-card">
             <div className="subagent-completion-header">
               <div>
-                <div className="section-label">后台子代理</div>
+                <div className="section-label">↳ 委派子代理</div>
                 <h3>{formatAgentTypeLabel(subagentCompletion.agentType)}</h3>
               </div>
               <span className={`badge badge-${
@@ -1107,7 +1124,25 @@ const MessageCard = React.memo(function MessageCard({
             <p>{subagentCompletion.summary}</p>
             <div className="subagent-completion-meta">
               <span>任务: {subagentCompletion.taskId}</span>
-              <span>会话: {subagentCompletion.childSessionId}</span>
+              <span>
+                会话:{" "}
+                <button
+                  type="button"
+                  onClick={() => onSelectSubagentSession?.(subagentCompletion.childSessionId)}
+                  title="点击在侧边栏切换至该子代理会话"
+                  style={{
+                    color: "var(--accent-color, #3b82f6)",
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    textDecoration: "underline",
+                    padding: 0,
+                    fontSize: "inherit"
+                  }}
+                >
+                  {subagentCompletion.childSessionId} ↗
+                </button>
+              </span>
               {subagentCompletion.riskLevel ? <span>风险: {subagentCompletion.riskLevel}</span> : null}
             </div>
             {subagentCompletion.changedFiles.length > 0 ? (
@@ -1144,6 +1179,34 @@ const MessageCard = React.memo(function MessageCard({
       </article>
       <div className="message-actions">
         <span>{formatMessageTime(message.createdAt)}</span>
+        {message.role === "user" && onEditResend && (
+          <button
+            type="button"
+            className="message-copy-button"
+            onClick={() => onEditResend(message)}
+            title="撤回至此并重新编辑发送"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+            </svg>
+            编辑重发
+          </button>
+        )}
+        {message.role === "assistant" && onRegenerate && (
+          <button
+            type="button"
+            className="message-copy-button"
+            onClick={() => onRegenerate(message)}
+            title="重新生成当前回答"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="1 4 1 10 7 10" />
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+            重新生成
+          </button>
+        )}
         <button type="button" className="message-copy-button" onClick={handleCopy} title="复制消息">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -1199,14 +1262,19 @@ function formatSubagentStatus(status: string): string {
 
 function formatAgentTypeLabel(agentType: string): string {
   const knownLabels: Record<string, string> = {
+    "general-purpose": "通用工程代理",
+    "explorer": "代码探索代理",
+    "worker": "聚焦实现代理",
+    "planner": "方案规划代理",
+    "verifier": "独立验证代理",
+    "memory-extractor": "记忆沉淀代理",
     "browser-operator": "浏览器操作员",
     "browser-form-filler": "浏览器表单填写器",
     "bug-triage": "缺陷分流器",
     "find-skills": "技能查找器",
     "release-readiness": "发布就绪检查器",
     "repo-onboarding": "仓库上手助手",
-    "skill-creator": "技能创建器",
-    "memory-extractor": "记忆提取器"
+    "skill-creator": "技能创建器"
   };
 
   const normalized = agentType.toLowerCase();
@@ -1226,6 +1294,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
   const messages = usePaopaoSelector((state) => state.messages);
   const streamingText = usePaopaoSelector((state) => state.streamingText);
+  const streamingThought = usePaopaoSelector((state) => state.streamingThought);
   const streamingToolName = usePaopaoSelector((state) => state.streamingToolName);
   const streamingToolArguments = usePaopaoSelector((state) => state.streamingToolArguments);
   const isStreaming = usePaopaoSelector((state) => state.isStreaming);
@@ -1239,6 +1308,36 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+
+  const handleEditResend = (targetMessage: TranscriptMessageSnapshot) => {
+    if (!workspaceId || !session?.id) return;
+    const targetSequenceNo = targetMessage.sequenceNo - 1;
+    void actions.truncateSessionAndRetry(workspaceId, session.id, targetSequenceNo);
+    window.dispatchEvent(
+      new CustomEvent("paopao:fill-composer", {
+        detail: { text: targetMessage.contentText }
+      })
+    );
+    toast.success("已撤回后续消息并已回填输入框，请修改后重发");
+  };
+
+  const handleRegenerate = (targetMessage: TranscriptMessageSnapshot) => {
+    if (!workspaceId || !session?.id) return;
+    const messageIndex = messages.findIndex((m) => m.id === targetMessage.id);
+    const priorMessages = messageIndex !== -1 ? messages.slice(0, messageIndex) : messages;
+    const userMsg = [...priorMessages].reverse().find((m) => m.role === "user" && m.kind === "text");
+    if (!userMsg) {
+      toast.error("未找到对应的用户提问");
+      return;
+    }
+    void actions.truncateSessionAndRetry(
+      workspaceId,
+      session.id,
+      userMsg.sequenceNo - 1,
+      userMsg.contentText
+    );
+    toast.success("正在重新生成当前轮次回复...");
+  };
 
   const renderItems = useMemo<PreparedRenderItem[]>(() => {
     return buildRenderItems(messages, session?.status).map((item) =>
@@ -1270,7 +1369,7 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     return null;
   }, [appSettings.llmContextWindowTokens, appSettings.llmMaxOutputTokens, session]);
   const hasLiveStreamingContent = Boolean(
-    isStreaming || streamingText || streamingToolName || streamingToolArguments
+    isStreaming || streamingText || streamingThought || streamingToolName || streamingToolArguments
   );
   const canCancelSession = Boolean(
     session &&
@@ -1485,6 +1584,12 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
             </div>
           </div>
 
+          {streamingThought ? (
+            <div style={{ marginBottom: "8px" }}>
+              <ThinkingPill thought={streamingThought} isStreaming={true} />
+            </div>
+          ) : null}
+
           {streamingText ? (
             <article className="execution-process-line thought-live">
               <div className="execution-process-text">{normalizeProcessText(streamingText)}</div>
@@ -1499,6 +1604,13 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
       return (
         <MessageCard
           message={item.message}
+          onEditResend={handleEditResend}
+          onRegenerate={handleRegenerate}
+          onSelectSubagentSession={(childId) => {
+            if (workspaceId) {
+              void actions.selectSession(workspaceId, childId);
+            }
+          }}
           onOpenAttachment={(assetId) => {
             if (!workspaceId || !session) {
               return;
@@ -1654,6 +1766,13 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         {displayedFinalMessage ? (
           <MessageCard
             message={displayedFinalMessage}
+            onEditResend={handleEditResend}
+            onRegenerate={handleRegenerate}
+            onSelectSubagentSession={(childId) => {
+            if (workspaceId) {
+              void actions.selectSession(workspaceId, childId);
+            }
+          }}
             onOpenAttachment={(assetId) => {
               if (!workspaceId || !session) {
                 return;
@@ -1710,6 +1829,19 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
                   <span className={`session-id-feedback ${copiedSessionId === session.id ? "visible" : ""}`}>
                     已复制
                   </span>
+                </div>
+              ) : null}
+              {session?.kind === "sidechain" && session.parentSessionId && workspaceId ? (
+                <div style={{ marginTop: "4px" }}>
+                  <button
+                    type="button"
+                    className="session-id-button"
+                    style={{ color: "var(--accent, #3b82f6)", cursor: "pointer", fontWeight: 500 }}
+                    onClick={() => void actions.selectSession(workspaceId, session.parentSessionId!)}
+                    title="返回主会话"
+                  >
+                    <span>← 返回主会话</span>
+                  </button>
                 </div>
               ) : null}
             </div>

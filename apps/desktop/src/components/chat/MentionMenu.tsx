@@ -41,33 +41,35 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
           setCurrentPath(searchPath);
         }
 
-        // Fetch directory contents
-        const dirResult = await window.paopao.listWorkspaceDirectory({
-          workspaceId,
-          dirPath: searchPath || undefined
-        });
-
-        const filteredDir = dirResult.entries.filter((entry) =>
-          entry.name.toLowerCase().includes(searchName.toLowerCase())
-        );
-
-        // Folders first
-        filteredDir.filter((e) => e.isDirectory).forEach((e) => {
-          resultItems.push({
-            type: "folder",
-            label: e.path + "/",
-            value: e.path
+        // Fetch directory contents if workspace exists
+        if (workspaceId) {
+          const dirResult = await window.paopao.listWorkspaceDirectory({
+            workspaceId,
+            dirPath: searchPath || undefined
           });
-        });
-        
-        // Then files
-        filteredDir.filter((e) => !e.isDirectory).forEach((e) => {
-          resultItems.push({
-            type: "file",
-            label: e.path,
-            value: e.path
+
+          const filteredDir = dirResult.entries.filter((entry) =>
+            entry.name.toLowerCase().includes(searchName.toLowerCase())
+          );
+
+          // Folders first
+          filteredDir.filter((e) => e.isDirectory).forEach((e) => {
+            resultItems.push({
+              type: "folder",
+              label: e.path + "/",
+              value: e.path
+            });
           });
-        });
+          
+          // Then files
+          filteredDir.filter((e) => !e.isDirectory).forEach((e) => {
+            resultItems.push({
+              type: "file",
+              label: e.path,
+              value: e.path
+            });
+          });
+        }
 
         // Add skills at the bottom only if we are at the root level (no path specified)
         if (!searchPath) {
@@ -89,6 +91,9 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
         if (active) {
           setItems(resultItems);
           setSelectedIndex(0);
+          if (resultItems.length === 0) {
+            onClose();
+          }
         }
       } catch (error) {
         console.error("Failed to fetch mention items:", error);
@@ -100,7 +105,19 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
     return () => {
       active = false;
     };
-  }, [workspaceId, query, currentPath]);
+  }, [workspaceId, query, currentPath, onClose]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [onClose]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -116,31 +133,27 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
       
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setSelectedIndex((prev) => (prev + 1) % items.length);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         setSelectedIndex((prev) => (prev - 1 + items.length) % items.length);
-      } else if (e.key === "Enter") {
+      } else if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         const selected = items[selectedIndex];
         if (selected) {
-          if (selected.type === "folder") {
-            // Keep menu open but update the "query" technically?
-            // Wait, we need to pass the updated query back to the composer,
-            // but Composer controls the query text.
-            // It might be easier to insert the folder path and continue typing.
-            // Let's just insert it as a partial mention if possible, 
-            // but the requirement says "continue iterating".
-            // Since we can't easily modify the input query from here, 
-            // maybe we can let the parent know, or we can just autocomplete the text in the editor.
-            // Let's just emit onSelect which will insert it. Wait, if it's a folder, we don't want a capsule yet.
-            // We want to replace the current query in the text with the folder path.
-            // For now, let's just emit a special event or handle it in onSelect.
-            onSelect(selected);
-          } else {
-            onSelect(selected);
-          }
+          onSelect(selected);
         }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
       }
     };
 
@@ -166,41 +179,58 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
 
   return (
     <div
-      style={{
-        position: "absolute",
-        top: position.top - 200, // Show above if possible, or adjust dynamically
-        left: position.left,
-        backgroundColor: "var(--bg-surface)",
-        border: "1px solid var(--border-color)",
-        borderRadius: "6px",
-        boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
-        zIndex: 1000,
-        maxHeight: "200px",
-        overflowY: "auto",
-        minWidth: "200px",
-        display: "flex",
-        flexDirection: "column",
-        padding: "4px 0"
-      }}
       ref={menuRef}
+      className="composer-popup-menu"
+      onMouseDown={(e) => {
+        // Prevent clicking inside the menu from stealing focus from contentEditable
+        e.preventDefault();
+      }}
+      style={{
+        left: Math.max(8, position.left - 20),
+        minWidth: "260px",
+        maxWidth: "380px",
+        maxHeight: "260px"
+      }}
     >
+      <div className="composer-popup-header">
+        <span>引用文件或技能</span>
+        <span style={{ fontSize: "10px", color: "var(--text-tertiary, #64748b)", textTransform: "none" }}>
+          ↑↓ 导航 · Enter 选择
+        </span>
+      </div>
       {items.map((item, index) => (
         <div
           key={`${item.type}-${item.value}`}
-          onClick={() => onSelect(item)}
-          style={{
-            padding: "8px 12px",
-            cursor: "pointer",
-            backgroundColor: index === selectedIndex ? "var(--bg-hover)" : "transparent",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
           }}
+          onClick={() => onSelect(item)}
+          className={`composer-popup-item ${index === selectedIndex ? "active" : ""}`}
         >
-          <span style={{ fontSize: "14px", color: "var(--text-secondary)" }}>
+          <span className="composer-popup-item-icon">
             {item.type === "folder" ? "📁" : item.type === "file" ? "📄" : "⚡"}
           </span>
-          <span style={{ fontSize: "14px", color: "var(--text-primary)" }}>{item.label}</span>
+          <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
+            <span
+              className="composer-popup-item-label"
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap"
+              }}
+            >
+              {item.label}
+            </span>
+            <span
+              style={{
+                fontSize: "11px",
+                color: "var(--text-tertiary, #64748b)"
+              }}
+            >
+              {item.type === "folder" ? "文件夹" : item.type === "file" ? "文件路径" : "Agent 技能"}
+            </span>
+          </div>
         </div>
       ))}
     </div>
