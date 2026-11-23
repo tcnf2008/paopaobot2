@@ -1312,10 +1312,13 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
   const handleEditResend = (targetMessage: TranscriptMessageSnapshot) => {
     if (!workspaceId || !session?.id) return;
     const targetSequenceNo = targetMessage.sequenceNo - 1;
-    void actions.truncateSessionAndRetry(workspaceId, session.id, targetSequenceNo);
+    void actions.truncateSessionAndRetry(workspaceId, session.id, targetSequenceNo).catch(() => {});
     window.dispatchEvent(
       new CustomEvent("paopao:fill-composer", {
-        detail: { text: targetMessage.contentText }
+        detail: {
+          text: targetMessage.contentText,
+          attachments: targetMessage.attachments ?? []
+        }
       })
     );
     toast.success("已撤回后续消息并已回填输入框，请修改后重发");
@@ -1325,17 +1328,28 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     if (!workspaceId || !session?.id) return;
     const messageIndex = messages.findIndex((m) => m.id === targetMessage.id);
     const priorMessages = messageIndex !== -1 ? messages.slice(0, messageIndex) : messages;
-    const userMsg = [...priorMessages].reverse().find((m) => m.role === "user" && m.kind === "text");
+    const userMsg = [...priorMessages].reverse().find((m) => m.role === "user");
     if (!userMsg) {
       toast.error("未找到对应的用户提问");
       return;
     }
-    void actions.truncateSessionAndRetry(
-      workspaceId,
-      session.id,
-      userMsg.sequenceNo - 1,
-      userMsg.contentText
-    );
+    const attachments = (userMsg.attachments ?? [])
+      .filter((att) => Boolean(att && att.storagePath))
+      .map((att) => ({
+        kind: "local_file" as const,
+        localPath: att.storagePath,
+        originalName: att.originalName || att.name,
+        mimeType: att.mimeType
+      }));
+    void actions
+      .truncateSessionAndRetry(
+        workspaceId,
+        session.id,
+        userMsg.sequenceNo - 1,
+        userMsg.contentText,
+        attachments.length > 0 ? attachments : undefined
+      )
+      .catch(() => {});
     toast.success("正在重新生成当前轮次回复...");
   };
 

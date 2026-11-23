@@ -742,7 +742,8 @@ class PaopaoStore {
       workspaceId: string,
       sessionId: string,
       upToSequenceNo: number,
-      newPrompt?: string
+      newPrompt?: string,
+      attachments?: PendingAttachmentInput[]
     ): Promise<void> => {
       this.setError(null);
 
@@ -764,7 +765,8 @@ class PaopaoStore {
           workspaceId,
           sessionId,
           upToSequenceNo,
-          newPrompt
+          newPrompt,
+          attachments
         });
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to retry message.");

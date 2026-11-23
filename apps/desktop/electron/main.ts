@@ -368,6 +368,7 @@ app.whenReady().then(async () => {
       sessionId: string;
       upToSequenceNo: number;
       newPrompt?: string;
+      attachments?: import("@paopao/shared").PendingAttachmentInput[];
     }) => {
       return runtime.truncateSessionAndRetry(input);
     }

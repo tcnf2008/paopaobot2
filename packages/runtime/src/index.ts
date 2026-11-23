@@ -1035,6 +1035,7 @@ export class PaopaoRuntime {
     sessionId: string;
     upToSequenceNo: number;
     newPrompt?: string;
+    attachments?: import("@paopao/shared").PendingAttachmentInput[];
   }): Promise<SendMessageResult | null> {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     if (this.runningSessions.has(input.sessionId)) {
@@ -1076,11 +1077,14 @@ export class PaopaoRuntime {
       }
     });
 
-    if (input.newPrompt && input.newPrompt.trim()) {
+    const hasPrompt = Boolean(input.newPrompt && input.newPrompt.trim());
+    const hasAttachments = Boolean(input.attachments && input.attachments.length > 0);
+    if (hasPrompt || hasAttachments) {
       return this.appendUserMessageAndRun({
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
-        content: input.newPrompt.trim()
+        content: input.newPrompt ? input.newPrompt.trim() : "",
+        attachments: input.attachments
       });
     }
 
@@ -1481,6 +1485,8 @@ export class PaopaoRuntime {
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           localPath: attachment.localPath,
+          originalName: attachment.originalName,
+          mimeType: attachment.mimeType,
           source: "user_upload"
         });
       }

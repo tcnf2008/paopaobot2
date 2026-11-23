@@ -143,6 +143,8 @@ export class AttachmentStore {
   importLocalFile(
     input: BaseImportInput & {
       localPath: string;
+      originalName?: string;
+      mimeType?: string;
     }
   ): AttachmentAssetSnapshot {
     const absolutePath = path.resolve(input.localPath);
@@ -151,11 +153,12 @@ export class AttachmentStore {
       throw new Error(`Attachment file not found: ${input.localPath}`);
     }
 
-    const originalName = sanitizeFileName(path.basename(absolutePath));
+    const originalName = sanitizeFileName(input.originalName || path.basename(absolutePath));
     const buffer = fs.readFileSync(absolutePath);
     return this.persistBuffer({
       ...input,
       originalName,
+      mimeType: input.mimeType,
       buffer
     });
   }

@@ -609,6 +609,8 @@ export type PendingAttachmentInput =
   | {
       kind: "local_file";
       localPath: string;
+      originalName?: string;
+      mimeType?: string;
     }
   | {
       kind: "inline_data";
@@ -955,6 +957,7 @@ export interface DesktopApi {
     sessionId: string;
     upToSequenceNo: number;
     newPrompt?: string;
+    attachments?: PendingAttachmentInput[];
   }): Promise<SendMessageResult | null>;
   reorderWorkspaces(input: ReorderWorkspacesInput): Promise<AppStateSnapshot>;
   setWorkspaceCollapsed(input: SetWorkspaceCollapsedInput): Promise<AppStateSnapshot>;

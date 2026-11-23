@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RichTextComposerInput } from "./RichTextComposerInput";
 import { isImeKeyboardEvent } from "./imeHandling";
-import type { PendingAttachmentInput } from "@paopao/shared";
+import type { AttachmentAssetSnapshot, PendingAttachmentInput } from "@paopao/shared";
 
 type PendingComposerAttachment = {
   id: string;
@@ -24,6 +24,45 @@ interface ComposerProps {
 
 function createComposerAttachmentId(): string {
   return `pending_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function toAttachmentPreviewUrl(storagePath: string): string {
+  return `paopao-attachment://attachment?path=${encodeURIComponent(storagePath)}`;
+}
+
+export function toPendingAttachmentFromAsset(att: AttachmentAssetSnapshot): PendingComposerAttachment {
+  const isImage =
+    att.previewKind === "image" ||
+    att.mimeType?.startsWith("image/") ||
+    /\.(png|jpe?g|gif|webp)$/i.test(att.name || att.originalName || "");
+  const previewUrl =
+    isImage && att.storagePath ? toAttachmentPreviewUrl(att.storagePath) : undefined;
+
+  return {
+    id: createComposerAttachmentId(),
+    name: att.originalName || att.name || "attachment",
+    mimeType: att.mimeType || "application/octet-stream",
+    sizeBytes: att.sizeBytes || 0,
+    sourceLabel: isImage ? "图片" : "附件",
+    upload: {
+      kind: "local_file",
+      localPath: att.storagePath,
+      originalName: att.originalName || att.name,
+      mimeType: att.mimeType
+    },
+    previewUrl
+  };
+}
+
+function moveCursorToEnd(element: HTMLElement): void {
+  element.focus();
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -69,7 +108,9 @@ async function toPendingAttachment(file: File, sourceLabel: string): Promise<Pen
       sourceLabel,
       upload: {
         kind: "local_file",
-        localPath
+        localPath,
+        originalName: file.name,
+        mimeType: file.type || "application/octet-stream"
       },
       previewUrl
     };
@@ -156,13 +197,28 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
 
   useEffect(() => {
     const handlePrefill = (event: Event) => {
-      const customEvent = event as CustomEvent<{ text: string }>;
-      if (customEvent.detail?.text) {
-        setDraft(customEvent.detail.text);
+      const customEvent = event as CustomEvent<{
+        text?: string;
+        attachments?: AttachmentAssetSnapshot[];
+      }>;
+      const detail = customEvent.detail;
+      if (!detail) {
+        return;
+      }
+
+      if (typeof detail.text === "string") {
+        setDraft(detail.text);
         if (editorRef.current) {
-          editorRef.current.innerText = customEvent.detail.text;
-          editorRef.current.focus();
+          editorRef.current.innerText = detail.text;
+          moveCursorToEnd(editorRef.current);
         }
+      }
+
+      if (Array.isArray(detail.attachments)) {
+        const nextAttachments = detail.attachments
+          .filter((att) => Boolean(att && att.storagePath))
+          .map(toPendingAttachmentFromAsset);
+        setAttachments(nextAttachments);
       }
     };
     window.addEventListener("paopao:fill-composer", handlePrefill);
@@ -203,6 +259,13 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
       const previous = current[sessionId] ?? [];
       const resolved =
         typeof nextAttachments === "function" ? nextAttachments(previous) : nextAttachments;
+
+      for (const item of previous) {
+        if (!resolved.some((r) => r.id === item.id) && item.previewUrl?.startsWith("blob:")) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+
       if (resolved.length === 0) {
         const { [sessionId]: _removed, ...rest } = current;
         return rest;
@@ -243,7 +306,7 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
       );
       setDraft("");
       for (const attachment of attachments) {
-        if (attachment.previewUrl) {
+        if (attachment.previewUrl && attachment.previewUrl.startsWith("blob:")) {
           URL.revokeObjectURL(attachment.previewUrl);
         }
       }
@@ -346,7 +409,7 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
                 type="button"
                 className="composer-attachment-chip-remove"
                 onClick={() => {
-                  if (attachment.previewUrl) {
+                  if (attachment.previewUrl && attachment.previewUrl.startsWith("blob:")) {
                     URL.revokeObjectURL(attachment.previewUrl);
                   }
                   setAttachments((current) => current.filter((item) => item.id !== attachment.id));

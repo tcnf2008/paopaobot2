@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { getDisplayedTurnMessage } from "./chatTurnPresentation";
 import { formatDuration } from "./ChatPanel";
+import { toPendingAttachmentFromAsset } from "./Composer";
 
 function createMessage(
   overrides: Partial<TranscriptMessageSnapshot>
@@ -133,4 +134,76 @@ test("formatDuration formats seconds and minutes correctly with zero-clamp defen
 
   // 6. 临界进位测试 (59.6s -> 1m)
   assert.equal(formatDuration(start, "2026-04-13T09:00:59.600Z"), "1m");
+});
+
+test("toPendingAttachmentFromAsset converts image attachment preserving previewUrl, originalName and local_file upload", () => {
+  const imageAttachment = {
+    assetId: "asset_img_123",
+    workspaceId: "ws_test",
+    sessionId: "session_test",
+    name: "diagram.png",
+    originalName: "user_diagram.png",
+    attachmentType: "local_file" as const,
+    attachmentUri: "/path/to/diagram.png",
+    mimeType: "image/png",
+    extension: "png",
+    sizeBytes: 10240,
+    sha256: "hash123",
+    source: "user_upload" as const,
+    previewKind: "image" as const,
+    storagePath: "/storage/session_test/asset_img_123-diagram.png",
+    textPreview: null,
+    createdAt: "2026-04-13T09:00:00.000Z"
+  };
+
+  const converted = toPendingAttachmentFromAsset(imageAttachment);
+
+  assert.equal(converted.name, "user_diagram.png");
+  assert.equal(converted.mimeType, "image/png");
+  assert.equal(converted.sizeBytes, 10240);
+  assert.equal(converted.sourceLabel, "图片");
+  assert.equal(
+    converted.previewUrl,
+    `paopao-attachment://attachment?path=${encodeURIComponent("/storage/session_test/asset_img_123-diagram.png")}`
+  );
+  assert.equal(converted.upload.kind, "local_file");
+  if (converted.upload.kind === "local_file") {
+    assert.equal(converted.upload.localPath, "/storage/session_test/asset_img_123-diagram.png");
+    assert.equal(converted.upload.originalName, "user_diagram.png");
+    assert.equal(converted.upload.mimeType, "image/png");
+  }
+});
+
+test("toPendingAttachmentFromAsset converts non-image attachment without previewUrl", () => {
+  const docAttachment = {
+    assetId: "asset_doc_456",
+    workspaceId: "ws_test",
+    sessionId: "session_test",
+    name: "report.pdf",
+    originalName: "quarterly_report.pdf",
+    attachmentType: "local_file" as const,
+    attachmentUri: "/path/to/report.pdf",
+    mimeType: "application/pdf",
+    extension: "pdf",
+    sizeBytes: 51200,
+    sha256: "hash456",
+    source: "user_upload" as const,
+    previewKind: "pdf" as const,
+    storagePath: "/storage/session_test/asset_doc_456-report.pdf",
+    textPreview: null,
+    createdAt: "2026-04-13T09:00:00.000Z"
+  };
+
+  const converted = toPendingAttachmentFromAsset(docAttachment);
+
+  assert.equal(converted.name, "quarterly_report.pdf");
+  assert.equal(converted.mimeType, "application/pdf");
+  assert.equal(converted.sourceLabel, "附件");
+  assert.equal(converted.previewUrl, undefined);
+  assert.equal(converted.upload.kind, "local_file");
+  if (converted.upload.kind === "local_file") {
+    assert.equal(converted.upload.localPath, "/storage/session_test/asset_doc_456-report.pdf");
+    assert.equal(converted.upload.originalName, "quarterly_report.pdf");
+    assert.equal(converted.upload.mimeType, "application/pdf");
+  }
 });
