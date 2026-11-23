@@ -1,7 +1,7 @@
 {
   "name": "@paopao/desktop",
   "private": true,
-  "version": "0.9.9",
+  "version": "0.9.11",
   "description": "PaopaoBot desktop app",
   "author": "wanghaipeng",
   "productName": "泡泡Bot",
@@ -55,9 +55,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "dist": "pnpm build && electron-builder",
-    "dist:win": "pnpm build && electron-builder --win",
-    "pack": "pnpm build && electron-builder --dir",
+    "bump:version": "node scripts/bump-version.mjs",
+    "dist": "node scripts/bump-version.mjs && pnpm build && electron-builder",
+    "dist:win": "node scripts/bump-version.mjs && pnpm build && electron-builder --win",
+    "pack": "node scripts/bump-version.mjs && pnpm build && electron-builder --dir",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "generate:icons": "node ../../scripts/generate-app-icons.mjs"
   },

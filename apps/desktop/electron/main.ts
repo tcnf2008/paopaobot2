@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell } from "electron";
 import { createPaopaoRuntime, syncProcessShellEnvironment } from "@paopao/runtime";
 import {
   createAppLogger,
@@ -53,6 +53,21 @@ import type {
 const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
   scope: "desktop-main"
 });
+
+/**
+ * 由 vite.config.ts 的 define 注入的编译期常量（本次打包时间）。
+ * 该常量只在 vite 构建产物中存在，因此读取时必须做 typeof 保护。
+ */
+declare const __PAOPAO_BUILD_TIME__: string;
+
+function resolveBuildTimeText(): string {
+  if (typeof __PAOPAO_BUILD_TIME__ === "string" && __PAOPAO_BUILD_TIME__) {
+    return __PAOPAO_BUILD_TIME__;
+  }
+
+  return "未知（开发模式）";
+}
+
 setupProcessLogging(logger);
 syncProcessShellEnvironment();
 
@@ -203,13 +218,47 @@ if (process.platform === "win32") {
 app.whenReady().then(async () => {
   const appIcon = loadAppIcon();
 
+  /**
+   * credits 是 macOS 与 Windows 都会渲染的自定义文本字段，
+   * 打包时间只能放在这里才能跨平台可见（version 字段仅 macOS 生效）。
+   */
   app.setAboutPanelOptions({
     applicationName: APP_DISPLAY_NAME,
     applicationVersion: app.getVersion(),
     version: app.getVersion(),
     copyright: `${new Date().getFullYear()} ${APP_DISPLAY_NAME}`,
-    credits: [APP_DESCRIPTION, `作者：${APP_AUTHOR}`, `联系方式: ${APP_CONTACT}`].join("\n")
+    credits: [
+      APP_DESCRIPTION,
+      `打包时间：${resolveBuildTimeText()}`,
+      `作者：${APP_AUTHOR}`,
+      `联系方式: ${APP_CONTACT}`
+    ].join("\n")
   });
+  /**
+   * Windows/Linux 默认菜单没有「关于」入口，这里补一个仅 win32 生效的菜单。
+   * 保留 fileMenu/editMenu/viewMenu/windowMenu 的 role，避免丢失复制粘贴、
+   * 缩放、开发者工具等默认能力。
+   */
+  if (process.platform === "win32") {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: "fileMenu" },
+        { role: "editMenu" },
+        { role: "viewMenu" },
+        { role: "windowMenu" },
+        {
+          label: "帮助",
+          submenu: [
+            {
+              label: `关于 ${APP_DISPLAY_NAME}`,
+              click: () => app.showAboutPanel()
+            }
+          ]
+        }
+      ])
+    );
+  }
+
   if (process.platform === "darwin" && app.dock && appIcon) {
     app.dock.setIcon(appIcon);
   }

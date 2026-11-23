@@ -6,6 +6,25 @@ import electron from "vite-plugin-electron/simple";
 
 const repoRoot = path.resolve(__dirname, "../..");
 const canvasShimPath = path.resolve(__dirname, "electron/shims/canvas.ts");
+
+/**
+ * 本次构建时间，编译期以 __PAOPAO_BUILD_TIME__ 常量注入主进程 bundle，
+ * 供「关于」面板展示。格式：YYYY-MM-DD HH:mm（构建机本地时间）。
+ */
+function formatBuildTime(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  const ymd = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${ymd} ${hm}`;
+}
+
+/**
+ * 主进程 bundle 的 define。注意 vite-plugin-electron 的 main/preload 是
+ * 嵌套 vite 配置，顶层 define 不会继承，必须写进各子配置里。
+ */
+const mainProcessDefines = {
+  __PAOPAO_BUILD_TIME__: JSON.stringify(formatBuildTime(new Date()))
+};
 const sharedAliases = {
   "@paopao/shared": path.resolve(repoRoot, "packages/shared/src/index.ts"),
   "@paopao/runtime": path.resolve(repoRoot, "packages/runtime/src/index.ts"),
@@ -98,6 +117,7 @@ export default defineConfig({
           resolve: {
             alias: sharedAliases
           },
+          define: mainProcessDefines,
           plugins: [watchExternalElectronSources("main", mainWatchRoots)],
           build: {
             rollupOptions: {
