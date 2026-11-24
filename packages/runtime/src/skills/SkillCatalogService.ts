@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { compileGlobMatcher } from "../tooling/common.ts";
 import type {
   SkillContentLoadRequest,
   SkillContentSnapshot,
@@ -185,26 +186,6 @@ function classifyResourceKind(relativePath: string): SkillResourceKind {
     return "asset";
   }
   return "other";
-}
-
-function simpleGlobToRegExp(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
-    .replace(/\*\*\//g, "__DOUBLE_STAR_DIR__")
-    .replace(/\*\*/g, "__DOUBLE_STAR__")
-    .replace(/\*/g, "[^/]*")
-    .replace(/__DOUBLE_STAR_DIR__/g, "(?:.*/)?")
-    .replace(/__DOUBLE_STAR__/g, ".*");
-  return new RegExp(`^${escaped}$`);
-}
-
-function matchesGlobPattern(relativePath: string, pattern: string): boolean {
-  const normalizedPattern = pattern.replace(/\\/g, "/");
-  const normalizedPath = relativePath.replace(/\\/g, "/");
-  const basename = path.posix.basename(normalizedPath);
-  const matcher = (value: string) => simpleGlobToRegExp(normalizedPattern).test(value);
-
-  return matcher(normalizedPath) || (!normalizedPattern.includes("/") && matcher(basename));
 }
 
 function listResourceEntries(rootDir: string): SkillResourceEntrySnapshot[] {
@@ -669,9 +650,10 @@ export class SkillCatalogService {
       .filter((value): value is string => Boolean(value))
       .map((value) => value.replace(/\\/g, "/"));
 
-    return skill.compatibility.filePatterns.some((pattern) =>
-      candidates.some((candidate) => matchesGlobPattern(candidate, pattern))
-    );
+    return skill.compatibility.filePatterns.some((pattern) => {
+      const matcher = compileGlobMatcher(pattern);
+      return candidates.some((candidate) => matcher(candidate));
+    });
   }
 
   load(workspaceRoot: string | null, input: SkillContentLoadRequest): SkillContentSnapshot | null {

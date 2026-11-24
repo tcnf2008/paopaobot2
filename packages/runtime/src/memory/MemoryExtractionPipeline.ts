@@ -181,12 +181,9 @@ export class MemoryExtractionPipeline {
               : { scope: "global" }
           });
 
-      this.options.memoryExtractionCursorStore.setCursor(
-        input.workspace.rootPath,
-        input.session.id,
-        location,
-        latestSequenceNo
-      );
+      // Note: Do NOT advance the cursor here. The cursor must advance only after the extraction
+      // subagent finishes successfully (in finishSubagentExecution), so a failed or crashed
+      // extraction can be retried on subsequent session updates without losing conversational signal.
 
       try {
         const result = await input.spawnSubagent({

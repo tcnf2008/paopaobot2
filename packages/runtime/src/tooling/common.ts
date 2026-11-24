@@ -289,8 +289,11 @@ export async function listFilesRecursively(root: string): Promise<string[]> {
 export function simpleGlobToRegExp(pattern: string): RegExp {
   const escaped = pattern
     .replace(/[|\\{}()[\]^$+?.]/g, "\\$&")
+    .replace(/\\{([^{}]+)\\}/g, (_, inner) => `(?:${inner.split(",").join("|")})`)
+    .replace(/\*\*\//g, "__DOUBLE_STAR_SLASH__")
     .replace(/\*\*/g, "__DOUBLE_STAR__")
     .replace(/\*/g, "[^/]*")
+    .replace(/__DOUBLE_STAR_SLASH__/g, "(?:.*/)?")
     .replace(/__DOUBLE_STAR__/g, ".*");
   return new RegExp(`^${escaped}$`);
 }

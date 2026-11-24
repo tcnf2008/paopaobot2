@@ -20,6 +20,25 @@ export class MemoryExtractionCursorStore {
     return Number.isInteger(value) && value > 0 ? value : 0;
   }
 
+  truncateCursor(rootPath: string, sessionId: string, upToSequenceNo: number): void {
+    const normalizedSequenceNo = Number.isInteger(upToSequenceNo) && upToSequenceNo >= 0 ? upToSequenceNo : 0;
+    const state = this.readState(rootPath, sessionId);
+    let changed = false;
+    for (const [key, value] of Object.entries(state)) {
+      if (value > normalizedSequenceNo) {
+        state[key] = normalizedSequenceNo;
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    const cursorPath = this.options.storageLayout.getSessionMemoryExtractionCursorPath(rootPath, sessionId);
+    this.options.storageLayout.ensureDir(cursorPath);
+    fs.writeFileSync(`${cursorPath}.tmp`, JSON.stringify(state, null, 2), "utf8");
+    fs.renameSync(`${cursorPath}.tmp`, cursorPath);
+  }
+
   setCursor(
     rootPath: string,
     sessionId: string,

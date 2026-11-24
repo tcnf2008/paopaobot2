@@ -53,8 +53,8 @@ function parseMemoryFile(raw: string, sessionId: string): SessionMemorySnapshot 
 export class SessionMemoryStore {
   constructor(private readonly options: SessionMemoryStoreOptions) {}
 
-  readMemory(rootPath: string, sessionId: string): SessionMemorySnapshot | null {
-    const memoryPath = this.options.storageLayout.getSessionMemoryPath(rootPath, sessionId);
+  readMemory(workspaceRef: string, sessionId: string): SessionMemorySnapshot | null {
+    const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, sessionId);
     if (!fs.existsSync(memoryPath)) {
       return null;
     }
@@ -64,8 +64,21 @@ export class SessionMemoryStore {
     return parsed.content ? parsed : null;
   }
 
+  truncateMemory(workspaceRef: string, sessionId: string, upToSequenceNo: number): void {
+    const existing = this.readMemory(workspaceRef, sessionId);
+    if (!existing) {
+      return;
+    }
+    if (upToSequenceNo === 0 || existing.upToSequenceNo > upToSequenceNo) {
+      const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, sessionId);
+      if (fs.existsSync(memoryPath)) {
+        fs.unlinkSync(memoryPath);
+      }
+    }
+  }
+
   writeMemory(
-    rootPath: string,
+    workspaceRef: string,
     input: {
       sessionId: string;
       upToSequenceNo: number;
@@ -79,7 +92,7 @@ export class SessionMemoryStore {
       content: input.content.trim(),
       updatedAt: input.updatedAt ?? this.options.nowIso()
     };
-    const memoryPath = this.options.storageLayout.getSessionMemoryPath(rootPath, input.sessionId);
+    const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, input.sessionId);
     this.options.storageLayout.ensureDir(memoryPath);
 
     const tempPath = `${memoryPath}.tmp`;

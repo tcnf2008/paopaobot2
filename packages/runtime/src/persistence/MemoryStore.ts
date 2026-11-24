@@ -432,6 +432,17 @@ export function scoreMemory(query: string, topic: MemoryTopic): number {
     score += 5;
   }
 
+  // 命中基础上的时效性加分 (Recency Boost)：在相关的前提下，近期更新的记忆赋予轻量优先权
+  if (score > 0 && topic.updatedAt) {
+    const updatedTime = Date.parse(topic.updatedAt);
+    if (Number.isFinite(updatedTime)) {
+      const daysOld = (Date.now() - updatedTime) / (1000 * 60 * 60 * 24);
+      if (daysOld >= 0 && daysOld <= 30) {
+        score += Math.max(0.1, Number(((30 - daysOld) / 60).toFixed(2)));
+      }
+    }
+  }
+
   return score;
 }
 

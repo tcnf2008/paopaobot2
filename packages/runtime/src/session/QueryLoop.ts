@@ -1,4 +1,10 @@
 import fs from "node:fs";
+import path from "node:path";
+import {
+  getTranscriptMessageText,
+  getTranscriptToolInput,
+  getTranscriptToolName
+} from "@paopao/shared";
 import type {
   ActiveSkillSnapshot,
   AppSettings,
@@ -18,7 +24,8 @@ import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
 import {
   buildQueryTurnPrompt,
-  deriveStructuredCompaction
+  deriveStructuredCompaction,
+  getQueryProtocolMessageText
 } from "../planning/prompt.ts";
 import {
   buildCompactSummaryPrompt,
@@ -35,7 +42,7 @@ import {
   SessionMemoryStore,
   type SessionMemorySnapshot
 } from "../persistence/SessionMemoryStore.ts";
-import { MemoryStore } from "../persistence/MemoryStore.ts";
+import { MemoryStore, scoreMemory } from "../persistence/MemoryStore.ts";
 import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { AutoDreamPipeline } from "../memory/AutoDreamPipeline.ts";
@@ -418,6 +425,14 @@ export class QueryLoop {
 
   private static readonly SESSION_MEMORY_UPDATE_MIN_MESSAGES = 8;
 
+  private static readonly SESSION_MEMORY_UPDATE_MAX_MESSAGES = 16;
+
+  private static readonly SESSION_MEMORY_MIN_TOKEN_DELTA = 3_000;
+
+  private static readonly SESSION_MEMORY_MIN_TOOL_CALLS = 3;
+
+  private readonly sessionMemoryUpdateInFlight = new Map<string, Promise<SessionMemorySnapshot | null>>();
+
   private static readonly TASK_CLOSURE_REPAIR_MAX_ATTEMPTS = 2;
 
   private readonly toolPipeline: ToolExecutionPipeline;
@@ -607,9 +622,13 @@ export class QueryLoop {
           input.workspace.rootPath,
           agentType
         );
+        const effectiveMemoryQuery = this.resolveEffectiveMemoryQuery(
+          normalizedTranscript.messages,
+          input.initialUserPrompt
+        );
         const relevantMemories = this.getRelevantDurableMemories(
           input.workspace.rootPath,
-          input.initialUserPrompt,
+          effectiveMemoryQuery,
           agentType
         );
         const appSettings = this.options.getAppSettings();
@@ -1129,76 +1148,126 @@ export class QueryLoop {
     agentType: string
   ): Promise<SessionMemorySnapshot | null> {
     if (messages.length === 0) {
-      return this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
+      return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
     }
 
     const latestSequenceNo = messages.at(-1)?.sequenceNo ?? 0;
-    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
-    if (
-      !force &&
-      existingMemory &&
-      latestSequenceNo - existingMemory.upToSequenceNo < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES
-    ) {
-      return existingMemory;
-    }
-    if (!force && messages.length < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES) {
-      return existingMemory;
+    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+
+    if (!force) {
+      if (existingMemory) {
+        if (latestSequenceNo <= existingMemory.upToSequenceNo) {
+          return existingMemory;
+        }
+        if (latestSequenceNo - existingMemory.upToSequenceNo < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES) {
+          return existingMemory;
+        }
+
+        const incrementalMessages = messages.filter((m) => m.sequenceNo > existingMemory.upToSequenceNo);
+        let incrementalToolCalls = 0;
+        let incrementalChars = 0;
+        for (const msg of incrementalMessages) {
+          if (msg.kind === "tool_use") {
+            incrementalToolCalls += 1;
+          }
+          const text = getTranscriptMessageText(msg);
+          if (text) {
+            incrementalChars += text.length;
+          }
+        }
+        const estimatedTokens = Math.ceil(incrementalChars / 4);
+        const isHighMessageDelta = incrementalMessages.length >= QueryLoop.SESSION_MEMORY_UPDATE_MAX_MESSAGES;
+        if (
+          !isHighMessageDelta &&
+          estimatedTokens < QueryLoop.SESSION_MEMORY_MIN_TOKEN_DELTA &&
+          incrementalToolCalls < QueryLoop.SESSION_MEMORY_MIN_TOOL_CALLS
+        ) {
+          return existingMemory;
+        }
+      } else if (messages.length < QueryLoop.SESSION_MEMORY_UPDATE_MIN_MESSAGES) {
+        return existingMemory;
+      }
     }
 
-    const repaired = repairTranscriptForRuntime({
-      sessionId: session.id,
-      messages
-    });
-    const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
-      issues: repaired.issues,
-      includeImages: false
-    });
+    const inFlightKey = `${workspace.id}::${session.id}`;
+    const running = this.sessionMemoryUpdateInFlight.get(inFlightKey);
+    if (running) {
+      if (!force) {
+        return running;
+      }
+      await running.catch(() => {});
+    }
 
-    let content: string | null = null;
-    const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.rootPath, {
-      scope: "project"
-    });
-    try {
-      const manifestNotes = this.getDurableMemoryManifestNotes(workspace.rootPath, agentType);
-      content = await this.options.modelGateway.generateText({
-        workspaceRoot: workspace.rootPath,
+    const updatePromise = (async () => {
+      const repaired = repairTranscriptForRuntime({
         sessionId: session.id,
-        purpose: "session_memory",
-        messages: [
-          ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
-          ...buildSessionMemoryUpdatePrompt({
-            session,
-            existingMemory,
-            projectMemoryManifest,
-            messages: normalized.messages,
-            upToSequenceNo: latestSequenceNo
-          })
-        ],
-        maxOutputTokens: Math.min(
-          2_048,
-          this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
-        )
+        messages
       });
-    } catch (error) {
-      this.options.logger.warn(
-        { err: error, sessionId: session.id },
-        "Session memory updater failed; falling back to local summary"
-      );
+      const normalized = normalizeTranscriptForModel(repaired.runtimeMessages, {
+        issues: repaired.issues,
+        includeImages: false
+      });
+
+      let content: string | null = null;
+      const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.rootPath, {
+        scope: "project"
+      });
+      try {
+        const manifestNotes = this.getDurableMemoryManifestNotes(workspace.rootPath, agentType);
+        content = await this.options.modelGateway.generateText({
+          workspaceRoot: workspace.rootPath,
+          sessionId: session.id,
+          purpose: "session_memory",
+          messages: [
+            ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
+            ...buildSessionMemoryUpdatePrompt({
+              session,
+              existingMemory,
+              projectMemoryManifest,
+              messages: normalized.messages,
+              upToSequenceNo: latestSequenceNo
+            })
+          ],
+          maxOutputTokens: Math.min(
+            2_048,
+            this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
+          )
+        });
+      } catch (error) {
+        this.options.logger.warn(
+          { err: error, sessionId: session.id },
+          "Session memory updater failed; falling back to local summary"
+        );
+      }
+
+      const memoryContent =
+        content?.trim() ||
+        deriveFallbackSessionMemory({
+          session,
+          messages,
+          existingMemory
+        });
+
+      const currentStored = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+      if (!force && currentStored && currentStored.upToSequenceNo > latestSequenceNo) {
+        return currentStored;
+      }
+
+      return this.options.sessionMemoryStore.writeMemory(workspace.rootPath, {
+        sessionId: session.id,
+        upToSequenceNo: latestSequenceNo,
+        content: memoryContent
+      });
+    })();
+
+    this.sessionMemoryUpdateInFlight.set(inFlightKey, updatePromise);
+    try {
+      return await updatePromise;
+    } finally {
+      if (this.sessionMemoryUpdateInFlight.get(inFlightKey) === updatePromise) {
+        this.sessionMemoryUpdateInFlight.delete(inFlightKey);
+      }
     }
-
-    const memoryContent =
-      content?.trim() ||
-      deriveFallbackSessionMemory({
-        session,
-        messages,
-        existingMemory
-      });
-
-    return this.options.sessionMemoryStore.writeMemory(workspace.id, {
-      sessionId: session.id,
-      upToSequenceNo: latestSequenceNo,
-      content: memoryContent
-    });
   }
 
   private evaluateTurn(input: EvaluateTurnInput): QueryLoopTurnEvaluation {
@@ -1814,8 +1883,9 @@ export class QueryLoop {
       );
     }
 
+    const surfacedMemories = this.collectSurfacedMemoryPaths(normalization.messages);
     if (relevantMemories.length > 0) {
-      notes.push(this.buildMemoryContextNote(relevantMemories));
+      notes.push(this.buildMemoryContextNote(relevantMemories, surfacedMemories));
     }
 
     if (skillDiscoveryNotes.length > 0) {
@@ -2210,20 +2280,22 @@ export class QueryLoop {
     }
 
     const seen = new Set<string>();
-    const merged = this.getDurableMemoryLocations(agentType)
-      .flatMap((location) => this.options.memoryStore.searchMemories(workspaceRoot, query, {
-        ...location,
-        limit: 3
-      }))
-      .filter((memory) => {
-        if (seen.has(memory.filePath)) {
+    const scoredList = this.getDurableMemoryLocations(agentType)
+      .flatMap((location) => {
+        return this.options.memoryStore.listMemories(workspaceRoot, location)
+          .map((topic) => ({ topic, score: scoreMemory(query, topic) }))
+          .filter((entry) => entry.score > 0);
+      })
+      .filter((entry) => {
+        if (seen.has(entry.topic.filePath)) {
           return false;
         }
-        seen.add(memory.filePath);
+        seen.add(entry.topic.filePath);
         return true;
       })
-      .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""));
-    return merged.slice(0, 5);
+      .sort((left, right) => right.score - left.score || (right.topic.updatedAt ?? "").localeCompare(left.topic.updatedAt ?? ""));
+
+    return scoredList.slice(0, 5).map((entry) => entry.topic);
   }
 
   private getSessionAgentDefinition(
@@ -2251,14 +2323,70 @@ export class QueryLoop {
     return agentDefinition?.agentType ?? this.getSessionAgentDefinition(rootPath, session)?.agentType ?? "general-purpose";
   }
 
-  private buildMemoryContextNote(memories: MemoryTopic[]): string {
+  private resolveEffectiveMemoryQuery(
+    messages: import("../planning/prompt.ts").QueryProtocolMessage[],
+    fallbackQuery: string
+  ): string {
+    let latestUserText = "";
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (msg.role === "user") {
+        const text = getQueryProtocolMessageText(msg).trim();
+        if (text) {
+          latestUserText = text;
+          break;
+        }
+      }
+    }
+
+    const rawQuery = (latestUserText || fallbackQuery).trim();
+    return rawQuery.slice(0, 300).trim() || fallbackQuery;
+  }
+
+  private collectSurfacedMemoryPaths(messages: import("../planning/prompt.ts").QueryProtocolMessage[]): Set<string> {
+    const surfaced = new Set<string>();
+    for (const msg of messages) {
+      if (msg.role === "assistant" && Array.isArray(msg.tool_calls)) {
+        for (const call of msg.tool_calls) {
+          const name = call.function?.name;
+          const rawArgs = call.function?.arguments;
+          if (name === "MemoryRead" && rawArgs) {
+            try {
+              const parsed = JSON.parse(rawArgs) as { slug?: string };
+              if (parsed.slug) {
+                surfaced.add(parsed.slug.toLowerCase());
+              }
+            } catch {}
+          } else if ((name === "Read" || name === "Edit" || name === "Write") && rawArgs) {
+            try {
+              const parsed = JSON.parse(rawArgs) as { file_path?: string };
+              if (parsed.file_path && parsed.file_path.toLowerCase().endsWith(".md")) {
+                surfaced.add(parsed.file_path.toLowerCase());
+                surfaced.add(path.basename(parsed.file_path, ".md").toLowerCase());
+              }
+            } catch {}
+          }
+        }
+      }
+    }
+    return surfaced;
+  }
+
+  private buildMemoryContextNote(
+    memories: MemoryTopic[],
+    surfacedSlugsOrPaths: Set<string> = new Set()
+  ): string {
     const sections = memories.map((memory) => {
       const content = memory.content.length > 2_000
         ? `${memory.content.slice(0, 2_000).trim()}...`
         : memory.content;
       const scope = memory.scope === "agent" ? `agent:${memory.agentType}` : memory.scope;
+      const isAlreadySurfaced =
+        surfacedSlugsOrPaths.has(memory.slug.toLowerCase()) ||
+        surfacedSlugsOrPaths.has(memory.filePath.toLowerCase());
+      const consultNote = isAlreadySurfaced ? " [already consulted in conversation]" : "";
       return [
-        `## ${memory.title}`,
+        `## ${memory.title}${consultNote}`,
         `scope: ${scope}`,
         `type: ${memory.type}`,
         `slug: ${memory.slug}`,

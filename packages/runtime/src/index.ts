@@ -1052,6 +1052,17 @@ export class PaopaoRuntime {
       input.upToSequenceNo
     );
 
+    this.memoryExtractionCursorStore.truncateCursor(
+      workspaceRoot,
+      input.sessionId,
+      input.upToSequenceNo
+    );
+    this.sessionMemoryStore.truncateMemory(
+      workspaceRoot,
+      input.sessionId,
+      input.upToSequenceNo
+    );
+
     const lastMsg = keptMessages[keptMessages.length - 1];
     this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
       lastMessageAt: lastMsg?.createdAt ?? session.createdAt,
@@ -2619,7 +2630,7 @@ export class PaopaoRuntime {
       status: failed ? "failed" : "completed",
       handoff
     });
-    if (memoryExtraction && !failed) {
+    if (memoryExtraction && !failed && !cancelled && !requiresAction) {
       this.memoryExtractionCursorStore.setCursor(
         input.workspace.rootPath,
         memoryExtraction.sourceSessionId,
