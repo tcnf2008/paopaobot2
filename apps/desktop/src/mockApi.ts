@@ -131,6 +131,14 @@ export const createMockApi = (): DesktopApi => {
     reloadSkills: async (_input: ReloadSkillsInput = {}) => mockAppState,
     importSkill: async (_input: ImportSkillInput) => mockAppState,
     exportSkill: async (_input: ExportSkillInput) => mockAppState,
+    openExternalPath: async () => {},
+    openInstructionsFile: async () => {},
+    readCustomInstructionsPreview: async () => ({
+      content: "# Mock Instructions",
+      effectivePath: "/mock/.paopao/AGENTS.md",
+      exists: true,
+      characterCount: 19
+    }),
     onRuntimeEvent: (listener) => {
       listeners.push(listener);
       return () => {

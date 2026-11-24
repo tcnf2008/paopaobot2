@@ -35,6 +35,7 @@ import {
   buildSessionMemoryUpdatePrompt,
   deriveFallbackSessionMemory
 } from "../planning/sessionMemoryPrompt.ts";
+import { CustomInstructionsManager } from "../planning/CustomInstructionsManager.ts";
 import { SessionStore } from "../persistence/SessionStore.ts";
 import { TaskStore } from "../persistence/TaskStore.ts";
 import { TranscriptStore } from "../persistence/TranscriptStore.ts";
@@ -94,6 +95,7 @@ type QueryLoopOptions = {
   subagentStore: SubagentStore;
   logger: Logger;
   getAppSettings: () => AppSettings;
+  customInstructionsManager?: CustomInstructionsManager;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
     workspaceId: string,
@@ -437,7 +439,11 @@ export class QueryLoop {
 
   private readonly toolPipeline: ToolExecutionPipeline;
 
+  private readonly customInstructionsManager: CustomInstructionsManager;
+
   constructor(private readonly options: QueryLoopOptions) {
+    this.customInstructionsManager =
+      options.customInstructionsManager ?? new CustomInstructionsManager();
     this.toolPipeline = new ToolExecutionPipeline({
       logger: options.logger.child({ component: "tool-pipeline" }),
       getAppSettings: options.getAppSettings,
@@ -632,6 +638,7 @@ export class QueryLoop {
           agentType
         );
         const appSettings = this.options.getAppSettings();
+        const customInstructions = this.customInstructionsManager.loadInstructions();
         const sessionWorkingDirectories = this.options.getSessionWorkingDirectories({
           workspaceRoot: input.workspace.id,
           sessionId: refreshedSession.id,
@@ -655,6 +662,7 @@ export class QueryLoop {
           transcriptMessages: normalizedTranscript.messages,
           compaction: refreshedCompaction,
           agentDefinition,
+          customInstructions,
           contextNotes: [
             ...this.buildContextNotes(
               refreshedSession,

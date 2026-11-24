@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AppAccessPermission, AppSettings } from "@paopao/shared";
+import type { AppAccessPermission, AppSettings, CustomInstructionsPreviewSnapshot } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
 
 type SettingsPanelProps = {
@@ -115,6 +115,38 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
     String(settings.maxToolIterations),
     String(settings.isTaskPanelCollapsed)
   ].join("\u0000");
+
+  const [preview, setPreview] = useState<CustomInstructionsPreviewSnapshot | null>(null);
+
+  const refreshPreview = async () => {
+    try {
+      const result = await window.paopao.readCustomInstructionsPreview();
+      setPreview(result);
+    } catch {
+      setPreview(null);
+    }
+  };
+
+  useEffect(() => {
+    void refreshPreview();
+
+    const handleFocus = () => {
+      void refreshPreview();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, []);
+
+  const handleOpenExternal = async () => {
+    try {
+      await window.paopao.openInstructionsFile();
+      await refreshPreview();
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -306,6 +338,117 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
                 </label>
               );
             })}
+          </div>
+        </div>
+
+        <div className="settings-section">
+          <div className="settings-section-header">
+            <div>
+              <div className="section-label">指令与偏好</div>
+              <h3>全局自定义指令</h3>
+            </div>
+            <span
+              className={`settings-badge ${
+                preview?.exists &&
+                preview.content.trim() &&
+                !preview.content.includes("PaoPao Agent 的全局指导原则（~/.paopao/AGENTS.md）")
+                  ? "active"
+                  : ""
+              }`}
+            >
+              {!preview?.exists
+                ? "未创建"
+                : !preview.content.trim()
+                  ? "文件为空"
+                  : preview.content.includes("PaoPao Agent 的全局指导原则（~/.paopao/AGENTS.md）")
+                    ? "待编辑 (仅模板)"
+                    : "已生效"}
+            </span>
+          </div>
+          <p className="settings-section-copy">
+            为所有会话注入全局统一的工作准则、角色设定与开发约定（类似 GEMINI.md / CLAUDE.md）。
+          </p>
+
+          <div style={{ marginTop: "16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+                padding: "14px 16px",
+                borderRadius: "14px",
+                background: "rgba(9, 14, 28, 0.7)",
+                border: "1px solid rgba(148, 163, 184, 0.16)"
+              }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <span style={{ fontSize: "11px", color: "#8fa3c7", letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                  规则文件路径
+                </span>
+                <code style={{ color: "#f8fafc", fontSize: "13px", fontWeight: 500 }}>
+                  ~/.paopao/AGENTS.md
+                </code>
+              </div>
+              <button
+                type="button"
+                className="text-button"
+                style={{
+                  height: "36px",
+                  padding: "0 16px",
+                  border: "1px solid rgba(148, 163, 184, 0.25)",
+                  borderRadius: "10px",
+                  background: "rgba(15, 23, 42, 0.8)",
+                  color: "#38bdf8",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                  fontWeight: 500
+                }}
+                onClick={handleOpenExternal}
+              >
+                {preview?.exists ? "在外部编辑器中编辑" : "创建并打开文件"}
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: "11px",
+                color: "#64748b"
+              }}
+            >
+              <span>
+                {preview?.exists && preview.content.trim()
+                  ? `行数: ${preview.content.split("\n").length} | 字符数: ${preview.characterCount} | 预估消耗 ~${Math.ceil(preview.characterCount / 3.5)} tokens`
+                  : "提示：只要该文件存在且包含有效内容，Agent 将在每轮会话中自动遵循；若清空或删除则不注入任何额外指令。"}
+              </span>
+            </div>
+
+            {preview?.exists && preview.content.trim() ? (
+              <div className="settings-field">
+                <span className="settings-field-label">当前规则预览</span>
+                <div
+                  style={{
+                    maxHeight: "150px",
+                    overflowY: "auto",
+                    background: "rgba(0, 0, 0, 0.4)",
+                    border: "1px solid rgba(148, 163, 184, 0.14)",
+                    borderRadius: "12px",
+                    padding: "10px 14px",
+                    fontSize: "12px",
+                    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                    color: "#cbd5e1",
+                    whiteSpace: "pre-wrap",
+                    lineHeight: 1.5
+                  }}
+                >
+                  {preview.content}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
 

@@ -55,6 +55,15 @@ const api: DesktopApi = {
   updateAppSettings(input) {
     return ipcRenderer.invoke("paopao:app-settings-update", input);
   },
+  openExternalPath(filePath: string) {
+    return ipcRenderer.invoke("paopao:shell:open-path", filePath);
+  },
+  openInstructionsFile() {
+    return ipcRenderer.invoke("paopao:shell:open-instructions");
+  },
+  readCustomInstructionsPreview() {
+    return ipcRenderer.invoke("paopao:instructions-preview-get");
+  },
   sendMessage(input: SendMessageInput) {
     return ipcRenderer.invoke("paopao:chat-send-message", input);
   },

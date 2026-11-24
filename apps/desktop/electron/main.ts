@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, protocol, shell } from "electron";
@@ -380,6 +381,37 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:app-settings-update", (input: Partial<AppSettings>) => {
     return runtime.updateAppSettings(input);
+  });
+
+  handleIpc("paopao:shell:open-path", async (targetPath: string) => {
+    if (targetPath && typeof targetPath === "string") {
+      try {
+        let resolved = targetPath.trim();
+        if (resolved === "~" || resolved.startsWith(`~${path.sep}`) || resolved.startsWith("~/")) {
+          resolved = path.join(os.homedir(), resolved.slice(1).replace(/^[/\\]/, ""));
+        }
+        if (fs.existsSync(resolved)) {
+          await shell.openPath(resolved);
+        }
+      } catch (error) {
+        logger.warn({ err: error, targetPath }, "Failed to open path");
+      }
+    }
+  });
+
+  handleIpc("paopao:shell:open-instructions", async () => {
+    try {
+      const targetPath = runtime.ensureCustomInstructionsFile();
+      if (fs.existsSync(targetPath)) {
+        await shell.openPath(targetPath);
+      }
+    } catch (error) {
+      logger.warn({ err: error }, "Failed to open instructions file in external editor");
+    }
+  });
+
+  handleIpc("paopao:instructions-preview-get", () => {
+    return runtime.readCustomInstructionsPreview();
   });
 
   handleIpc("paopao:chat-send-message", (input: SendMessageInput) => {

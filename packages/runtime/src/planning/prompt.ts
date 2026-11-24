@@ -527,6 +527,20 @@ function buildDelegatedAgentOverlay(agentDefinition: AgentDefinition): string {
   return sections.join("\n\n");
 }
 
+function buildCustomInstructionsOverlay(content?: string | null): string | null {
+  if (!content || !content.trim()) {
+    return null;
+  }
+  return [
+    "# 用户全局自定义指令 (User Global Instructions)",
+    "以下是用户设定的全局工作原则、编码规范与工作偏好。在不违反上述安全边界和工具协议的前提下，你必须严格遵循：",
+    "",
+    "<USER_CUSTOM_INSTRUCTIONS>",
+    content.trim(),
+    "</USER_CUSTOM_INSTRUCTIONS>"
+  ].join("\n");
+}
+
 function buildQuerySystemPrompt(
   toolNames: string[],
   workspaceRoot: string,
@@ -539,7 +553,8 @@ function buildQuerySystemPrompt(
   session: Pick<SessionSnapshot, "kind" | "title">,
   activeTask: TaskSnapshot | null,
   agentDefinition: AgentDefinition | null,
-  workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>
+  workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>,
+  customInstructions?: string | null
 ): string {
   const sections = [
     buildBaseSystemPrompt(),
@@ -547,6 +562,7 @@ function buildQuerySystemPrompt(
     buildCommunicationContractOverlay(),
     buildActionCareOverlay(),
     buildPromptInjectionOverlay(),
+    buildCustomInstructionsOverlay(customInstructions),
     buildRuntimeContractOverlay({
       toolNames,
       workspaceRoot,
@@ -612,6 +628,7 @@ export function buildQueryTurnPrompt(input: {
   compaction: SessionCompactionSnapshot | null;
   contextNotes?: string[];
   agentDefinition?: AgentDefinition | null;
+  customInstructions?: string | null;
 }): QueryTurnPrompt {
   const allowedToolNames =
     input.session.kind === "sidechain" && input.agentDefinition
@@ -631,7 +648,8 @@ export function buildQueryTurnPrompt(input: {
     input.session,
     input.activeTask,
     input.agentDefinition ?? null,
-    input.workspaceFolders
+    input.workspaceFolders,
+    input.customInstructions
   );
   const queryMessages: QueryProtocolMessage[] = [
     {

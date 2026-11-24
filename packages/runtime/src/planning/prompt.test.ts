@@ -278,6 +278,27 @@ test("sidechain prompt includes delegated agent output contract", () => {
   assert.match(prompt.systemPrompt, /关键文件或代码路径/);
 });
 
+test("prompt includes custom instructions when provided", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "Custom instructions session"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: [],
+    customInstructions: "您是一位精通软件架构设计和 Agent 的 CTO。"
+  });
+
+  assert.match(prompt.systemPrompt, /# 用户全局自定义指令 \(User Global Instructions\)/);
+  assert.match(prompt.systemPrompt, /<USER_CUSTOM_INSTRUCTIONS>/);
+  assert.match(prompt.systemPrompt, /您是一位精通软件架构设计和 Agent 的 CTO。/);
+});
+
 test("compaction and session memory prompts preserve material web sources", () => {
   const compactMessages = buildCompactSummaryPrompt({
     messages: createTranscriptMessages(),

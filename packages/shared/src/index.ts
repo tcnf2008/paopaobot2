@@ -220,6 +220,13 @@ export type AppSettings = {
   isTaskPanelCollapsed: boolean;
 };
 
+export type CustomInstructionsPreviewSnapshot = {
+  content: string;
+  effectivePath: string;
+  exists: boolean;
+  characterCount: number;
+};
+
 export function isAppSettingsConfigured(settings: AppSettings): boolean {
   return (
     settings.llmBaseUrl.trim().length > 0 &&
@@ -974,6 +981,9 @@ export interface DesktopApi {
   importSkill(input: ImportSkillInput): Promise<AppStateSnapshot>;
   exportSkill(input: ExportSkillInput): Promise<AppStateSnapshot>;
   listWorkspaceDirectory(input: ListWorkspaceDirectoryInput): Promise<ListWorkspaceDirectoryResult>;
+  openExternalPath(filePath: string): Promise<void>;
+  openInstructionsFile(): Promise<void>;
+  readCustomInstructionsPreview(): Promise<CustomInstructionsPreviewSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

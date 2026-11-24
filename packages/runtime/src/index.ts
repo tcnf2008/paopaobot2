@@ -9,6 +9,7 @@ import { config as loadDotenv } from "dotenv";
 import type {
   AttachmentAssetSnapshot,
   AppSettings,
+  CustomInstructionsPreviewSnapshot,
   AppStateSnapshot,
   AddWorkspaceFoldersInput,
   CreateWorkspaceInput,
@@ -79,6 +80,7 @@ import { SessionMemoryStore } from "./persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "./persistence/MemoryStore.ts";
 import { AutomationStore } from "./persistence/AutomationStore.ts";
 import { AppSettingsStore } from "./persistence/AppSettingsStore.ts";
+import { CustomInstructionsManager } from "./planning/CustomInstructionsManager.ts";
 import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts";
 import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { MemoryConsolidationPipeline } from "./memory/MemoryConsolidationPipeline.ts";
@@ -209,6 +211,8 @@ export class PaopaoRuntime {
 
   private readonly appSettingsStore: AppSettingsStore;
 
+  private readonly customInstructionsManager: CustomInstructionsManager;
+
   private readonly workspaceRegistryStore: WorkspaceRegistryStore;
 
   private readonly automationStore: AutomationStore;
@@ -248,6 +252,9 @@ export class PaopaoRuntime {
     fs.mkdirSync(path.join(this.dataRoot, "workspaces"), { recursive: true });
     this.appSettingsStore = new AppSettingsStore({
       path: resolveAppSettingsPath(options)
+    });
+    this.customInstructionsManager = new CustomInstructionsManager({
+      defaultDir: this.dataRoot
     });
 
     this.logger = createAppLogger({
@@ -386,6 +393,7 @@ export class PaopaoRuntime {
       subagentStore: this.subagentStore,
       logger: this.logger.child({ component: "query-loop" }),
       getAppSettings: () => this.getAppSettings(),
+      customInstructionsManager: this.customInstructionsManager,
       onSessionUpdated: (workspaceId, session) => {
         this.upsertCachedSession(workspaceId, session);
         this.emitEvent({
@@ -1305,6 +1313,14 @@ export class PaopaoRuntime {
 
   updateAppSettings(input: Partial<AppSettings>): AppSettings {
     return this.appSettingsStore.write(input);
+  }
+
+  readCustomInstructionsPreview(): CustomInstructionsPreviewSnapshot {
+    return this.customInstructionsManager.getPreview();
+  }
+
+  ensureCustomInstructionsFile(): string {
+    return this.customInstructionsManager.ensureInstructionsFile();
   }
 
   createAutomation(input: CreateAutomationInput): AutomationSnapshot {
