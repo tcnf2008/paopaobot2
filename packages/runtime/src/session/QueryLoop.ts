@@ -1059,8 +1059,10 @@ export class QueryLoop {
       session,
       messagesToCompact,
       true,
-      agentType
+      agentType,
+      signal
     );
+    signal?.throwIfAborted();
     const summaryText = await this.generateCompactionSummary(
       workspace.rootPath,
       session.id,
@@ -1072,6 +1074,7 @@ export class QueryLoop {
       agentType,
       signal
     );
+    signal?.throwIfAborted();
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
@@ -1183,6 +1186,9 @@ export class QueryLoop {
         return generatedSummary.trim();
       }
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
       this.options.logger.warn(
         { err: error, sessionId: existingCompaction?.sessionId ?? messagesToCompact[0]?.sessionId ?? null },
         "Compaction summarizer failed; falling back to local summary"
@@ -1197,7 +1203,8 @@ export class QueryLoop {
     session: SessionSnapshot,
     messages: TranscriptMessageSnapshot[],
     force: boolean,
-    agentType: string
+    agentType: string,
+    signal?: AbortSignal
   ): Promise<SessionMemorySnapshot | null> {
     if (messages.length === 0) {
       return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
@@ -1285,9 +1292,13 @@ export class QueryLoop {
             2_048,
             this.options.modelGateway.getContextBudget({ modelId: session.modelId ?? null })
               .compactSummaryMaxTokens
-          )
+          ),
+          signal
         });
       } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
         this.options.logger.warn(
           { err: error, sessionId: session.id },
           "Session memory updater failed; falling back to local summary"
@@ -1386,7 +1397,9 @@ export class QueryLoop {
     }
 
     const looksBlocked =
-      /need more|need a more specific|clarify|which file|which path|please provide|cannot continue/i.test(
+      assistantText.length <= 400 &&
+      !/```/.test(assistantText) &&
+      /(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
         assistantText
       );
     const thinkingBlocks = this.extractTranscriptThinkingBlocks(input.decision);

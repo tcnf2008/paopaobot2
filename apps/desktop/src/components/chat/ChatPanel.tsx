@@ -482,10 +482,23 @@ function isThoughtProcessMessage(message: TranscriptMessageSnapshot): boolean {
   return message.kind === "summary" || message.role === "system";
 }
 
-function buildPendingToolEntry(toolUse: TranscriptMessageSnapshot): ProcessEntry {
+function buildPendingToolEntry(
+  toolUse: TranscriptMessageSnapshot,
+  isTurnRunning: boolean
+): ProcessEntry {
   const toolName = getToolName(toolUse);
   const target = getToolTarget(toolUse, null);
   const inputSummary = getInputSummary(toolUse);
+
+  if (!isTurnRunning) {
+    return createActivityEntry(
+      toolUse.id,
+      toolName ? `已中断 ${toolName}` : "已中断操作",
+      target ?? (inputSummary ? compactText(inputSummary, 90) : null),
+      "neutral",
+      toolUse.createdAt
+    );
+  }
 
   if (toolName === "Edit") {
     return createActivityEntry(
@@ -739,7 +752,10 @@ function appendExplorationAggregate(
   };
 }
 
-function buildExplorationEntry(aggregate: ExplorationAggregate): ProcessEntry {
+function buildExplorationEntry(
+  aggregate: ExplorationAggregate,
+  isTurnRunning: boolean
+): ProcessEntry {
   const parts: string[] = [];
 
   if (aggregate.filesRead > 0) {
@@ -764,16 +780,26 @@ function buildExplorationEntry(aggregate: ExplorationAggregate): ProcessEntry {
     parts.push(`检查 ${aggregate.tasksChecked} 个任务`);
   }
 
+  const isRunningEntry = aggregate.tone === "running" && isTurnRunning;
+  const title = isRunningEntry
+    ? "正在探索"
+    : aggregate.tone === "running"
+      ? "已中断探索"
+      : "已完成探索";
+
   return createActivityEntry(
     aggregate.key,
-    aggregate.tone === "running" ? "正在探索" : "已完成探索",
+    title,
     parts.join("，") || aggregate.hint,
-    aggregate.tone,
+    isRunningEntry ? "running" : "neutral",
     aggregate.lastCreatedAt
   );
 }
 
-function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): ProcessEntry[] {
+function buildProcessEntries(
+  processMessages: TranscriptMessageSnapshot[],
+  isTurnRunning: boolean
+): ProcessEntry[] {
   const entries: ProcessEntry[] = [];
   const pendingToolUses = new Map<string, TranscriptMessageSnapshot>();
   const pendingToolUseOrder: TranscriptMessageSnapshot[] = [];
@@ -783,7 +809,7 @@ function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): Proc
     if (!explorationAggregate) {
       return;
     }
-    entries.push(buildExplorationEntry(explorationAggregate));
+    entries.push(buildExplorationEntry(explorationAggregate, isTurnRunning));
     explorationAggregate = null;
   };
 
@@ -801,7 +827,7 @@ function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): Proc
         pendingToolUseOrder.push(message);
       } else {
         flushExplorationAggregate();
-        entries.push(buildPendingToolEntry(message));
+        entries.push(buildPendingToolEntry(message, isTurnRunning));
       }
       continue;
     }
@@ -843,7 +869,7 @@ function buildProcessEntries(processMessages: TranscriptMessageSnapshot[]): Proc
     }
 
     flushExplorationAggregate();
-    entries.push(buildPendingToolEntry(toolUse));
+    entries.push(buildPendingToolEntry(toolUse, isTurnRunning));
   }
 
   flushExplorationAggregate();
@@ -1072,6 +1098,7 @@ const MessageCard = React.memo(function MessageCard({
   onEditResend,
   onRegenerate,
   onSelectSubagentSession,
+  actionsDisabled = false,
   options
 }: {
   message: TranscriptMessageSnapshot;
@@ -1080,6 +1107,7 @@ const MessageCard = React.memo(function MessageCard({
   onEditResend?: (message: TranscriptMessageSnapshot) => void;
   onRegenerate?: (message: TranscriptMessageSnapshot) => void;
   onSelectSubagentSession?: (sessionId: string) => void;
+  actionsDisabled?: boolean;
   options?: {
     className?: string;
   };
@@ -1185,8 +1213,9 @@ const MessageCard = React.memo(function MessageCard({
           <button
             type="button"
             className="message-copy-button"
+            disabled={actionsDisabled}
             onClick={() => onEditResend(message)}
-            title="撤回至此并重新编辑发送"
+            title={actionsDisabled ? "会话执行中，暂不可编辑重发" : "撤回至此并重新编辑发送"}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
@@ -1199,8 +1228,9 @@ const MessageCard = React.memo(function MessageCard({
           <button
             type="button"
             className="message-copy-button"
+            disabled={actionsDisabled}
             onClick={() => onRegenerate(message)}
-            title="重新生成当前回答"
+            title={actionsDisabled ? "会话执行中，暂不可重新生成" : "重新生成当前回答"}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polyline points="1 4 1 10 7 10" />
@@ -1236,10 +1266,16 @@ function formatSessionStatus(status: string | null | undefined): string {
       return "请求模型中";
     case "executing_tool":
       return "执行工具中";
+    case "waiting_user":
+      return "等待输入";
+    case "requires_action":
+      return "需要确认";
     case "compacting":
       return "整理上下文中";
     case "retrying":
       return "重试中";
+    case "error":
+      return "执行异常";
     case "running":
       return "运行中";
     default:
@@ -1316,24 +1352,32 @@ export function ChatPanel({
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
   const [hasUnseenUpdates, setHasUnseenUpdates] = useState(false);
   const [copiedSessionId, setCopiedSessionId] = useState<string | null>(null);
+  const [isTruncating, setIsTruncating] = useState(false);
 
-  const handleEditResend = (targetMessage: TranscriptMessageSnapshot) => {
-    if (!workspaceId || !session?.id) return;
+  const handleEditResend = async (targetMessage: TranscriptMessageSnapshot) => {
+    if (!workspaceId || !session?.id || disabled || isTruncating) return;
     const targetSequenceNo = targetMessage.sequenceNo - 1;
-    void actions.truncateSessionAndRetry(workspaceId, session.id, targetSequenceNo).catch(() => {});
-    window.dispatchEvent(
-      new CustomEvent("paopao:fill-composer", {
-        detail: {
-          text: targetMessage.contentText,
-          attachments: targetMessage.attachments ?? []
-        }
-      })
-    );
-    toast.success("已撤回后续消息并已回填输入框，请修改后重发");
+    setIsTruncating(true);
+    try {
+      await actions.truncateSessionAndRetry(workspaceId, session.id, targetSequenceNo);
+      window.dispatchEvent(
+        new CustomEvent("paopao:fill-composer", {
+          detail: {
+            text: targetMessage.contentText,
+            attachments: targetMessage.attachments ?? []
+          }
+        })
+      );
+      toast.success("已撤回后续消息并已回填输入框，请修改后重发");
+    } catch {
+      // Error toast is already surfaced by paopaoStore.
+    } finally {
+      setIsTruncating(false);
+    }
   };
 
-  const handleRegenerate = (targetMessage: TranscriptMessageSnapshot) => {
-    if (!workspaceId || !session?.id) return;
+  const handleRegenerate = async (targetMessage: TranscriptMessageSnapshot) => {
+    if (!workspaceId || !session?.id || disabled || isTruncating) return;
     const messageIndex = messages.findIndex((m) => m.id === targetMessage.id);
     const priorMessages = messageIndex !== -1 ? messages.slice(0, messageIndex) : messages;
     const userMsg = [...priorMessages].reverse().find((m) => m.role === "user");
@@ -1349,16 +1393,21 @@ export function ChatPanel({
         originalName: att.originalName || att.name,
         mimeType: att.mimeType
       }));
-    void actions
-      .truncateSessionAndRetry(
+    setIsTruncating(true);
+    try {
+      await actions.truncateSessionAndRetry(
         workspaceId,
         session.id,
         userMsg.sequenceNo - 1,
         userMsg.contentText,
         attachments.length > 0 ? attachments : undefined
-      )
-      .catch(() => {});
-    toast.success("正在重新生成当前轮次回复...");
+      );
+      toast.success("正在重新生成当前轮次回复...");
+    } catch {
+      // Error toast is already surfaced by paopaoStore.
+    } finally {
+      setIsTruncating(false);
+    }
   };
 
   const renderItems = useMemo<PreparedRenderItem[]>(() => {
@@ -1366,7 +1415,7 @@ export function ChatPanel({
       item.type === "turn"
         ? {
             ...item,
-            processEntries: buildProcessEntries(item.processMessages)
+            processEntries: buildProcessEntries(item.processMessages, item.isRunning)
           }
         : item
     );
@@ -1550,6 +1599,7 @@ export function ChatPanel({
   }, [
     messages,
     streamingText,
+    streamingThought,
     streamingToolName,
     streamingToolArguments,
     isStreaming,
@@ -1605,32 +1655,44 @@ export function ChatPanel({
     }
   }
 
+  const hasActiveRunningTurn = useMemo(
+    () => renderItems.some((item) => item.type === "turn" && item.isRunning),
+    [renderItems]
+  );
+
   function renderListItemContent(listItem: RenderListItem): React.ReactNode {
     if (listItem.type === "streaming") {
+      const showStreamingHeader = !hasActiveRunningTurn;
+      const showStreamingToolLine = Boolean(streamingToolName || streamingToolArguments);
+
       return (
         <section className="message-turn">
-          <div className="execution-shell">
-            <div className="execution-divider">
-              <span>处理中</span>
-            </div>
+          {showStreamingHeader || showStreamingToolLine ? (
+            <div className="execution-shell">
+              {showStreamingHeader ? (
+                <div className="execution-divider">
+                  <span>处理中</span>
+                </div>
+              ) : null}
 
-            <div className="execution-steps">
-              {streamingToolName || streamingToolArguments ? (
-                <article className="execution-process-line execution-process-line-activity execution-process-line-running">
-                  <div className="execution-process-text">
-                    <span className="live-pulse-indicator" />
-                    {normalizeProcessText(
-                      streamingToolArguments
-                        ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
-                        : streamingToolName
-                          ? `正在准备 ${streamingToolName}`
-                          : "正在准备工具调用"
-                    )}
-                  </div>
-                </article>
+              {showStreamingToolLine ? (
+                <div className="execution-steps">
+                  <article className="execution-process-line execution-process-line-activity execution-process-line-running">
+                    <div className="execution-process-text">
+                      <span className="live-pulse-indicator" />
+                      {normalizeProcessText(
+                        streamingToolArguments
+                          ? `${streamingToolName ? `正在准备 ${streamingToolName}` : "正在准备工具调用"}：${compactText(streamingToolArguments, 120)}`
+                          : streamingToolName
+                            ? `正在准备 ${streamingToolName}`
+                            : "正在准备工具调用"
+                      )}
+                    </div>
+                  </article>
+                </div>
               ) : null}
             </div>
-          </div>
+          ) : null}
 
           {streamingThought ? (
             <div style={{ marginBottom: "8px" }}>
@@ -1652,8 +1714,9 @@ export function ChatPanel({
       return (
         <MessageCard
           message={item.message}
-          onEditResend={handleEditResend}
-          onRegenerate={handleRegenerate}
+          actionsDisabled={disabled || isTruncating}
+          onEditResend={(msg) => void handleEditResend(msg)}
+          onRegenerate={(msg) => void handleRegenerate(msg)}
           onSelectSubagentSession={(childId) => {
             if (workspaceId) {
               void actions.selectSession(workspaceId, childId);
@@ -1814,8 +1877,9 @@ export function ChatPanel({
         {displayedFinalMessage ? (
           <MessageCard
             message={displayedFinalMessage}
-            onEditResend={handleEditResend}
-            onRegenerate={handleRegenerate}
+            actionsDisabled={disabled || isTruncating}
+            onEditResend={(msg) => void handleEditResend(msg)}
+            onRegenerate={(msg) => void handleRegenerate(msg)}
             onSelectSubagentSession={(childId) => {
             if (workspaceId) {
               void actions.selectSession(workspaceId, childId);
@@ -2011,6 +2075,17 @@ export function ChatPanel({
           />
         }
         onSend={actions.sendMessage}
+        onSlashAction={(commandId) => {
+          if (commandId === "clear") {
+            if (workspaceId) {
+              void actions.createSession(workspaceId);
+            }
+            return;
+          }
+          if (commandId === "help") {
+            toast.info("可用指令：/clear 新建会话；/plan、/review、/compact 可作为提示词前缀发送；键入 @ 可引用文件或技能。");
+          }
+        }}
         onCancel={
           canCancelSession && workspaceId && session
             ? () => actions.cancelSession(workspaceId, session.id)

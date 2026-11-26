@@ -179,8 +179,11 @@ function applyStreamDeltaToState(
   }
 
   return {
-    ...current,
-    isStreaming: false
+    isStreaming: false,
+    text: "",
+    thought: "",
+    toolName: null,
+    toolArguments: ""
   };
 }
 
@@ -257,6 +260,8 @@ class PaopaoStore {
   private runtimeSubscriptionStarted = false;
 
   private runtimeUnsubscribe: (() => void) | null = null;
+
+  private sessionSwitchRequestSeq = 0;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -400,8 +405,8 @@ class PaopaoStore {
 
       if (event.eventType === "session.updated") {
         const sidebar = updateSidebarSessionItem(current.sidebar, event.workspaceId, event.payload.session);
-        const nextSession =
-          event.payload.session.id === current.session?.id ? event.payload.session : current.session;
+        const isCurrentSession = event.payload.session.id === current.session?.id;
+        const nextSession = isCurrentSession ? event.payload.session : current.session;
         const nextSessions =
           event.workspaceId === current.workspace?.id
             ? current.sessions
@@ -409,12 +414,21 @@ class PaopaoStore {
                 .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
             : current.sessions;
 
-        return {
+        const nextState: PaopaoState = {
           ...current,
           sidebar,
           session: nextSession,
           sessions: nextSessions
         };
+
+        if (
+          isCurrentSession &&
+          ["idle", "waiting_user", "requires_action", "error"].includes(event.payload.session.status)
+        ) {
+          return this.resetStreamingState(nextState);
+        }
+
+        return nextState;
       }
 
       if (event.eventType === "session.selected") {
@@ -422,6 +436,7 @@ class PaopaoStore {
           return current;
         }
 
+        this.sessionSwitchRequestSeq += 1;
         return this.resetStreamingState({
           ...current,
           session: event.payload.session,
@@ -557,6 +572,7 @@ class PaopaoStore {
 
   readonly actions = {
     openWorkspace: async (rootPath?: string): Promise<void> => {
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setState((current) => ({
         ...current,
         busyLabel: "Opening workspace...",
@@ -565,6 +581,9 @@ class PaopaoStore {
 
       try {
         const result = await window.paopao.openWorkspace(rootPath);
+        if (requestSeq !== this.sessionSwitchRequestSeq) {
+          return;
+        }
         if (result) {
           this.hydrateAppState(result);
         } else {
@@ -574,6 +593,9 @@ class PaopaoStore {
           }));
         }
       } catch (error) {
+        if (requestSeq !== this.sessionSwitchRequestSeq) {
+          return;
+        }
         this.setState((current) => ({
           ...current,
           busyLabel: null,
@@ -582,12 +604,17 @@ class PaopaoStore {
       }
     },
     createWorkspace: async (input: CreateWorkspaceInput = {}): Promise<void> => {
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setError(null);
       try {
         const result = await window.paopao.createWorkspace(input);
-        this.hydrateAppState(result);
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.hydrateAppState(result);
+        }
       } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to create workspace.");
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.setError(error instanceof Error ? error.message : "Failed to create workspace.");
+        }
       }
     },
     addWorkspaceFolders: async (workspaceId: string, folderPaths: string[] = []): Promise<void> => {
@@ -656,6 +683,7 @@ class PaopaoStore {
         });
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to send message.");
+        throw error;
       }
     },
     openAttachment: async (input: { workspaceId: string; sessionId: string; assetId: string }): Promise<void> => {
@@ -682,18 +710,24 @@ class PaopaoStore {
         return;
       }
 
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setError(null);
 
       try {
         const result = await window.paopao.createSession({
           workspaceId: targetWorkspaceId
         });
-        this.hydrateAppState(result);
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.hydrateAppState(result);
+        }
       } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to create session.");
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.setError(error instanceof Error ? error.message : "Failed to create session.");
+        }
       }
     },
     selectSession: async (workspaceId: string, sessionId: string): Promise<void> => {
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setError(null);
 
       try {
@@ -701,9 +735,13 @@ class PaopaoStore {
           workspaceId,
           sessionId
         });
-        this.hydrateAppState(result);
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.hydrateAppState(result);
+        }
       } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to switch session.");
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.setError(error instanceof Error ? error.message : "Failed to switch session.");
+        }
       }
     },
     updateSessionModel: async (
@@ -743,6 +781,7 @@ class PaopaoStore {
       }
     },
     deleteSession: async (workspaceId: string, sessionId: string): Promise<void> => {
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setError(null);
 
       try {
@@ -750,9 +789,13 @@ class PaopaoStore {
           workspaceId,
           sessionId
         });
-        this.hydrateAppState(result);
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.hydrateAppState(result);
+        }
       } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to delete session.");
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.setError(error instanceof Error ? error.message : "Failed to delete session.");
+        }
         throw error;
       }
     },
@@ -778,19 +821,30 @@ class PaopaoStore {
       newPrompt?: string,
       attachments?: PendingAttachmentInput[]
     ): Promise<void> => {
+      const current = this.state;
+      if (
+        current.session?.id === sessionId &&
+        ["resuming", "querying_model", "executing_tool", "compacting", "retrying"].includes(
+          current.session.status
+        )
+      ) {
+        const runningError = new Error("当前会话正在执行中，请等待完成或先终止后再操作。");
+        this.setError(runningError.message);
+        throw runningError;
+      }
+
+      const previousMessages =
+        current.session?.id === sessionId ? current.messages : null;
       this.setError(null);
 
-      this.setState((current) => {
-        if (current.session?.id !== sessionId) {
-          return current;
+      this.setState((state) => {
+        if (state.session?.id !== sessionId) {
+          return state;
         }
-        return {
-          ...current,
-          messages: current.messages.filter((m) => m.sequenceNo <= upToSequenceNo),
-          isStreaming: false,
-          streamingText: "",
-          streamingThought: ""
-        };
+        return this.resetStreamingState({
+          ...state,
+          messages: state.messages.filter((m) => m.sequenceNo <= upToSequenceNo)
+        });
       });
 
       try {
@@ -802,18 +856,45 @@ class PaopaoStore {
           attachments
         });
       } catch (error) {
+        // Re-sync from runtime disk state so partial truncation + failed resend never diverges UI from disk.
+        try {
+          const snapshot = await window.paopao.selectSession({
+            workspaceId,
+            sessionId
+          });
+          if (this.state.session?.id === sessionId) {
+            this.hydrateAppState(snapshot);
+          }
+        } catch {
+          if (previousMessages) {
+            this.setState((state) => {
+              if (state.session?.id !== sessionId) {
+                return state;
+              }
+              return {
+                ...state,
+                messages: previousMessages
+              };
+            });
+          }
+        }
         this.setError(error instanceof Error ? error.message : "Failed to retry message.");
         throw error;
       }
     },
     closeWorkspace: async (workspaceId: string): Promise<void> => {
+      const requestSeq = ++this.sessionSwitchRequestSeq;
       this.setError(null);
 
       try {
         const result = await window.paopao.closeWorkspace({ workspaceId });
-        this.hydrateAppState(result);
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.hydrateAppState(result);
+        }
       } catch (error) {
-        this.setError(error instanceof Error ? error.message : "Failed to close workspace.");
+        if (requestSeq === this.sessionSwitchRequestSeq) {
+          this.setError(error instanceof Error ? error.message : "Failed to close workspace.");
+        }
       }
     },
     openWorkspaceInFinder: async (workspaceId: string, folderPath?: string): Promise<void> => {

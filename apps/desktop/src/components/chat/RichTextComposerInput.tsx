@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { MentionMenu, MentionItem } from "./MentionMenu";
 import { SlashMenu, SlashCommandItem } from "./SlashMenu";
 import { isImeKeyboardEvent } from "./imeHandling";
@@ -19,6 +19,7 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
   onChange,
   onKeyDown,
   onPaste,
+  onSlashAction,
   disabled,
   placeholder,
   workspaceId
@@ -60,10 +61,15 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
     left: 0
   });
 
-  // Sync value to innerHTML when changed from outside (e.g. cleared)
+  // Sync external value changes (session switch, clear, prefill) into contentEditable DOM
   useEffect(() => {
-    if (editorRef.current && value === "") {
-      editorRef.current.innerHTML = "";
+    if (!editorRef.current) {
+      return;
+    }
+    if (editorRef.current.innerHTML !== value) {
+      editorRef.current.innerHTML = value;
+      setMentionState((prev) => (prev.active ? { ...prev, active: false } : prev));
+      setSlashState((prev) => (prev.active ? { ...prev, active: false } : prev));
     }
   }, [value]);
 
@@ -120,13 +126,13 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
     }
   };
 
-  const closeMention = () => {
-    setMentionState((prev) => ({ ...prev, active: false }));
-  };
+  const closeMention = useCallback(() => {
+    setMentionState((prev) => (prev.active ? { ...prev, active: false } : prev));
+  }, []);
 
-  const closeSlash = () => {
-    setSlashState((prev) => ({ ...prev, active: false }));
-  };
+  const closeSlash = useCallback(() => {
+    setSlashState((prev) => (prev.active ? { ...prev, active: false } : prev));
+  }, []);
 
   const insertSlash = (item: SlashCommandItem) => {
     const { node, offset } = slashState;
@@ -137,6 +143,14 @@ export const RichTextComposerInput = React.forwardRef<HTMLDivElement, RichTextCo
 
     const textContent = node.textContent || "";
     const queryLen = slashState.query.length + 1; // +1 for the '/' character
+
+    if (onSlashAction && (item.id === "clear" || item.id === "help")) {
+      node.textContent = textContent.slice(0, offset) + textContent.slice(offset + queryLen);
+      closeSlash();
+      onChange(editorRef.current.innerHTML);
+      onSlashAction(item.id);
+      return;
+    }
 
     // Replace "/query" with command text followed by a space
     const insertText = `${item.command} `;

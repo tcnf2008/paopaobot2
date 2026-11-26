@@ -1143,16 +1143,38 @@ export class PaopaoRuntime {
     );
 
     const lastMsg = keptMessages[keptMessages.length - 1];
-    this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
+    const latestKeptUserMessage = [...keptMessages]
+      .reverse()
+      .find(
+        (message) =>
+          message.role === "user" &&
+          message.kind === "text" &&
+          getTranscriptMessagePromptText(message).trim()
+      );
+    const remainingCompaction = this.transcriptStore.readCompaction(
+      input.workspaceId,
+      input.sessionId
+    );
+    const updatedSession = this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
+      latestUserPrompt: latestKeptUserMessage
+        ? getTranscriptMessagePromptText(latestKeptUserMessage)
+        : null,
+      latestPromptId: latestKeptUserMessage?.promptId ?? null,
+      latestToolCallId: null,
+      latestToolName: null,
       lastMessageAt: lastMsg?.createdAt ?? session.createdAt,
       messageCount: keptMessages.length,
+      compactedMessageCount: remainingCompaction?.upToSequenceNo ?? 0,
+      ...(keptMessages.length === 0 ? { contextUsage: null } : {}),
       status: "idle"
     });
+    this.upsertCachedSession(input.workspaceId, updatedSession);
 
     const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
-    const sessions = this.sessionStore.listSessions(input.workspaceId);
-    const currentSession = this.sessionStore.getSession(input.workspaceId, input.sessionId) ?? session;
-    const tasks = this.taskStore.listTasks(input.workspaceId);
+    const workspaceCache = this.ensureWorkspaceCacheById(input.workspaceId);
+    const sessions = workspaceCache.sessions;
+    const currentSession = updatedSession;
+    const tasks = this.listWorkspaceTasks(input.workspaceId, true);
 
     this.emitEvent({
       eventType: "workspace.updated",

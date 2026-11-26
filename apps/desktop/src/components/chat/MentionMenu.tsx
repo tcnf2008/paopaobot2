@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import type { WorkspaceEntrySnapshot } from "@paopao/shared";
+import { usePaopaoSelector } from "../../state/paopaoStore";
 import { isImeKeyboardEvent } from "./imeHandling";
 
 export type MentionType = "file" | "folder" | "skill";
@@ -22,8 +22,14 @@ interface MentionMenuProps {
 export function MentionMenu({ workspaceId, query, onSelect, onClose, position, isImeActive }: MentionMenuProps) {
   const [items, setItems] = useState<MentionItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [currentPath, setCurrentPath] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
+  const skills = usePaopaoSelector((state) => state.skillLibrary.skills);
+  const onCloseRef = useRef(onClose);
+  const onSelectRef = useRef(onSelect);
+  const isImeActiveRef = useRef(isImeActive);
+  onCloseRef.current = onClose;
+  onSelectRef.current = onSelect;
+  isImeActiveRef.current = isImeActive;
 
   useEffect(() => {
     let active = true;
@@ -36,10 +42,6 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
         const segments = query.split("/");
         const searchPath = segments.slice(0, -1).join("/");
         const searchName = segments[segments.length - 1] || "";
-
-        if (searchPath !== currentPath) {
-          setCurrentPath(searchPath);
-        }
 
         // Fetch directory contents if workspace exists
         if (workspaceId) {
@@ -73,8 +75,6 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
 
         // Add skills at the bottom only if we are at the root level (no path specified)
         if (!searchPath) {
-          const appState = await window.paopao.bootstrapApp();
-          const skills = appState.skillLibrary?.skills || [];
           const filteredSkills = skills.filter((skill) =>
             skill.id.toLowerCase().includes(searchName.toLowerCase())
           );
@@ -92,7 +92,7 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
           setItems(resultItems);
           setSelectedIndex(0);
           if (resultItems.length === 0) {
-            onClose();
+            onCloseRef.current();
           }
         }
       } catch (error) {
@@ -105,25 +105,25 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
     return () => {
       active = false;
     };
-  }, [workspaceId, query, currentPath, onClose]);
+  }, [workspaceId, query, skills]);
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         isImeKeyboardEvent(e, {
-          isComposing: isImeActive?.()
+          isComposing: isImeActiveRef.current?.()
         })
       ) {
         return;
@@ -147,13 +147,13 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
         e.stopImmediatePropagation();
         const selected = items[selectedIndex];
         if (selected) {
-          onSelect(selected);
+          onSelectRef.current(selected);
         }
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -161,7 +161,7 @@ export function MentionMenu({ workspaceId, query, onSelect, onClose, position, i
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [items, selectedIndex, onSelect, isImeActive]);
+  }, [items, selectedIndex]);
 
   useEffect(() => {
     // Scroll selected item into view

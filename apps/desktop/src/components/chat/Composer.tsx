@@ -21,6 +21,7 @@ interface ComposerProps {
   modelSelector?: React.ReactNode;
   onSend: (draft: string, attachments: PendingAttachmentInput[]) => Promise<void>;
   onCancel?: () => Promise<void>;
+  onSlashAction?: (commandId: string) => void;
 }
 
 function createComposerAttachmentId(): string {
@@ -53,6 +54,14 @@ export function toPendingAttachmentFromAsset(att: AttachmentAssetSnapshot): Pend
     },
     previewUrl
   };
+}
+
+function escapeTextToHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\r?\n/g, "<br>");
 }
 
 function moveCursorToEnd(element: HTMLElement): void {
@@ -185,7 +194,8 @@ export function Composer({
   canCancel = false,
   modelSelector,
   onSend,
-  onCancel
+  onCancel,
+  onSlashAction
 }: ComposerProps) {
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, PendingComposerAttachment[]>>({});
@@ -216,10 +226,12 @@ export function Composer({
       }
 
       if (typeof detail.text === "string") {
-        setDraft(detail.text);
         if (editorRef.current) {
           editorRef.current.innerText = detail.text;
+          setDraft(editorRef.current.innerHTML);
           moveCursorToEnd(editorRef.current);
+        } else {
+          setDraft(escapeTextToHtml(detail.text));
         }
       }
 
@@ -296,9 +308,11 @@ export function Composer({
     setAttachments((current) => [...current, ...pending]);
   }
 
+  const parsedDraftText = useMemo(() => parseHtmlToText(draft), [draft]);
+
   const canSend = useMemo(
-    () => !disabled && !isSending && (draft.trim().length > 0 || attachments.length > 0),
-    [attachments.length, disabled, draft, isSending]
+    () => !disabled && !isSending && (parsedDraftText.length > 0 || attachments.length > 0),
+    [attachments.length, disabled, isSending, parsedDraftText]
   );
 
   const handleSend = async () => {
@@ -308,9 +322,8 @@ export function Composer({
 
     setIsSending(true);
     try {
-      const parsedText = parseHtmlToText(draft);
       await onSend(
-        parsedText,
+        parsedDraftText,
         attachments.map((attachment) => attachment.upload)
       );
       setDraft("");
@@ -320,6 +333,8 @@ export function Composer({
         }
       }
       setAttachments([]);
+    } catch {
+      // Preserve draft and attachments when send fails; error toast is handled by store.
     } finally {
       setIsSending(false);
       editorRef.current?.focus();
@@ -345,12 +360,31 @@ export function Composer({
       .map((item) => item.getAsFile())
       .filter((item): item is File => Boolean(item));
 
-    if (files.length === 0) {
+    if (files.length > 0) {
+      e.preventDefault();
+      await appendFiles(files, "粘贴");
       return;
     }
 
-    e.preventDefault();
-    await appendFiles(files, "粘贴");
+    const plainText = e.clipboardData.getData("text/plain");
+    if (plainText) {
+      e.preventDefault();
+      const inserted = document.execCommand("insertText", false, plainText);
+      if (!inserted && editorRef.current) {
+        const selection = window.getSelection();
+        if (selection && selection.rangeCount > 0) {
+          const range = selection.getRangeAt(0);
+          range.deleteContents();
+          const textNode = document.createTextNode(plainText);
+          range.insertNode(textNode);
+          range.setStartAfter(textNode);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        setDraft(editorRef.current.innerHTML);
+      }
+    }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -443,6 +477,7 @@ export function Composer({
         onPaste={(event) => {
           void handlePaste(event);
         }}
+        onSlashAction={onSlashAction}
         disabled={disabled || isSending || !workspaceId}
       />
       <div className="composer-footer">
