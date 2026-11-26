@@ -48,7 +48,8 @@ import type {
   SetWorkspaceOverflowExpandedInput,
   SendMessageInput,
   TriggerAutomationInput,
-  UpdateAutomationInput
+  UpdateAutomationInput,
+  UpdateSessionModelInput
 } from "@paopao/shared";
 
 const logger = createAppLogger({ name: "paopaobot-desktop" }).child({
@@ -428,6 +429,10 @@ app.whenReady().then(async () => {
 
   handleIpc("paopao:session-select", (input: SelectSessionInput) => {
     return runtime.selectSessionForApp(input);
+  });
+
+  handleIpc("paopao:session-update-model", (input: UpdateSessionModelInput) => {
+    return runtime.updateSessionModelForApp(input);
   });
 
   handleIpc("paopao:session-rename", (input: RenameSessionInput) => {

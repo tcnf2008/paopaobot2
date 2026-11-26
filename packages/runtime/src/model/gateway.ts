@@ -4,7 +4,13 @@ import type {
   QueryTurnProvider,
   QueryTurnProviderRequest
 } from "./types.ts";
-import type { AppSettings } from "@paopao/shared";
+import {
+  resolveEffectiveModelForSession,
+  type AppSettings,
+  type LlmApiProtocol,
+  type LlmModelConfig,
+  type ThinkingEffort
+} from "@paopao/shared";
 import {
   AnthropicAgentTurnProvider,
   readAnthropicAgentTurnConfig,
@@ -29,6 +35,12 @@ export type ModelGatewayOptions = {
   logger?: Logger;
 };
 
+export type ModelInvocationTarget = {
+  modelId?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+  disableThinking?: boolean;
+};
+
 export type ModelTextGenerationPurpose =
   | "session_memory"
   | "memory_extract"
@@ -37,29 +49,46 @@ export type ModelTextGenerationPurpose =
   | "memory_recall"
   | "memory_dream";
 
+type ResolvedInvocation = {
+  modelId: string | null;
+  apiProtocol: LlmApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  contextWindowTokens?: number;
+  maxOutputTokens?: number;
+  thinkingConfig?: LlmModelConfig["thinking"];
+  thinkingEffort: ThinkingEffort | null;
+};
+
 export class ModelGateway {
   constructor(options: ModelGatewayOptions = {}) {
     this.config = options;
   }
 
   get hasQueryTurn(): boolean {
-    return this.getQueryTurnProvider() !== null;
+    return this.hasQueryTurnFor();
+  }
+
+  hasQueryTurnFor(target?: ModelInvocationTarget): boolean {
+    return this.getQueryTurnProvider(target) !== null;
   }
 
   async *streamQueryTurn(
-    input: QueryTurnProviderRequest
+    input: QueryTurnProviderRequest,
+    target?: ModelInvocationTarget
   ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
-    if (!this.hasQueryTurn) {
+    const provider = this.getQueryTurnProvider(target);
+    if (!provider) {
       return;
     }
 
-    const provider = this.getQueryTurnProvider();
-    if (provider?.streamTurn) {
+    if (provider.streamTurn) {
       yield* provider.streamTurn(input);
       return;
     }
 
-    const decision = await this.runQueryTurn(input);
+    const decision = await this.runQueryTurn(input, target);
     if (decision) {
       yield {
         type: "decision",
@@ -68,18 +97,21 @@ export class ModelGateway {
     }
   }
 
-  async runQueryTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision | null> {
-    if (!this.hasQueryTurn) {
+  async runQueryTurn(
+    input: QueryTurnProviderRequest,
+    target?: ModelInvocationTarget
+  ): Promise<QueryTurnDecision | null> {
+    const provider = this.getQueryTurnProvider(target);
+    if (!provider) {
       return null;
     }
 
-    const provider = this.getQueryTurnProvider();
-    if (provider?.runTurn) {
+    if (provider.runTurn) {
       return provider.runTurn(input);
     }
 
     let finalDecision: QueryTurnDecision | null = null;
-    if (provider?.streamTurn) {
+    if (provider.streamTurn) {
       for await (const event of provider.streamTurn(input)) {
         if (event.type === "decision") {
           finalDecision = event.decision;
@@ -90,8 +122,8 @@ export class ModelGateway {
     return finalDecision;
   }
 
-  getContextBudget(): ContextBudgetSettings {
-    return this.resolveContextBudget();
+  getContextBudget(target?: ModelInvocationTarget): ContextBudgetSettings {
+    return this.resolveContextBudget(target);
   }
 
   async generateText(input: {
@@ -101,8 +133,13 @@ export class ModelGateway {
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
     signal?: AbortSignal;
+    modelTarget?: ModelInvocationTarget;
   }): Promise<string | null> {
-    const provider = this.getTextProvider();
+    const target: ModelInvocationTarget = {
+      disableThinking: true,
+      ...input.modelTarget
+    };
+    const provider = this.getTextProvider(target);
     if (!provider) {
       return null;
     }
@@ -114,66 +151,127 @@ export class ModelGateway {
     return this.config.getAppSettings?.() ?? null;
   }
 
-  private resolveContextBudget(): ContextBudgetSettings {
+  private resolveInvocation(target?: ModelInvocationTarget): ResolvedInvocation {
     const appSettings = this.resolveAppSettings();
+    if (appSettings) {
+      const resolved = resolveEffectiveModelForSession(appSettings, {
+        modelId: target?.modelId ?? null,
+        thinkingEffort: target?.thinkingEffort ?? null
+      });
+      if (resolved) {
+        return {
+          modelId: resolved.model.id,
+          apiProtocol: resolved.model.apiProtocol,
+          baseUrl: resolved.model.baseUrl,
+          apiKey: resolved.model.apiKey,
+          model: resolved.model.model,
+          contextWindowTokens: resolved.model.contextWindowTokens,
+          maxOutputTokens: resolved.model.maxOutputTokens,
+          thinkingConfig: resolved.model.thinking,
+          thinkingEffort: target?.disableThinking ? null : resolved.thinkingEffort
+        };
+      }
+
+      return {
+        modelId: null,
+        apiProtocol: "auto",
+        baseUrl: appSettings.llmBaseUrl || this.config.llm?.baseUrl || "",
+        apiKey: appSettings.llmApiKey || this.config.llm?.apiKey || "",
+        model: appSettings.llmModel || this.config.llm?.model || "",
+        contextWindowTokens: appSettings.llmContextWindowTokens,
+        maxOutputTokens: appSettings.llmMaxOutputTokens,
+        thinkingConfig: this.config.llm?.thinkingConfig,
+        thinkingEffort: target?.disableThinking ? null : this.config.llm?.thinkingEffort ?? null
+      };
+    }
+
+    return {
+      modelId: this.config.llm?.modelId ?? null,
+      apiProtocol: "auto",
+      baseUrl: this.config.llm?.baseUrl ?? "",
+      apiKey: this.config.llm?.apiKey ?? "",
+      model: this.config.llm?.model ?? "",
+      contextWindowTokens: this.config.contextBudget?.contextWindowTokens,
+      maxOutputTokens: this.config.llm?.maxOutputTokens ?? this.config.contextBudget?.reservedOutputTokens,
+      thinkingConfig: this.config.llm?.thinkingConfig,
+      thinkingEffort: target?.disableThinking ? null : this.config.llm?.thinkingEffort ?? null
+    };
+  }
+
+  private resolveContextBudget(target?: ModelInvocationTarget): ContextBudgetSettings {
+    const invocation = this.resolveInvocation(target);
     return readContextBudgetSettings({
       ...this.config.contextBudget,
-      contextWindowTokens: appSettings?.llmContextWindowTokens ?? this.config.contextBudget?.contextWindowTokens,
-      reservedOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.contextBudget?.reservedOutputTokens
+      contextWindowTokens: invocation.contextWindowTokens ?? this.config.contextBudget?.contextWindowTokens,
+      reservedOutputTokens: invocation.maxOutputTokens ?? this.config.contextBudget?.reservedOutputTokens
     });
   }
 
-  private resolveOpenAICompatibleAgentTurnConfig(): OpenAICompatibleAgentTurnConfig | null {
-    const appSettings = this.resolveAppSettings();
+  private resolveOpenAICompatibleAgentTurnConfig(
+    invocation: ResolvedInvocation
+  ): OpenAICompatibleAgentTurnConfig | null {
     return readOpenAICompatibleAgentTurnConfig(
       {
         ...this.config.llm,
-        baseUrl: appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl,
-        apiKey: appSettings?.llmApiKey ?? this.config.llm?.apiKey,
-        model: appSettings?.llmModel ?? this.config.llm?.model,
-        maxOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.llm?.maxOutputTokens
+        modelId: invocation.modelId,
+        baseUrl: invocation.baseUrl || this.config.llm?.baseUrl,
+        apiKey: invocation.apiKey || this.config.llm?.apiKey,
+        model: invocation.model || this.config.llm?.model,
+        maxOutputTokens: invocation.maxOutputTokens ?? this.config.llm?.maxOutputTokens,
+        thinkingConfig: invocation.thinkingConfig,
+        thinkingEffort: invocation.thinkingEffort
       },
       undefined
     );
   }
 
-  private resolveAnthropicAgentTurnConfig(): AnthropicAgentTurnConfig | null {
-    const appSettings = this.resolveAppSettings();
+  private resolveAnthropicAgentTurnConfig(
+    invocation: ResolvedInvocation
+  ): AnthropicAgentTurnConfig | null {
     return readAnthropicAgentTurnConfig({
       ...this.config.llm,
-      baseUrl: appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl,
-      apiKey: appSettings?.llmApiKey ?? this.config.llm?.apiKey,
-      model: appSettings?.llmModel ?? this.config.llm?.model,
-      maxOutputTokens: appSettings?.llmMaxOutputTokens ?? this.config.llm?.maxOutputTokens
+      modelId: invocation.modelId,
+      baseUrl: invocation.baseUrl || this.config.llm?.baseUrl,
+      apiKey: invocation.apiKey || this.config.llm?.apiKey,
+      model: invocation.model || this.config.llm?.model,
+      maxOutputTokens: invocation.maxOutputTokens ?? this.config.llm?.maxOutputTokens,
+      thinkingConfig: invocation.thinkingConfig,
+      thinkingEffort: invocation.thinkingEffort
     });
   }
 
-  private shouldUseAnthropicProvider(): boolean {
-    const appSettings = this.resolveAppSettings();
-    const baseUrl = appSettings?.llmBaseUrl ?? this.config.llm?.baseUrl ?? "";
-    const model = appSettings?.llmModel ?? this.config.llm?.model ?? "";
+  private shouldUseAnthropicProvider(invocation: ResolvedInvocation): boolean {
+    if (invocation.apiProtocol === "anthropic") {
+      return true;
+    }
+    if (invocation.apiProtocol === "openai_compatible") {
+      return false;
+    }
+
+    const baseUrl = invocation.baseUrl || this.config.llm?.baseUrl || "";
+    const model = invocation.model || this.config.llm?.model || "";
     return /anthropic/i.test(baseUrl) || /\/v1\/messages\/?$/.test(baseUrl) || /^claude/i.test(model);
   }
 
-  private getQueryTurnProvider(): QueryTurnProvider | null {
-    if (this.shouldUseAnthropicProvider()) {
-      const anthropicConfig = this.resolveAnthropicAgentTurnConfig();
+  private getQueryTurnProvider(target?: ModelInvocationTarget): QueryTurnProvider | null {
+    const invocation = this.resolveInvocation(target);
+    if (this.shouldUseAnthropicProvider(invocation)) {
+      const anthropicConfig = this.resolveAnthropicAgentTurnConfig(invocation);
       return anthropicConfig
         ? new AnthropicAgentTurnProvider(anthropicConfig, this.config.logger?.child({ component: "llm-provider" }))
         : null;
     }
 
-    const openAiConfig = this.resolveOpenAICompatibleAgentTurnConfig();
+    const openAiConfig = this.resolveOpenAICompatibleAgentTurnConfig(invocation);
     return openAiConfig
       ? new OpenAICompatibleAgentTurnProvider(openAiConfig, this.config.logger?.child({ component: "llm-provider" }))
       : null;
   }
 
-  private getTextProvider():
-    | OpenAICompatibleAgentTurnProvider
-    | AnthropicAgentTurnProvider
-    | null {
-    const provider = this.getQueryTurnProvider();
+  private getTextProvider(
+    target?: ModelInvocationTarget
+  ): OpenAICompatibleAgentTurnProvider | AnthropicAgentTurnProvider | null {
+    const provider = this.getQueryTurnProvider(target);
     return provider instanceof OpenAICompatibleAgentTurnProvider ||
       provider instanceof AnthropicAgentTurnProvider
       ? provider

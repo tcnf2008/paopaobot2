@@ -1,6 +1,6 @@
 import type { QueryProtocolMessage, QueryTurnPrompt } from "../planning/prompt.ts";
 import type { ToolCallPlan } from "../tooling/types.ts";
-import type { AppAccessPermission } from "@paopao/shared";
+import type { AppAccessPermission, ThinkingEffort } from "@paopao/shared";
 
 export type QueryTurnStreamEvent =
   | {
@@ -31,6 +31,8 @@ export type QueryTurnRequestSummary = {
   provider: string;
   model: string;
   baseUrl: string;
+  modelId?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
   workspaceRoot: string;
   iterationNo: number;
   systemPrompt: string;
@@ -96,6 +98,9 @@ export type QueryTurnBlock =
   | {
       type: "thinking";
       thinking: string;
+      signature?: string | null;
+      redacted?: boolean;
+      redactedData?: string | null;
     }
   | {
       type: "tool_call";

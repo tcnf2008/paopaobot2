@@ -5,7 +5,8 @@ import {
   getTranscriptMessageMetadata,
   getTranscriptMessageText,
   getTranscriptToolCallId,
-  getTranscriptToolName
+  getTranscriptToolName,
+  resolveEffectiveModelForSession
 } from "@paopao/shared";
 import type {
   SessionContextUsageSnapshot,
@@ -25,6 +26,7 @@ import { MessageContent } from "./MessageContent";
 import { MessageAttachments } from "./MessageAttachments";
 import { ThinkingPill } from "./ThinkingPill";
 import { Composer } from "./Composer";
+import { ModelSelector } from "./ModelSelector";
 
 const FileChangeDiff = lazy(() =>
   import("./FileChangeDiff").then((module) => ({
@@ -1288,7 +1290,13 @@ function formatAgentTypeLabel(agentType: string): string {
     .join(" ");
 }
 
-export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
+export function ChatPanel({
+  onToggleSidebar,
+  onOpenSettings
+}: {
+  onToggleSidebar?: () => void;
+  onOpenSettings?: () => void;
+}) {
   const session = usePaopaoSelector((state) => state.session);
   const appSettings = usePaopaoSelector((state) => state.appSettings);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
@@ -1364,9 +1372,33 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     );
   }, [messages, session?.status]);
 
+  const effectiveModelSelection = useMemo(
+    () => resolveEffectiveModelForSession(appSettings, session),
+    [appSettings, session]
+  );
+
   const contextUsage = useMemo(() => {
+    const activeLimitTokens =
+      effectiveModelSelection?.model.contextWindowTokens ?? appSettings.llmContextWindowTokens;
+    const activeMaxOutputTokens =
+      effectiveModelSelection?.model.maxOutputTokens ?? appSettings.llmMaxOutputTokens;
+
     if (session?.contextUsage) {
-      return session.contextUsage;
+      if (
+        session.contextUsage.limitTokens === activeLimitTokens &&
+        session.contextUsage.reservedOutputTokens === activeMaxOutputTokens
+      ) {
+        return session.contextUsage;
+      }
+
+      const usedTokens = session.contextUsage.usedTokens;
+      return {
+        usedTokens,
+        limitTokens: activeLimitTokens,
+        usagePercent: activeLimitTokens > 0 ? (usedTokens / activeLimitTokens) * 100 : 0,
+        reservedOutputTokens: activeMaxOutputTokens,
+        effectiveWindowTokens: Math.max(1_024, activeLimitTokens - activeMaxOutputTokens)
+      };
     }
 
     if (!session) {
@@ -1374,14 +1406,16 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
     }
 
     if (session.messageCount === 0) {
-      return buildFallbackContextUsage(
-        appSettings.llmContextWindowTokens,
-        appSettings.llmMaxOutputTokens
-      );
+      return buildFallbackContextUsage(activeLimitTokens, activeMaxOutputTokens);
     }
 
     return null;
-  }, [appSettings.llmContextWindowTokens, appSettings.llmMaxOutputTokens, session]);
+  }, [
+    appSettings.llmContextWindowTokens,
+    appSettings.llmMaxOutputTokens,
+    effectiveModelSelection,
+    session
+  ]);
   const hasLiveStreamingContent = Boolean(
     isStreaming || streamingText || streamingThought || streamingToolName || streamingToolArguments
   );
@@ -1959,6 +1993,23 @@ export function ChatPanel({ onToggleSidebar }: { onToggleSidebar?: () => void })
         sessionId={session?.id ?? null}
         disabled={disabled}
         canCancel={canCancelSession}
+        modelSelector={
+          <ModelSelector
+            models={appSettings.models}
+            defaultModelId={appSettings.defaultModelId}
+            selectedModel={effectiveModelSelection?.model ?? null}
+            selectedEffort={effectiveModelSelection?.thinkingEffort ?? null}
+            isFallback={effectiveModelSelection?.isFallback ?? false}
+            disabled={disabled}
+            onSelect={async (modelId, thinkingEffort) => {
+              if (!workspaceId || !session?.id) {
+                return;
+              }
+              await actions.updateSessionModel(workspaceId, session.id, modelId, thinkingEffort);
+            }}
+            onOpenSettings={() => onOpenSettings?.()}
+          />
+        }
         onSend={actions.sendMessage}
         onCancel={
           canCancelSession && workspaceId && session

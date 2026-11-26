@@ -7,6 +7,10 @@ import { GrepTool } from "./GrepTool.ts";
 
 const mockAppSettings = {
   accessPermission: "workspace_only" as const,
+  models: [],
+  defaultModelId: null,
+  lastUsedModelId: null,
+  lastUsedThinkingEffort: null,
   llmBaseUrl: "",
   llmApiKey: "",
   llmModel: "",

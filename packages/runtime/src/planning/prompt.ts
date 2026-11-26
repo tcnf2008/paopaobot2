@@ -48,6 +48,17 @@ export type QueryProtocolMessage =
   | {
       role: "assistant";
       content: string | null;
+      thinking_blocks?: Array<
+        | {
+            type: "thinking";
+            thinking: string;
+            signature?: string;
+          }
+        | {
+            type: "redacted_thinking";
+            data: string;
+          }
+      >;
       tool_calls?: Array<{
         id: string;
         type: "function";

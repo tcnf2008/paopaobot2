@@ -197,7 +197,10 @@ export function App() {
                       />
                     }
                   >
-                    <ChatPanel onToggleSidebar={() => setIsSidebarOpen((current) => !current)} />
+                    <ChatPanel
+                      onToggleSidebar={() => setIsSidebarOpen((current) => !current)}
+                      onOpenSettings={() => setIsSettingsOpen(true)}
+                    />
                   </Suspense>
                 </ErrorBoundary>
 

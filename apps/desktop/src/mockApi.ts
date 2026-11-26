@@ -1,13 +1,15 @@
-import type {
-  AppStateSnapshot,
-  AppSettings,
-  DesktopApi,
-  ExportSkillInput,
-  ImportSkillInput,
-  ReloadSkillsInput,
-  RuntimeEvent,
-  WorkspaceSnapshot,
-  SidebarSnapshot
+import {
+  resolveDefaultModel,
+  resolveThinkingEffortForModel,
+  type AppStateSnapshot,
+  type AppSettings,
+  type DesktopApi,
+  type ExportSkillInput,
+  type ImportSkillInput,
+  type ReloadSkillsInput,
+  type RuntimeEvent,
+  type WorkspaceSnapshot,
+  type SidebarSnapshot
 } from "@paopao/shared";
 
 const mockWorkspace: WorkspaceSnapshot = {
@@ -57,11 +59,64 @@ const mockAppState: AppStateSnapshot = {
 
 const mockSettings: AppSettings = {
   accessPermission: "workspace_only",
-  llmBaseUrl: "https://example.com/v1",
+  models: [
+    {
+      id: "mdl_mock_claude",
+      name: "Claude Sonnet 4.5",
+      apiProtocol: "anthropic",
+      baseUrl: "https://api.anthropic.com",
+      apiKey: "mock-api-key",
+      model: "claude-sonnet-4-5",
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 16_384,
+      thinking: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["off", "low", "medium", "high"],
+        defaultEffort: "medium"
+      }
+    },
+    {
+      id: "mdl_mock_gpt5",
+      name: "GPT-5",
+      apiProtocol: "openai_compatible",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "mock-api-key",
+      model: "gpt-5",
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 8_192,
+      thinking: {
+        enabled: true,
+        protocol: "openai_reasoning_effort",
+        supportedEfforts: ["minimal", "low", "medium", "high"],
+        defaultEffort: "medium"
+      }
+    },
+    {
+      id: "mdl_mock_astron",
+      name: "Astron Code",
+      apiProtocol: "openai_compatible",
+      baseUrl: "https://example.com/v1",
+      apiKey: "mock-api-key",
+      model: "astron-code-latest",
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 8_192,
+      thinking: {
+        enabled: false,
+        protocol: "auto",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      }
+    }
+  ],
+  defaultModelId: "mdl_mock_claude",
+  lastUsedModelId: "mdl_mock_claude",
+  lastUsedThinkingEffort: "medium",
+  llmBaseUrl: "https://api.anthropic.com",
   llmApiKey: "mock-api-key",
-  llmModel: "astron-code-latest",
-  llmContextWindowTokens: 128_000,
-  llmMaxOutputTokens: 8_192,
+  llmModel: "claude-sonnet-4-5",
+  llmContextWindowTokens: 200_000,
+  llmMaxOutputTokens: 16_384,
   maxToolIterations: 1_000,
   isTaskPanelCollapsed: false
 };
@@ -83,7 +138,18 @@ export const createMockApi = (): DesktopApi => {
     openAttachment: async () => {},
     saveAttachment: async () => {},
     getAppSettings: async () => mockSettings,
-    updateAppSettings: async (input) => ({ ...mockSettings, ...input }),
+    updateAppSettings: async (input) => {
+      const merged = { ...mockSettings, ...input };
+      const def = resolveDefaultModel(merged);
+      return {
+        ...merged,
+        llmBaseUrl: def?.baseUrl ?? merged.llmBaseUrl,
+        llmApiKey: def?.apiKey ?? merged.llmApiKey,
+        llmModel: def?.model ?? merged.llmModel,
+        llmContextWindowTokens: def?.contextWindowTokens ?? merged.llmContextWindowTokens,
+        llmMaxOutputTokens: def?.maxOutputTokens ?? merged.llmMaxOutputTokens
+      };
+    },
     sendMessage: async () => {
       throw new Error("Mock sendMessage is not implemented");
     },
@@ -95,6 +161,20 @@ export const createMockApi = (): DesktopApi => {
     },
     createSession: async () => mockAppState,
     selectSession: async () => mockAppState,
+    updateSessionModel: async (input) => {
+      const target = mockSettings.models.find((m) => m.id === input.modelId);
+      const effort = target ? resolveThinkingEffortForModel(target, input.thinkingEffort) : null;
+      return {
+        ...mockAppState,
+        session: mockAppState.session
+          ? {
+              ...mockAppState.session,
+              modelId: target?.id ?? input.modelId,
+              thinkingEffort: effort
+            }
+          : null
+      };
+    },
     renameSession: async () => mockAppState,
     deleteSession: async () => mockAppState,
     cancelSession: async () => mockAppState,

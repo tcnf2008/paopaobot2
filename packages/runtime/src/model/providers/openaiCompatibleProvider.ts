@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { isSimulatedToolCallText } from "@paopao/shared";
+import {
+  isSimulatedToolCallText,
+  resolveThinkingBudgetTokens,
+  type ModelThinkingConfig,
+  type ThinkingEffort
+} from "@paopao/shared";
 import type {
   QueryTurnBlock,
   QueryTurnDecision,
@@ -18,11 +23,14 @@ import type { Logger } from "pino";
 import type { ModelTextGenerationPurpose } from "../gateway.ts";
 
 export type OpenAICompatibleAgentTurnConfig = {
+  modelId?: string | null;
   baseUrl: string;
   apiKey: string;
   model: string;
   timeoutMs: number;
   maxOutputTokens?: number;
+  thinkingConfig?: ModelThinkingConfig;
+  thinkingEffort?: ThinkingEffort | null;
 };
 
 type OpenAICompatibleChatCompletionResponse = {
@@ -31,6 +39,8 @@ type OpenAICompatibleChatCompletionResponse = {
     message?: {
       role?: string;
       content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
       tool_calls?: Array<{
         id?: string;
         type?: string;
@@ -180,10 +190,15 @@ export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMe
 
 type ChatCompletionRequestPayload = {
   model: string;
-  temperature: number;
+  temperature?: number;
   messages: OpenAIChatMessage[];
   stream?: boolean;
   max_tokens?: number;
+  max_completion_tokens?: number;
+  reasoning_effort?: "minimal" | "low" | "medium" | "high";
+  enable_thinking?: boolean;
+  thinking_budget?: number;
+  thinking?: { type: "enabled" | "disabled" };
   parallel_tool_calls?: boolean;
   tool_choice?: string;
   tools?: Array<{
@@ -195,6 +210,67 @@ type ChatCompletionRequestPayload = {
     };
   }>;
 };
+
+function isOpenAIReasoningModel(model: string): boolean {
+  return /^(o1|o3|o4|gpt-5)/i.test(model.trim());
+}
+
+export function applyOpenAICompatibleThinkingPayload(
+  payload: ChatCompletionRequestPayload,
+  config: Pick<OpenAICompatibleAgentTurnConfig, "baseUrl" | "model" | "thinkingConfig" | "thinkingEffort">
+): ChatCompletionRequestPayload {
+  const nextPayload: ChatCompletionRequestPayload = { ...payload };
+  const effort = config.thinkingEffort ?? null;
+  const reasoningModel = isOpenAIReasoningModel(config.model);
+
+  // OpenAI 推理系列模型（o1/o3/o4/gpt-5）即使未显式开启思考强度，
+  // 也不接受非默认 temperature（且官方端点要求 max_completion_tokens）。
+  if (reasoningModel) {
+    delete nextPayload.temperature;
+    if (/api\.openai\.com/i.test(config.baseUrl) && nextPayload.max_tokens !== undefined) {
+      nextPayload.max_completion_tokens = nextPayload.max_tokens;
+      delete nextPayload.max_tokens;
+    }
+  }
+
+  if (!config.thinkingConfig?.enabled) {
+    return nextPayload;
+  }
+
+  const rawProtocol = config.thinkingConfig.protocol;
+  const effectiveProtocol =
+    rawProtocol === "auto" ||
+    rawProtocol === "anthropic_budget" ||
+    rawProtocol === "anthropic_adaptive"
+      ? "openai_reasoning_effort"
+      : rawProtocol;
+
+  if (effectiveProtocol === "qwen_thinking") {
+    if (!effort || effort === "off") {
+      nextPayload.enable_thinking = false;
+    } else {
+      nextPayload.enable_thinking = true;
+      const budget = resolveThinkingBudgetTokens(config.thinkingConfig, effort);
+      if (budget && budget > 0) {
+        nextPayload.thinking_budget = budget;
+      }
+    }
+    return nextPayload;
+  }
+
+  if (effectiveProtocol === "glm_thinking") {
+    nextPayload.thinking = { type: !effort || effort === "off" ? "disabled" : "enabled" };
+    return nextPayload;
+  }
+
+  // openai_reasoning_effort
+  if (effort && effort !== "off") {
+    nextPayload.reasoning_effort = effort === "max" ? "high" : effort;
+    delete nextPayload.temperature;
+  }
+
+  return nextPayload;
+}
 
 type StreamAggregation = {
   assistantText: string;
@@ -280,11 +356,14 @@ export function readOpenAICompatibleAgentTurnConfig(
   }
 
   return {
+    modelId: overrides.modelId ?? null,
     baseUrl: normalizeOpenAICompatibleBaseUrl(baseUrl),
     apiKey,
     model,
     timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000,
-    maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192
+    maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192,
+    thinkingConfig: overrides.thinkingConfig,
+    thinkingEffort: overrides.thinkingEffort ?? null
   };
 }
 
@@ -311,12 +390,16 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     signal?: AbortSignal;
   }): Promise<string | null> {
     const aggregation = this.createEmptyAggregation();
-    for await (const _event of this.streamChatCompletion({
-      model: this.config.model,
-      temperature: MODEL_TEMPERATURE,
-      messages: toOpenAIMessages(input.messages),
-      max_tokens: input.maxOutputTokens ?? this.config.maxOutputTokens ?? 8_192
-    }, aggregation, {
+    const payload = applyOpenAICompatibleThinkingPayload(
+      {
+        model: this.config.model,
+        temperature: MODEL_TEMPERATURE,
+        messages: toOpenAIMessages(input.messages),
+        max_tokens: input.maxOutputTokens ?? this.config.maxOutputTokens ?? 8_192
+      },
+      this.config
+    );
+    for await (const _event of this.streamChatCompletion(payload, aggregation, {
       sessionId: input.sessionId,
       purpose: input.purpose,
       signal: input.signal
@@ -472,7 +555,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     this.logger?.info(
       {
         requestId: input.requestId,
+        modelId: this.config.modelId ?? null,
         model: this.config.model,
+        thinkingEffort: this.config.thinkingEffort ?? null,
         baseUrl: this.config.baseUrl,
         requestUrl: input.requestUrl,
         stream: input.stream,
@@ -863,6 +948,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       for (const block of fallbackAggregation.blocks) {
         aggregation.blocks.push({ ...block });
       }
+      aggregation.thoughtText = fallbackAggregation.thoughtText;
       aggregation.assistantText = fallbackAggregation.assistantText;
       aggregation.finishReason = fallbackAggregation.finishReason;
       aggregation.toolCalls = fallbackAggregation.toolCalls.map((toolCall) => ({
@@ -1051,8 +1137,21 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     aggregation.transportResponseBodyText = completion.bodyText;
     const firstChoice = completion.parsed.choices?.[0];
 
+    const nonStreamReasoning =
+      typeof firstChoice?.message?.reasoning_content === "string"
+        ? firstChoice.message.reasoning_content
+        : typeof firstChoice?.message?.reasoning === "string"
+          ? firstChoice.message.reasoning
+          : "";
+    aggregation.thoughtText = nonStreamReasoning;
     aggregation.assistantText = firstChoice?.message?.content ?? "";
     aggregation.finishReason = firstChoice?.finish_reason ?? null;
+    if (aggregation.thoughtText) {
+      aggregation.blocks.push({
+        type: "thinking",
+        thinking: aggregation.thoughtText
+      });
+    }
     if (aggregation.assistantText) {
       aggregation.blocks.push({
         type: "text",
@@ -1087,6 +1186,8 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       provider: "openai-compatible";
       model: string;
       baseUrl: string;
+      modelId?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
       workspaceRoot: string;
       iterationNo: number;
       systemPrompt: string;
@@ -1171,6 +1272,8 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       provider: "openai-compatible",
       model: this.config.model,
       baseUrl: this.config.baseUrl,
+      modelId: this.config.modelId ?? null,
+      thinkingEffort: this.config.thinkingEffort ?? null,
       workspaceRoot: input.workspaceRoot,
       iterationNo: input.prompt.iterationNo,
       systemPrompt: input.prompt.systemPrompt,
@@ -1183,22 +1286,25 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     } as const;
 
     const openAiMessages = toOpenAIMessages(input.prompt.queryMessages);
-    const payload: ChatCompletionRequestPayload = {
-      model: this.config.model,
-      temperature: MODEL_TEMPERATURE,
-      parallel_tool_calls: false,
-      tool_choice: "auto",
-      max_tokens: this.config.maxOutputTokens ?? 8_192,
-      messages: openAiMessages,
-      tools: input.prompt.tools.map((tool) => ({
-        type: "function",
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.input_schema
-        }
-      }))
-    };
+    const payload = applyOpenAICompatibleThinkingPayload(
+      {
+        model: this.config.model,
+        temperature: MODEL_TEMPERATURE,
+        parallel_tool_calls: false,
+        tool_choice: "auto",
+        max_tokens: this.config.maxOutputTokens ?? 8_192,
+        messages: openAiMessages,
+        tools: input.prompt.tools.map((tool) => ({
+          type: "function",
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.input_schema
+          }
+        }))
+      },
+      this.config
+    );
     let payloadForAttempt = payload;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyAnthropicThinkingPayload,
   toAnthropicMessages,
   readAnthropicAgentTurnConfig,
   sanitizeAnthropicJsonForLog
@@ -68,11 +69,13 @@ test("toAnthropicMessages injects cache_control breakpoint on second-last user m
   // 倒数第二个 user message 的最后一个 block 应该打上 cache_control
   const secondLastUserMsg = userMessages[userMessages.length - 2];
   const lastBlock = secondLastUserMsg.content[secondLastUserMsg.content.length - 1];
+  assert.ok(lastBlock && lastBlock.type !== "thinking" && lastBlock.type !== "redacted_thinking");
   assert.deepEqual(lastBlock.cache_control, { type: "ephemeral" });
 
   // 最后一个（最新）user message 的 block 不应该打 cache_control
   const latestUserMsg = userMessages[userMessages.length - 1];
   const latestBlock = latestUserMsg.content[latestUserMsg.content.length - 1];
+  assert.ok(latestBlock && latestBlock.type !== "thinking" && latestBlock.type !== "redacted_thinking");
   assert.equal(latestBlock.cache_control, undefined);
 });
 
@@ -112,7 +115,9 @@ test("toAnthropicMessages respects enablePromptCaching: false", () => {
 
   for (const message of result.messages) {
     for (const block of message.content) {
-      assert.equal(block.cache_control, undefined, "Message blocks should not have cache_control when disabled");
+      if (block.type !== "thinking" && block.type !== "redacted_thinking") {
+        assert.equal(block.cache_control, undefined, "Message blocks should not have cache_control when disabled");
+      }
     }
   }
 });
@@ -214,4 +219,75 @@ test("sanitizeAnthropicJsonForLog sanitizes base64 image data in transport JSON 
   const sanitizedFormatted = sanitizeAnthropicJsonForLog(formattedJson);
   assert.ok(!sanitizedFormatted.includes("formatted-base64-payload"));
   assert.ok(sanitizedFormatted.includes('[omitted]'));
+});
+
+test("applyAnthropicThinkingPayload clamps budget_tokens below max_tokens and supports adaptive effort", () => {
+  const clamped = applyAnthropicThinkingPayload(
+    {
+      model: "claude-sonnet-4-5",
+      max_tokens: 8_192,
+      messages: [{ role: "user", content: [{ type: "text", text: "solve" }] }]
+    },
+    {
+      model: "claude-sonnet-4-5",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.deepEqual(clamped.thinking, { type: "enabled", budget_tokens: 7_168 });
+
+  const adaptive = applyAnthropicThinkingPayload(
+    {
+      model: "claude-opus-4-6",
+      max_tokens: 16_384,
+      messages: [{ role: "user", content: [{ type: "text", text: "solve" }] }]
+    },
+    {
+      model: "claude-opus-4-6",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_adaptive",
+        supportedEfforts: ["low", "medium", "high", "max"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "max"
+    }
+  );
+  assert.deepEqual(adaptive.thinking, { type: "adaptive" });
+  assert.deepEqual(adaptive.output_config, { effort: "max" });
+});
+
+test("toAnthropicMessages preserves signed thinking_blocks ahead of assistant text and tool_use", () => {
+  const result = toAnthropicMessages([
+    { role: "system", content: "sys" },
+    { role: "user", content: "inspect file" },
+    {
+      role: "assistant",
+      content: "Let me read it.",
+      thinking_blocks: [
+        { type: "thinking", thinking: "Need to inspect a.ts", signature: "sig_abc123" }
+      ],
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: { name: "Read", arguments: '{"file_path":"a.ts"}' }
+        }
+      ]
+    }
+  ]);
+
+  assert.equal(result.messages[1]?.role, "assistant");
+  assert.deepEqual(result.messages[1]?.content[0], {
+    type: "thinking",
+    thinking: "Need to inspect a.ts",
+    signature: "sig_abc123"
+  });
+  assert.equal(result.messages[1]?.content[1]?.type, "text");
+  assert.equal(result.messages[1]?.content[2]?.type, "tool_use");
 });

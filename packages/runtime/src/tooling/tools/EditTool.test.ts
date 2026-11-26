@@ -10,6 +10,10 @@ import type { ToolExecutionContext } from "../types.ts";
 
 const mockAppSettings = {
   accessPermission: "full_disk_access" as const,
+  models: [],
+  defaultModelId: null,
+  lastUsedModelId: null,
+  lastUsedThinkingEffort: null,
   llmBaseUrl: "",
   llmApiKey: "",
   llmModel: "",

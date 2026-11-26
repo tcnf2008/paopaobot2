@@ -54,6 +54,10 @@ class TestScriptedGateway extends ModelGateway {
 
 const mockAppSettings = {
   accessPermission: "workspace_only" as const,
+  models: [],
+  defaultModelId: null,
+  lastUsedModelId: null,
+  lastUsedThinkingEffort: null,
   llmBaseUrl: "",
   llmApiKey: "",
   llmModel: "",
@@ -362,12 +366,17 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
   assert.ok(wsAfterSwitch);
   assert.equal(wsAfterSwitch.defaultFolderId, backendFolder.id);
 
-  // 确认在切换默认目录后，会话依然可查
-  const wsFromBootstrap = runtime.bootstrapApp().sidebar.groups.find((g) => g.workspace.id === ws.id)?.workspace;
+  // 确认在切换默认目录后，会话及消息历史依然可查且不丢失
+  const appAfterSwitch = runtime.bootstrapApp();
+  const wsFromBootstrap = appAfterSwitch.sidebar.groups.find((g) => g.workspace.id === ws.id)?.workspace;
   assert.ok(wsFromBootstrap);
   assert.equal(wsFromBootstrap.defaultFolderId, backendFolder.id);
+  assert.ok(
+    appAfterSwitch.messages.some((m) => m.contentText === "Inspect the backend status"),
+    "Messages must remain readable by workspace.id after switching default folder"
+  );
 
-  // 再次发送消息，验证历史继续累加且不崩溃
+  // 再次发送消息，验证历史继续累加且冷启动重建后消息仍完整保留
   const sendResult2 = await runtime.sendMessage({
     workspaceId: ws.id,
     sessionId: session.id,
@@ -381,4 +390,15 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
     return currentSession?.status === "idle";
   });
   assert.equal(sendResult2.message.contentText, "Second message after default cwd switched");
+
+  const coldRuntime = createPaopaoRuntime({ dataRoot });
+  const coldApp = coldRuntime.bootstrapApp();
+  assert.ok(
+    coldApp.messages.some((m) => m.contentText === "Inspect the backend status"),
+    "First message must survive cold restart in multi-folder workspace"
+  );
+  assert.ok(
+    coldApp.messages.some((m) => m.contentText === "Second message after default cwd switched"),
+    "Second message must survive cold restart after switching default cwd"
+  );
 });

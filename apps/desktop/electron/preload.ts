@@ -76,6 +76,9 @@ const api: DesktopApi = {
   selectSession(input: SelectSessionInput) {
     return ipcRenderer.invoke("paopao:session-select", input);
   },
+  updateSessionModel(input) {
+    return ipcRenderer.invoke("paopao:session-update-model", input);
+  },
   renameSession(input: RenameSessionInput) {
     return ipcRenderer.invoke("paopao:session-rename", input);
   },

@@ -442,17 +442,23 @@ export class ToolExecutionPipeline {
   recordRecoveredToolCallFailure(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
-      input: {
+    input: {
       recovery: ToolCallRecovery;
+      thinkingBlocks?: import("@paopao/shared").TranscriptThinkingContentBlock[];
       trace: QueryTurnTrace | null;
       promptId: string | null;
     }
   ): TranscriptMessageSnapshot {
     const recoveredToolCallId = input.recovery.toolCallId ?? `recovery_${Date.now()}`;
+    const modelId = input.trace?.request.modelId ?? session.modelId ?? null;
+    const model = input.trace?.request.model ?? null;
+    const thinkingEffort =
+      input.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null;
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
       content: [
+        ...(input.thinkingBlocks ?? []),
         {
           type: "tool_use",
           id: recoveredToolCallId,
@@ -470,6 +476,9 @@ export class ToolExecutionPipeline {
           _recovered_tool_call_failure: input.recovery.errorCode
         },
         inputSummary: this.buildRecoveryInputSummary(input.recovery),
+        modelId,
+        model,
+        thinkingEffort,
         trace: input.trace
       },
       contentJson: {
@@ -479,6 +488,9 @@ export class ToolExecutionPipeline {
           _recovered_tool_call_failure: input.recovery.errorCode
         },
         inputSummary: this.buildRecoveryInputSummary(input.recovery),
+        modelId,
+        model,
+        thinkingEffort,
         trace: input.trace
       },
       isSidechain: session.kind === "sidechain",
@@ -574,6 +586,7 @@ export class ToolExecutionPipeline {
   ): TranscriptMessageSnapshot {
     const narration = this.getToolUseNarration(execution);
     const contentBlocks: NonNullable<TranscriptMessageSnapshot["content"]> = [
+      ...(execution.thinkingBlocks ?? []),
       ...(narration
         ? [
             {
@@ -589,6 +602,10 @@ export class ToolExecutionPipeline {
         input: execution.plan.input
       }
     ];
+    const modelId = execution.trace?.request.modelId ?? session.modelId ?? null;
+    const model = execution.trace?.request.model ?? null;
+    const thinkingEffort =
+      execution.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null;
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
@@ -600,6 +617,9 @@ export class ToolExecutionPipeline {
         toolName: execution.plan.toolName,
         input: execution.plan.input,
         inputSummary: execution.plan.inputSummary,
+        modelId,
+        model,
+        thinkingEffort,
         trace: execution.trace ?? null
       },
       contentJson: {
@@ -607,6 +627,9 @@ export class ToolExecutionPipeline {
         toolName: execution.plan.toolName,
         input: execution.plan.input,
         inputSummary: execution.plan.inputSummary,
+        modelId,
+        model,
+        thinkingEffort,
         trace: execution.trace ?? null
       },
       isSidechain: session.kind === "sidechain",
@@ -930,10 +953,15 @@ export class ToolExecutionPipeline {
     promptId: string | null,
     reason: "requires_action" | "error"
   ): TranscriptMessageSnapshot {
+    const modelId = execution.trace?.request.modelId ?? session.modelId ?? null;
+    const model = execution.trace?.request.model ?? null;
+    const thinkingEffort =
+      execution.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null;
     const toolUseMessage = this.appendMessage(workspace, session.id, {
       role: "assistant",
       kind: "tool_use",
       content: [
+        ...(execution.thinkingBlocks ?? []),
         {
           type: "tool_use",
           id: execution.toolCallId,
@@ -947,6 +975,9 @@ export class ToolExecutionPipeline {
         toolName: execution.plan.toolName,
         input: execution.plan.input,
         inputSummary: execution.plan.inputSummary,
+        modelId,
+        model,
+        thinkingEffort,
         trace: execution.trace ?? null
       },
       contentJson: {
@@ -954,6 +985,9 @@ export class ToolExecutionPipeline {
         toolName: execution.plan.toolName,
         input: execution.plan.input,
         inputSummary: execution.plan.inputSummary,
+        modelId,
+        model,
+        thinkingEffort,
         trace: execution.trace ?? null
       },
       isSidechain: session.kind === "sidechain",

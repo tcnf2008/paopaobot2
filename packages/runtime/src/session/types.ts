@@ -1,4 +1,9 @@
-import type { SessionCompactionSnapshot, SessionSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
+import type {
+  SessionCompactionSnapshot,
+  SessionSnapshot,
+  TranscriptMessageSnapshot,
+  TranscriptThinkingContentBlock
+} from "@paopao/shared";
 import type {
   ToolCallRecovery,
   QueryTurnDecision,
@@ -36,6 +41,7 @@ export type QueryLoopToolExecution = {
   toolCallId: string;
   assistantText: string | null;
   thought?: string | null;
+  thinkingBlocks?: TranscriptThinkingContentBlock[];
   trace: QueryTurnTrace | null;
 };
 
@@ -44,11 +50,13 @@ export type QueryLoopTurnOperation =
       type: "assistant_text";
       text: string;
       thought?: string | null;
+      thinkingBlocks?: TranscriptThinkingContentBlock[];
       trace: QueryTurnTrace | null;
     }
   | {
       type: "tool_recovery";
       recovery: ToolCallRecovery;
+      thinkingBlocks?: TranscriptThinkingContentBlock[];
       trace: QueryTurnTrace | null;
     }
   | {
@@ -70,12 +78,14 @@ export type QueryLoopTurnEvaluation =
       transition: "respond_to_user";
       assistantText: string;
       thought?: string | null;
+      thinkingBlocks?: TranscriptThinkingContentBlock[];
       trace: QueryTurnTrace | null;
     }
   | {
       transition: "await_user";
       assistantText: string;
       thought?: string | null;
+      thinkingBlocks?: TranscriptThinkingContentBlock[];
       trace: QueryTurnTrace | null;
     }
   | {

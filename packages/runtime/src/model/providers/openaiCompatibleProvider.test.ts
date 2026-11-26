@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Logger } from "pino";
-import { OpenAICompatibleAgentTurnProvider, toOpenAIMessages } from "./openaiCompatibleProvider.ts";
+import {
+  applyOpenAICompatibleThinkingPayload,
+  OpenAICompatibleAgentTurnProvider,
+  toOpenAIMessages
+} from "./openaiCompatibleProvider.ts";
 import type { QueryTurnProviderRequest } from "../types.ts";
 import type { ModelToolDefinition } from "../../tooling/types.ts";
 
@@ -539,4 +543,99 @@ test("toOpenAIMessages maps QueryProtocolContentPart image blocks into OpenAI im
 
   assert.equal(mapped[2].role, "user");
   assert.equal(mapped[2].content, "plain text user message");
+});
+
+test("applyOpenAICompatibleThinkingPayload injects protocol-specific parameters and avoids reasoning temperature errors", () => {
+  const basePayload = {
+    model: "gpt-5",
+    temperature: 0.1,
+    max_tokens: 8_192,
+    messages: [{ role: "user" as const, content: "hi" }]
+  };
+
+  const openaiPayload = applyOpenAICompatibleThinkingPayload(basePayload, {
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-5",
+    thinkingConfig: {
+      enabled: true,
+      protocol: "openai_reasoning_effort",
+      supportedEfforts: ["low", "medium", "high"],
+      defaultEffort: "medium"
+    },
+    thinkingEffort: "high"
+  });
+  assert.equal(openaiPayload.reasoning_effort, "high");
+  assert.equal(openaiPayload.temperature, undefined);
+  assert.equal(openaiPayload.max_completion_tokens, 8_192);
+  assert.equal(openaiPayload.max_tokens, undefined);
+
+  const qwenPayload = applyOpenAICompatibleThinkingPayload(
+    { ...basePayload, model: "qwen3.6-plus" },
+    {
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "qwen3.6-plus",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "qwen_thinking",
+        supportedEfforts: ["off", "low", "high"],
+        defaultEffort: "low"
+      },
+      thinkingEffort: "low"
+    }
+  );
+  assert.equal(qwenPayload.enable_thinking, true);
+  assert.equal(qwenPayload.thinking_budget, 4_096);
+
+  const glmOffPayload = applyOpenAICompatibleThinkingPayload(
+    { ...basePayload, model: "glm-4.7" },
+    {
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      model: "glm-4.7",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "glm_thinking",
+        supportedEfforts: ["off", "medium"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "off"
+    }
+  );
+  assert.deepEqual(glmOffPayload.thinking, { type: "disabled" });
+
+  // OpenAI reasoning models (gpt-5 / o3 / etc.) omit temperature and use max_completion_tokens
+  // on api.openai.com even when thinking is disabled or thinkingEffort is null (e.g. generateText)
+  const reasoningNoThinkingPayload = applyOpenAICompatibleThinkingPayload(
+    { ...basePayload, model: "o3-mini" },
+    {
+      baseUrl: "https://api.openai.com/v1",
+      model: "o3-mini",
+      thinkingConfig: {
+        enabled: false,
+        protocol: "auto",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: null
+    }
+  );
+  assert.equal(reasoningNoThinkingPayload.temperature, undefined);
+  assert.equal(reasoningNoThinkingPayload.max_completion_tokens, 8_192);
+  assert.equal(reasoningNoThinkingPayload.max_tokens, undefined);
+
+  // Qwen/GLM explicitly disable thinking when thinkingEffort is null (background disableThinking)
+  const qwenBgDisabled = applyOpenAICompatibleThinkingPayload(
+    { ...basePayload, model: "qwen3.6-plus" },
+    {
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "qwen3.6-plus",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "qwen_thinking",
+        supportedEfforts: ["low", "high"],
+        defaultEffort: "low"
+      },
+      thinkingEffort: null
+    }
+  );
+  assert.equal(qwenBgDisabled.enable_thinking, false);
 });

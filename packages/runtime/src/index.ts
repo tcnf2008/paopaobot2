@@ -54,9 +54,11 @@ import type {
   SubagentTaskSnapshot,
   TaskStatus,
   TaskSnapshot,
+  ThinkingEffort,
   TranscriptMessageSnapshot,
   TriggerAutomationInput,
   UpdateAutomationInput,
+  UpdateSessionModelInput,
   WorkspaceSidebarGroup,
   WorkspaceSnapshot
 } from "@paopao/shared";
@@ -64,7 +66,12 @@ import {
   buildAttachmentPromptSummary,
   getTranscriptMessagePromptText,
   getWorkspaceDefaultCwd,
-  getWorkspaceRoots
+  getWorkspaceRoots,
+  isModelConfigValid,
+  resolveDefaultModel,
+  resolveEffectiveModelForSession,
+  resolveInitialModelForNewSession,
+  resolveThinkingEffortForModel
 } from "@paopao/shared";
 import { createAppLogger, resolveProcessRuntimeInfo } from "./logging/logger.ts";
 import { ModelGateway, type ModelGatewayOptions } from "./model/gateway.ts";
@@ -120,7 +127,6 @@ type WorkspaceCache = {
   currentSessionId: string | null;
   sessions: SessionSnapshot[];
   tasks: TaskSnapshot[];
-  messagesBySessionId: Map<string, TranscriptMessageSnapshot[]>;
 };
 
 const APP_DIR_NAME = ".paopao";
@@ -325,7 +331,8 @@ export class PaopaoRuntime {
       nowIso,
       storageLayout,
       transcriptStore: this.transcriptStore,
-      workspaceIdFromRoot
+      workspaceIdFromRoot,
+      resolveInitialSessionModel: () => this.resolveModelForNewSession({})
     });
     this.taskStore = new TaskStore({
       createId,
@@ -403,7 +410,6 @@ export class PaopaoRuntime {
         });
       },
       onMessageCreated: (workspaceId, sessionId, message) => {
-        this.appendCachedMessage(workspaceId, sessionId, message);
         this.emitEvent({
           eventType: "session.message.created",
           workspaceId,
@@ -588,11 +594,22 @@ export class PaopaoRuntime {
         });
         this.emitTaskUpdated(workspace.id, task);
 
+        const appSettings = this.getAppSettings();
+        const isMemoryExtractor = agentDefinition.agentType === "memory-extractor";
+        const effectiveParent = resolveEffectiveModelForSession(appSettings, parentSession);
+        const subagentModel = isMemoryExtractor
+          ? resolveDefaultModel(appSettings)
+          : effectiveParent?.model ?? null;
+        const subagentEffort = isMemoryExtractor
+          ? null
+          : effectiveParent?.thinkingEffort ?? null;
         const childSession = this.sessionStore.createSession(workspace, {
           title: title?.trim() || `${parentSession.title} / ${agentDefinition.agentType}`,
           parentSessionId: parentSession.id,
           kind: "sidechain",
-          taskId: task.id
+          taskId: task.id,
+          modelId: subagentModel?.id ?? null,
+          thinkingEffort: subagentEffort
         });
         this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
           agentType: agentDefinition.agentType,
@@ -632,7 +649,7 @@ export class PaopaoRuntime {
           taskStore: this.taskStore
         });
         if (contextMessage) {
-          const appendedContextMessage = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
+          const appendedContextMessage = this.transcriptStore.appendMessage(workspace.id, childSession.id, {
             ...contextMessage,
             isSidechain: true,
             taskId: task.id,
@@ -648,7 +665,7 @@ export class PaopaoRuntime {
           });
         }
 
-        const message = this.transcriptStore.appendMessage(workspace.rootPath, childSession.id, {
+        const message = this.transcriptStore.appendMessage(workspace.id, childSession.id, {
           role: "user",
           kind: "text",
           contentText: taskPrompt,
@@ -656,7 +673,7 @@ export class PaopaoRuntime {
           taskId: task.id,
           promptId
         });
-        const updatedChildSession = this.sessionStore.updateSession(workspace.rootPath, childSession.id, {
+        const updatedChildSession = this.sessionStore.updateSession(workspace.id, childSession.id, {
           latestUserPrompt: taskPrompt,
           latestPromptId: message.promptId ?? null,
           lastMessageAt: message.createdAt,
@@ -889,15 +906,17 @@ export class PaopaoRuntime {
   createSessionForApp(input: CreateSessionInput): AppStateSnapshot {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+    const initialModel = this.resolveModelForNewSession(input);
     const session = this.sessionStore.createSession(workspace, {
       title: input.title,
       parentSessionId: input.parentSessionId,
       kind: input.kind,
-      taskId: input.taskId
+      taskId: input.taskId,
+      modelId: initialModel.modelId,
+      thinkingEffort: initialModel.thinkingEffort
     });
     this.upsertCachedSession(input.workspaceId, session);
     this.setCachedCurrentSessionId(input.workspaceId, session.id);
-    this.setCachedMessages(input.workspaceId, session.id, []);
     this.workspaceRegistryStore.setActive(input.workspaceId, session.id);
     this.emitEvent({
       eventType: "session.created",
@@ -909,6 +928,58 @@ export class PaopaoRuntime {
         browserSession: this.getBrowserSessionSnapshot(workspaceRoot, input.workspaceId, session.id)
       }
     });
+    return this.buildAppStateSnapshot();
+  }
+
+  updateSessionModelForApp(input: UpdateSessionModelInput): AppStateSnapshot {
+    const session = this.sessionStore.getSession(input.workspaceId, input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    if (this.runningSessions.has(input.sessionId)) {
+      throw new Error("当前会话正在执行中，请等待完成或终止后再切换模型。");
+    }
+
+    const appSettings = this.getAppSettings();
+    const targetModel = appSettings.models.find((candidate) => candidate.id === input.modelId);
+    if (!targetModel || !isModelConfigValid(targetModel)) {
+      throw new Error(`所选模型不存在或配置不完整: ${input.modelId}`);
+    }
+
+    const thinkingEffort = resolveThinkingEffortForModel(targetModel, input.thinkingEffort);
+    const nextContextUsage = session.contextUsage
+      ? {
+          usedTokens: session.contextUsage.usedTokens,
+          limitTokens: targetModel.contextWindowTokens,
+          usagePercent:
+            targetModel.contextWindowTokens > 0
+              ? (session.contextUsage.usedTokens / targetModel.contextWindowTokens) * 100
+              : 0,
+          reservedOutputTokens: targetModel.maxOutputTokens,
+          effectiveWindowTokens: Math.max(
+            1_024,
+            targetModel.contextWindowTokens - targetModel.maxOutputTokens
+          )
+        }
+      : session.contextUsage;
+
+    const updatedSession = this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
+      modelId: targetModel.id,
+      thinkingEffort,
+      ...(nextContextUsage !== undefined ? { contextUsage: nextContextUsage } : {})
+    });
+    this.upsertCachedSession(input.workspaceId, updatedSession);
+    this.emitEvent({
+      eventType: "session.updated",
+      workspaceId: input.workspaceId,
+      payload: { session: updatedSession }
+    });
+    if (updatedSession.kind === "primary" && updatedSession.sessionOrigin !== "automation") {
+      this.updateAppSettings({
+        lastUsedModelId: targetModel.id,
+        lastUsedThinkingEffort: thinkingEffort
+      });
+    }
     return this.buildAppStateSnapshot();
   }
 
@@ -1055,18 +1126,18 @@ export class PaopaoRuntime {
     }
 
     const keptMessages = this.transcriptStore.truncateMessages(
-      workspaceRoot,
+      input.workspaceId,
       input.sessionId,
       input.upToSequenceNo
     );
 
     this.memoryExtractionCursorStore.truncateCursor(
-      workspaceRoot,
+      input.workspaceId,
       input.sessionId,
       input.upToSequenceNo
     );
     this.sessionMemoryStore.truncateMemory(
-      workspaceRoot,
+      input.workspaceId,
       input.sessionId,
       input.upToSequenceNo
     );
@@ -1212,7 +1283,7 @@ export class PaopaoRuntime {
         workspace,
         sessionId: currentSession.id,
         initialUserPrompt:
-          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.rootPath, currentSession.id),
+          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.id, currentSession.id),
         promptId: currentSession.latestPromptId ?? createId("prompt"),
         resumeReason: "workspace_reopen"
       });
@@ -1232,15 +1303,17 @@ export class PaopaoRuntime {
   createSession(input: CreateSessionInput): CreateSessionResult {
     const workspaceRoot = this.getWorkspaceRoot(input.workspaceId);
     const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
+    const initialModel = this.resolveModelForNewSession(input);
     const session = this.sessionStore.createSession(workspace, {
       title: input.title,
       parentSessionId: input.parentSessionId,
       kind: input.kind,
-      taskId: input.taskId
+      taskId: input.taskId,
+      modelId: initialModel.modelId,
+      thinkingEffort: initialModel.thinkingEffort
     });
     this.upsertCachedSession(input.workspaceId, session);
     this.setCachedCurrentSessionId(input.workspaceId, session.id);
-    this.setCachedMessages(input.workspaceId, session.id, []);
     const sessions = this.ensureWorkspaceCacheById(input.workspaceId).sessions;
 
     this.emitEvent({
@@ -1312,7 +1385,39 @@ export class PaopaoRuntime {
   }
 
   updateAppSettings(input: Partial<AppSettings>): AppSettings {
-    return this.appSettingsStore.write(input);
+    const next = this.appSettingsStore.write(input);
+    this.emitEvent({
+      eventType: "settings.updated",
+      workspaceId: null,
+      payload: { appSettings: next }
+    });
+    return next;
+  }
+
+  private resolveModelForNewSession(input: {
+    modelId?: string | null;
+    thinkingEffort?: ThinkingEffort | null;
+  }): {
+    modelId: string | null;
+    thinkingEffort: ThinkingEffort | null;
+  } {
+    const appSettings = this.getAppSettings();
+    if (input.modelId) {
+      const resolved = resolveEffectiveModelForSession(appSettings, {
+        modelId: input.modelId,
+        thinkingEffort: input.thinkingEffort ?? null
+      });
+      return {
+        modelId: resolved?.model.id ?? null,
+        thinkingEffort: resolved?.thinkingEffort ?? null
+      };
+    }
+
+    const initial = resolveInitialModelForNewSession(appSettings);
+    return {
+      modelId: initial?.model.id ?? null,
+      thinkingEffort: initial?.thinkingEffort ?? null
+    };
   }
 
   readCustomInstructionsPreview(): CustomInstructionsPreviewSnapshot {
@@ -1505,6 +1610,32 @@ export class PaopaoRuntime {
     }
 
     let effectiveSession = session;
+    if (effectiveSession.kind === "primary" && effectiveSession.sessionOrigin !== "automation") {
+      const appSettings = this.getAppSettings();
+      const hadBoundModel = Boolean(effectiveSession.modelId);
+      const resolved = resolveEffectiveModelForSession(appSettings, effectiveSession);
+      if (resolved) {
+        if (
+          effectiveSession.modelId !== resolved.model.id ||
+          (effectiveSession.thinkingEffort ?? null) !== resolved.thinkingEffort
+        ) {
+          effectiveSession = this.sessionStore.updateSession(input.workspaceId, input.sessionId, {
+            modelId: resolved.model.id,
+            thinkingEffort: resolved.thinkingEffort
+          });
+        }
+        if (
+          (!hadBoundModel || !appSettings.lastUsedModelId) &&
+          (appSettings.lastUsedModelId !== resolved.model.id ||
+            appSettings.lastUsedThinkingEffort !== resolved.thinkingEffort)
+        ) {
+          this.updateAppSettings({
+            lastUsedModelId: resolved.model.id,
+            lastUsedThinkingEffort: resolved.thinkingEffort
+          });
+        }
+      }
+    }
     const attachments = normalizedAttachments.map((attachment) => {
       if (attachment.kind === "local_file") {
         return this.attachmentStore.importLocalFile({
@@ -1581,7 +1712,6 @@ export class PaopaoRuntime {
       messageCount: message.sequenceNo
     });
     this.upsertCachedSession(input.workspaceId, updatedSession);
-    this.appendCachedMessage(input.workspaceId, input.sessionId, message);
     this.emitEvent({
       eventType: "session.updated",
       workspaceId: input.workspaceId,
@@ -1777,8 +1907,7 @@ export class PaopaoRuntime {
       workspace,
       currentSessionId: this.sessionStore.getCurrentSessionId(rootPath) ?? currentSession.id,
       sessions,
-      tasks: this.listWorkspaceTasks(rootPath, true),
-      messagesBySessionId: new Map()
+      tasks: this.listWorkspaceTasks(rootPath, true)
     };
 
     this.workspaceRoots.set(workspace.id, workspace.rootPath);
@@ -1801,8 +1930,7 @@ export class PaopaoRuntime {
         workspace,
         currentSessionId: this.sessionStore.getCurrentSessionId(workspace.id) ?? currentSession.id,
         sessions,
-        tasks: this.listWorkspaceTasks(workspace.id, true),
-        messagesBySessionId: new Map()
+        tasks: this.listWorkspaceTasks(workspace.id, true)
       };
       this.workspaceRoots.set(workspace.id, workspace.rootPath);
       this.workspaceCache.set(workspace.id, cache);
@@ -1823,16 +1951,11 @@ export class PaopaoRuntime {
       this.sessionStore.getOrCreateLatestSession(cached.workspace) ??
       cached.sessions[0];
     const nextSessions = this.listWorkspaceSessions(workspaceId, true);
-    const validSessionIds = new Set(nextSessions.map((session) => session.id));
-    const messagesBySessionId = new Map(
-      [...cached.messagesBySessionId.entries()].filter(([sessionId]) => validSessionIds.has(sessionId))
-    );
     const nextCache: WorkspaceCache = {
       ...cached,
       currentSessionId: this.sessionStore.getCurrentSessionId(workspaceId) ?? currentSession.id,
       sessions: nextSessions,
-      tasks: this.listWorkspaceTasks(workspaceId, true),
-      messagesBySessionId
+      tasks: this.listWorkspaceTasks(workspaceId, true)
     };
 
     this.workspaceCache.set(workspaceId, nextCache);
@@ -1847,8 +1970,7 @@ export class PaopaoRuntime {
         workspace,
         currentSessionId: null,
         sessions: [],
-        tasks: [],
-        messagesBySessionId: new Map()
+        tasks: []
       });
     } else {
       this.workspaceCache.set(workspace.id, {
@@ -1894,16 +2016,13 @@ export class PaopaoRuntime {
 
   private removeCachedSession(workspaceId: string, sessionId: string): void {
     const cached = this.ensureWorkspaceCacheById(workspaceId);
-    const messagesBySessionId = new Map(cached.messagesBySessionId);
-    messagesBySessionId.delete(sessionId);
     this.workspaceCache.set(workspaceId, {
       ...cached,
       currentSessionId: cached.currentSessionId === sessionId ? null : cached.currentSessionId,
       sessions: cached.sessions.filter((session) => session.id !== sessionId),
       tasks: cached.tasks.map((task) =>
         task.childSessionId === sessionId ? { ...task, childSessionId: null } : task
-      ),
-      messagesBySessionId
+      )
     });
   }
 
@@ -1926,48 +2045,8 @@ export class PaopaoRuntime {
   }
 
   private getCachedMessages(workspaceId: string, sessionId: string): TranscriptMessageSnapshot[] {
-    const cached = this.ensureWorkspaceCacheById(workspaceId);
-    const existing = cached.messagesBySessionId.get(sessionId);
-    if (existing) {
-      return existing;
-    }
-
-    const messages = this.transcriptStore.listMessages(cached.rootPath, sessionId);
-    const nextMessagesBySessionId = new Map(cached.messagesBySessionId);
-    nextMessagesBySessionId.set(sessionId, messages);
-    this.workspaceCache.set(workspaceId, {
-      ...cached,
-      messagesBySessionId: nextMessagesBySessionId
-    });
-    return messages;
-  }
-
-  private setCachedMessages(
-    workspaceId: string,
-    sessionId: string,
-    messages: TranscriptMessageSnapshot[]
-  ): void {
-    const cached = this.ensureWorkspaceCacheById(workspaceId);
-    const messagesBySessionId = new Map(cached.messagesBySessionId);
-    messagesBySessionId.set(sessionId, messages);
-    this.workspaceCache.set(workspaceId, {
-      ...cached,
-      messagesBySessionId
-    });
-  }
-
-  private appendCachedMessage(
-    workspaceId: string,
-    sessionId: string,
-    message: TranscriptMessageSnapshot
-  ): void {
-    const messages = this.getCachedMessages(workspaceId, sessionId);
-    const existingIndex = messages.findIndex((candidate) => candidate.id === message.id);
-    const nextMessages =
-      existingIndex === -1
-        ? [...messages, message].sort((left, right) => left.sequenceNo - right.sequenceNo)
-        : messages.map((candidate, index) => (index === existingIndex ? message : candidate));
-    this.setCachedMessages(workspaceId, sessionId, nextMessages);
+    this.ensureWorkspaceCacheById(workspaceId);
+    return [...this.transcriptStore.listMessages(workspaceId, sessionId)];
   }
 
   private dropWorkspaceCache(workspaceId: string): void {
@@ -2126,7 +2205,7 @@ export class PaopaoRuntime {
         workspace,
         sessionId: currentSession.id,
         initialUserPrompt:
-          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.rootPath, currentSession.id),
+          currentSession.latestUserPrompt ?? this.inferLatestUserPrompt(workspace.id, currentSession.id),
         promptId: currentSession.latestPromptId ?? createId("prompt"),
         resumeReason: "workspace_reopen"
       });
@@ -2445,12 +2524,12 @@ export class PaopaoRuntime {
     promptId?: string | null;
     isSidechain?: boolean;
   }): TranscriptMessageSnapshot | null {
-    const session = this.sessionStore.getSession(input.workspace.rootPath, input.sessionId);
+    const session = this.sessionStore.getSession(input.workspace.id, input.sessionId);
     if (!session) {
       return null;
     }
 
-    const message = this.transcriptStore.appendMessage(input.workspace.rootPath, input.sessionId, {
+    const message = this.transcriptStore.appendMessage(input.workspace.id, input.sessionId, {
       role: input.role,
       kind: input.kind,
       contentText: input.contentText,
@@ -2459,12 +2538,11 @@ export class PaopaoRuntime {
       promptId: input.promptId,
       isSidechain: input.isSidechain ?? session.kind === "sidechain"
     });
-    const updatedSession = this.sessionStore.updateSession(input.workspace.rootPath, input.sessionId, {
+    const updatedSession = this.sessionStore.updateSession(input.workspace.id, input.sessionId, {
       lastMessageAt: message.createdAt,
       messageCount: message.sequenceNo
     });
     this.upsertCachedSession(input.workspace.id, updatedSession);
-    this.appendCachedMessage(input.workspace.id, input.sessionId, message);
     this.emitEvent({
       eventType: "session.updated",
       workspaceId: input.workspace.id,
@@ -2563,9 +2641,8 @@ export class PaopaoRuntime {
     status: "completed" | "failed" | "cancelled";
     handoff: ReturnType<typeof buildSubagentHandoff>;
   } {
-    const childMessages = this.transcriptStore.listMessages(input.workspace.rootPath, input.childSessionId);
-    this.setCachedMessages(input.workspace.id, input.childSessionId, childMessages);
-    const completedChildSession = this.sessionStore.getSession(input.workspace.rootPath, input.childSessionId);
+    const childMessages = this.transcriptStore.listMessages(input.workspace.id, input.childSessionId);
+    const completedChildSession = this.sessionStore.getSession(input.workspace.id, input.childSessionId);
     const task = this.taskStore.getTask(input.workspace.rootPath, input.taskId);
     const metadata = this.subagentStore.readMetadata(
       input.workspace.rootPath,
@@ -2731,7 +2808,7 @@ export class PaopaoRuntime {
         sessionId: childSession.id,
         initialUserPrompt:
           childSession.latestUserPrompt ??
-          this.inferLatestUserPrompt(workspace.rootPath, childSession.id),
+          this.inferLatestUserPrompt(workspace.id, childSession.id),
         promptId: childSession.latestPromptId ?? createId("prompt"),
         resumeReason: "workspace_reopen"
       });
@@ -2758,8 +2835,8 @@ export class PaopaoRuntime {
     });
   }
 
-  private inferLatestUserPrompt(workspaceRoot: string, sessionId: string): string {
-    const messages = this.getCachedMessages(workspaceIdFromRoot(workspaceRoot), sessionId);
+  private inferLatestUserPrompt(workspaceId: string, sessionId: string): string {
+    const messages = this.getCachedMessages(workspaceId, sessionId);
     const latestUserMessage = [...messages]
       .reverse()
       .find(
@@ -2839,9 +2916,15 @@ export class PaopaoRuntime {
 
       const workspace = this.sessionStore.upsertWorkspace(automation.workspaceRoot);
       this.ensureWorkspaceCache(automation.workspaceRoot);
+      const defaultModel = resolveDefaultModel(this.getAppSettings());
+      const defaultEffort = defaultModel
+        ? resolveThinkingEffortForModel(defaultModel, defaultModel.thinking?.defaultEffort)
+        : null;
       let session = this.sessionStore.createSession(workspace, {
         title: `Automation: ${automation.name}`,
         sessionOrigin: "automation",
+        modelId: defaultModel?.id ?? null,
+        thinkingEffort: defaultEffort,
         makeCurrent: false
       });
 

@@ -18,6 +18,7 @@ interface ComposerProps {
   sessionId: string | null;
   disabled: boolean;
   canCancel?: boolean;
+  modelSelector?: React.ReactNode;
   onSend: (draft: string, attachments: PendingAttachmentInput[]) => Promise<void>;
   onCancel?: () => Promise<void>;
 }
@@ -177,7 +178,15 @@ function parseHtmlToText(html: string): string {
   return text.trim();
 }
 
-export function Composer({ workspaceId, sessionId, disabled, canCancel = false, onSend, onCancel }: ComposerProps) {
+export function Composer({
+  workspaceId,
+  sessionId,
+  disabled,
+  canCancel = false,
+  modelSelector,
+  onSend,
+  onCancel
+}: ComposerProps) {
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, PendingComposerAttachment[]>>({});
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -438,10 +447,11 @@ export function Composer({ workspaceId, sessionId, disabled, canCancel = false, 
       />
       <div className="composer-footer">
         <div className="composer-hint-row">
+          {modelSelector}
           <span className="composer-hint">
             {sessionId && (draft || attachments.length > 0)
               ? "草稿和待发送附件会跟随当前会话保留"
-              : "Enter 发送，Shift+Enter 换行，支持多文件拖拽和图片粘贴"}
+              : "Enter 发送，Shift+Enter 换行，可拖拽文件或粘贴图片"}
           </span>
           {isDraggingFiles ? <span className="composer-drop-indicator">释放以上传附件</span> : null}
         </div>

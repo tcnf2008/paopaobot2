@@ -18,10 +18,11 @@ import type {
   SkillSnapshot,
   TaskSnapshot,
   TranscriptMessageSnapshot,
+  TranscriptThinkingContentBlock,
   WorkspaceSnapshot
 } from "@paopao/shared";
 import type { Logger } from "pino";
-import { ModelGateway } from "../model/gateway.ts";
+import { ModelGateway, type ModelInvocationTarget } from "../model/gateway.ts";
 import {
   buildQueryTurnPrompt,
   deriveStructuredCompaction,
@@ -683,10 +684,14 @@ export class QueryLoop {
             ...taskClosureRepairNotes
           ]
         });
+        const modelTarget: ModelInvocationTarget = {
+          modelId: refreshedSession.modelId ?? null,
+          thinkingEffort: refreshedSession.thinkingEffort ?? null
+        };
         const contextUsage = estimateQueryTurnContextUsage({
           messages: prompt.queryMessages,
           toolDefinitionsJson: prompt.toolDefinitionsJson,
-          contextBudget: this.options.modelGateway.getContextBudget()
+          contextBudget: this.options.modelGateway.getContextBudget(modelTarget)
         });
         this.updateSession(input.workspace, refreshedSession.id, {
           contextUsage
@@ -694,18 +699,21 @@ export class QueryLoop {
 
         let decision = null;
         try {
-          if (this.options.modelGateway.hasQueryTurn) {
-            for await (const event of this.options.modelGateway.streamQueryTurn({
-              prompt,
-              workspaceRoot: input.workspace.rootPath,
-              accessPermission: appSettings.accessPermission,
-              allowedRoots: effectiveAllowedRoots,
-              sessionDataDir: sessionWorkingDirectories.sessionDataDir,
-              sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
-              sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
-              sessionId: input.sessionId,
-              signal: input.signal
-            })) {
+          if (this.options.modelGateway.hasQueryTurnFor(modelTarget)) {
+            for await (const event of this.options.modelGateway.streamQueryTurn(
+              {
+                prompt,
+                workspaceRoot: input.workspace.rootPath,
+                accessPermission: appSettings.accessPermission,
+                allowedRoots: effectiveAllowedRoots,
+                sessionDataDir: sessionWorkingDirectories.sessionDataDir,
+                sessionOutputDir: sessionWorkingDirectories.sessionOutputDir,
+                sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
+                sessionId: input.sessionId,
+                signal: input.signal
+              },
+              modelTarget
+            )) {
               if (event.type === "stream_event") {
                 this.options.onStreamEvent(input.workspace.id, input.sessionId, event.event);
                 continue;
@@ -818,11 +826,26 @@ export class QueryLoop {
         }
 
         if (evaluation.transition === "respond_to_user") {
+          const finalContent = evaluation.thinkingBlocks?.length
+            ? [
+                ...evaluation.thinkingBlocks,
+                { type: "text" as const, text: evaluation.assistantText }
+              ]
+            : undefined;
+          const finalMetadata = {
+            modelId: evaluation.trace?.request.modelId ?? refreshedSession.modelId ?? null,
+            model: evaluation.trace?.request.model ?? null,
+            thinkingEffort:
+              evaluation.trace?.request.thinkingEffort ?? refreshedSession.thinkingEffort ?? null,
+            ...(evaluation.trace ? { trace: evaluation.trace } : {})
+          };
           const finalMessage = this.appendMessage(input.workspace, input.sessionId, {
             role: "assistant",
             kind: "text",
+            content: finalContent,
             contentText: evaluation.assistantText,
             thought: evaluation.thought ?? undefined,
+            metadata: finalMetadata,
             contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
             isSidechain: refreshedSession.kind === "sidechain",
             taskId: refreshedSession.taskId,
@@ -833,11 +856,26 @@ export class QueryLoop {
         }
 
         if (evaluation.transition === "await_user") {
+          const waitingContent = evaluation.thinkingBlocks?.length
+            ? [
+                ...evaluation.thinkingBlocks,
+                { type: "text" as const, text: evaluation.assistantText }
+              ]
+            : undefined;
+          const waitingMetadata = {
+            modelId: evaluation.trace?.request.modelId ?? refreshedSession.modelId ?? null,
+            model: evaluation.trace?.request.model ?? null,
+            thinkingEffort:
+              evaluation.trace?.request.thinkingEffort ?? refreshedSession.thinkingEffort ?? null,
+            ...(evaluation.trace ? { trace: evaluation.trace } : {})
+          };
           const waitingMessage = this.appendMessage(input.workspace, input.sessionId, {
             role: "assistant",
             kind: "status",
+            content: waitingContent,
             contentText: evaluation.assistantText,
             thought: evaluation.thought ?? undefined,
+            metadata: waitingMetadata,
             contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
             isSidechain: refreshedSession.kind === "sidechain",
             taskId: refreshedSession.taskId,
@@ -980,7 +1018,9 @@ export class QueryLoop {
     // changed) so the caller recomputes from the new compaction snapshot.
     const reusableView: TranscriptView = { visibleMessages, visibleRepair, normalizedTranscript };
     const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedTranscript.messages);
-    const contextBudget = this.options.modelGateway.getContextBudget();
+    const contextBudget = this.options.modelGateway.getContextBudget({
+      modelId: session.modelId ?? null
+    });
 
     if (visibleTokenCount <= contextBudget.compactionTriggerTokens) {
       return reusableView;
@@ -1024,6 +1064,7 @@ export class QueryLoop {
     const summaryText = await this.generateCompactionSummary(
       workspace.rootPath,
       session.id,
+      session.modelId ?? null,
       messagesToCompact,
       structuredSummary,
       existingCompaction,
@@ -1095,6 +1136,7 @@ export class QueryLoop {
   private async generateCompactionSummary(
     workspaceRoot: string,
     sessionId: string,
+    sessionModelId: string | null,
     messagesToCompact: TranscriptMessageSnapshot[],
     structuredSummary: SessionCompactionSnapshot["structuredSummary"],
     existingCompaction: SessionCompactionSnapshot | null,
@@ -1124,6 +1166,7 @@ export class QueryLoop {
       const generatedSummary = await this.options.modelGateway.generateText({
         workspaceRoot,
         sessionId,
+        modelTarget: { modelId: sessionModelId, disableThinking: true },
         messages: [
           ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
           ...buildCompactSummaryPrompt({
@@ -1132,7 +1175,8 @@ export class QueryLoop {
             existingCompaction
           })
         ],
-        maxOutputTokens: this.options.modelGateway.getContextBudget().compactSummaryMaxTokens,
+        maxOutputTokens: this.options.modelGateway.getContextBudget({ modelId: sessionModelId })
+          .compactSummaryMaxTokens,
         signal
       });
       if (generatedSummary?.trim()) {
@@ -1226,6 +1270,7 @@ export class QueryLoop {
           workspaceRoot: workspace.rootPath,
           sessionId: session.id,
           purpose: "session_memory",
+          modelTarget: { modelId: session.modelId ?? null, disableThinking: true },
           messages: [
             ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
             ...buildSessionMemoryUpdatePrompt({
@@ -1238,7 +1283,8 @@ export class QueryLoop {
           ],
           maxOutputTokens: Math.min(
             2_048,
-            this.options.modelGateway.getContextBudget().compactSummaryMaxTokens
+            this.options.modelGateway.getContextBudget({ modelId: session.modelId ?? null })
+              .compactSummaryMaxTokens
           )
         });
       } catch (error) {
@@ -1343,6 +1389,7 @@ export class QueryLoop {
       /need more|need a more specific|clarify|which file|which path|please provide|cannot continue/i.test(
         assistantText
       );
+    const thinkingBlocks = this.extractTranscriptThinkingBlocks(input.decision);
     const thought = input.decision?.thought ?? null;
 
     if (looksBlocked) {
@@ -1350,6 +1397,7 @@ export class QueryLoop {
         transition: "await_user",
         assistantText,
         thought,
+        thinkingBlocks,
         trace
       };
     }
@@ -1358,8 +1406,35 @@ export class QueryLoop {
       transition: "respond_to_user",
       assistantText,
       thought,
+      thinkingBlocks,
       trace
     };
+  }
+
+  private extractTranscriptThinkingBlocks(
+    decision: EvaluateTurnInput["decision"]
+  ): TranscriptThinkingContentBlock[] | undefined {
+    if (!decision?.blocks) {
+      return undefined;
+    }
+
+    const blocks: TranscriptThinkingContentBlock[] = [];
+    for (const block of decision.blocks) {
+      if (block.type !== "thinking") {
+        continue;
+      }
+      if (!block.thinking && !block.signature && !block.redacted) {
+        continue;
+      }
+      blocks.push({
+        type: "thinking",
+        thinking: block.thinking,
+        ...(block.signature ? { signature: block.signature } : {}),
+        ...(block.redacted ? { redacted: true, redactedData: block.redactedData ?? null } : {})
+      });
+    }
+
+    return blocks.length > 0 ? blocks : undefined;
   }
 
   private buildTaskClosureRepairNote(input: EvaluateTurnInput): string | null {
@@ -1389,6 +1464,16 @@ export class QueryLoop {
       return [];
     }
 
+    const thinkingBlocks = this.extractTranscriptThinkingBlocks(decision);
+    let attachedThinkingBlocks = false;
+    const consumeThinkingBlocks = (): TranscriptThinkingContentBlock[] | undefined => {
+      if (attachedThinkingBlocks || !thinkingBlocks?.length) {
+        return undefined;
+      }
+      attachedThinkingBlocks = true;
+      return thinkingBlocks;
+    };
+
     if (decision.blocks && decision.blocks.length > 0) {
       const operations: QueryLoopTurnOperation[] = [];
       const toolCallIdSeed = Date.now();
@@ -1404,6 +1489,7 @@ export class QueryLoop {
             type: "assistant_text",
             text,
             thought: decision.thought ?? null,
+            thinkingBlocks: consumeThinkingBlocks(),
             trace: decision.trace
           });
           continue;
@@ -1430,6 +1516,7 @@ export class QueryLoop {
                 ...recovery,
                 toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${block.toolCallIndex}`
               },
+              thinkingBlocks: consumeThinkingBlocks(),
               trace: decision.trace
             });
           }
@@ -1449,6 +1536,7 @@ export class QueryLoop {
               `toolcall_${toolCallIdSeed}_${block.toolCallIndex}`,
             assistantText: null,
             thought: decision.thought ?? null,
+            thinkingBlocks: consumeThinkingBlocks(),
             trace: decision.trace
           }
         });
@@ -1468,6 +1556,7 @@ export class QueryLoop {
             ...recovery,
             toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${recovery.toolCallIndex}`
           },
+          thinkingBlocks: consumeThinkingBlocks(),
           trace: decision.trace
         });
       }
@@ -1507,6 +1596,7 @@ export class QueryLoop {
           `toolcall_${toolCallIdSeed}_${plannedToolCall.toolCallIndex}`,
         assistantText: index === 0 ? trimmedAssistantText : null,
         thought: decision.thought ?? null,
+        thinkingBlocks: index === 0 ? consumeThinkingBlocks() : undefined,
         trace: decision.trace
       }
     }));
@@ -1517,6 +1607,7 @@ export class QueryLoop {
           ...recovery,
           toolCallId: recovery.toolCallId ?? `toolcall_${toolCallIdSeed}_${recovery.toolCallIndex}`
         },
+        thinkingBlocks: consumeThinkingBlocks(),
         trace: decision.trace
       });
     }
@@ -1642,7 +1733,17 @@ export class QueryLoop {
           role: "assistant",
           kind: "text",
           thought: operation.thought ?? null,
+          content: operation.thinkingBlocks?.length
+            ? [...operation.thinkingBlocks, { type: "text", text: operation.text }]
+            : undefined,
           contentText: operation.text,
+          metadata: {
+            modelId: operation.trace?.request.modelId ?? session.modelId ?? null,
+            model: operation.trace?.request.model ?? null,
+            thinkingEffort:
+              operation.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null,
+            ...(operation.trace ? { trace: operation.trace } : {})
+          },
           contentJson: operation.trace ? { trace: operation.trace } : undefined,
           isSidechain: session.kind === "sidechain",
           taskId: session.taskId,
@@ -1659,6 +1760,7 @@ export class QueryLoop {
       if (operation.type === "tool_recovery") {
         this.toolPipeline.recordRecoveredToolCallFailure(workspace, session, {
           recovery: operation.recovery,
+          thinkingBlocks: operation.thinkingBlocks,
           trace: operation.trace,
           promptId
         });

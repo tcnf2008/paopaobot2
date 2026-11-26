@@ -34,9 +34,11 @@ function mapQueryTurnToolCalls(toolCalls: AggregatedToolCall[]): QueryTurnToolCa
 
 function buildDecisionBlocks(
   assistantText: string | null,
-  toolCalls: QueryTurnToolCall[]
+  toolCalls: QueryTurnToolCall[],
+  thinkingBlocks: Extract<QueryTurnBlock, { type: "thinking" }>[] = []
 ): QueryTurnBlock[] {
   return [
+    ...thinkingBlocks,
     ...(assistantText ? ([{ type: "text", text: assistantText }] as QueryTurnBlock[]) : []),
     ...toolCalls.map(
       (toolCall, index) =>
@@ -312,8 +314,11 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   const structuredToolCalls = input.toolCalls?.filter((toolCall) => Boolean(toolCall.function.name)) ?? [];
   const toolCalls = mapQueryTurnToolCalls(structuredToolCalls);
   const assistantText = sanitizeAssistantTextForDisplay(input.assistantText, toolCalls.length > 0);
+  const thinkingBlocks = (input.blocks ?? []).filter(
+    (block): block is Extract<QueryTurnBlock, { type: "thinking" }> => block.type === "thinking"
+  );
   const finalBlocks = shouldRebuildBlocks(input.blocks, toolCalls)
-    ? buildDecisionBlocks(assistantText, toolCalls)
+    ? buildDecisionBlocks(assistantText, toolCalls, thinkingBlocks)
     : normalizeDecisionBlocks(input.blocks ?? [], toolCalls);
   const { plans, plannedToolCalls, toolCallRecoveries } = parseToolPlans(
     input.workspaceRoot,

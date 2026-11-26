@@ -6392,3 +6392,99 @@ test("runtime exposes runtime capability manifests", async () => {
   assert.equal(manifests[0]?.name, "web.fetch");
   assert.equal(manifests[0]?.provider, "test-provider");
 });
+
+test("runtime supports multi-model selection, last-used inheritance, fallback to default, and session isolation", async () => {
+  const dataRoot = createTempDir("paopao-multimodel-data-");
+  const workspaceRoot = createTempDir("paopao-multimodel-ws-");
+  const runtime = createPaopaoRuntime({ dataRoot });
+
+  runtime.updateAppSettings({
+    models: [
+      {
+        id: "mdl_default",
+        name: "Default Model",
+        apiProtocol: "openai_compatible",
+        baseUrl: "https://default.example.com/v1",
+        apiKey: "key-default",
+        model: "gpt-4.1",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 8_192,
+        thinking: {
+          enabled: false,
+          protocol: "auto",
+          supportedEfforts: ["low", "medium", "high"],
+          defaultEffort: "medium"
+        }
+      },
+      {
+        id: "mdl_reasoner",
+        name: "Reasoner Pro",
+        apiProtocol: "anthropic",
+        baseUrl: "https://reasoner.example.com",
+        apiKey: "key-reasoner",
+        model: "claude-sonnet-4-5",
+        contextWindowTokens: 200_000,
+        maxOutputTokens: 16_384,
+        thinking: {
+          enabled: true,
+          protocol: "anthropic_budget",
+          supportedEfforts: ["off", "low", "medium", "high"],
+          defaultEffort: "medium"
+        }
+      }
+    ],
+    defaultModelId: "mdl_default"
+  });
+
+  const opened = runtime.openWorkspaceForApp(workspaceRoot);
+  assert.ok(opened.workspace);
+  const firstSession = opened.session!;
+  assert.equal(firstSession.modelId, "mdl_default");
+  assert.equal(firstSession.thinkingEffort, null);
+
+  // Switch first session to mdl_reasoner with high effort
+  const updatedState = runtime.updateSessionModelForApp({
+    workspaceId: opened.workspace.id,
+    sessionId: firstSession.id,
+    modelId: "mdl_reasoner",
+    thinkingEffort: "high"
+  });
+  assert.equal(updatedState.session?.modelId, "mdl_reasoner");
+  assert.equal(updatedState.session?.thinkingEffort, "high");
+  assert.equal(runtime.getAppSettings().lastUsedModelId, "mdl_reasoner");
+  assert.equal(runtime.getAppSettings().lastUsedThinkingEffort, "high");
+
+  // New session automatically picks lastUsedModelId + lastUsedThinkingEffort
+  const secondState = runtime.createSessionForApp({ workspaceId: opened.workspace.id });
+  assert.equal(secondState.session?.modelId, "mdl_reasoner");
+  assert.equal(secondState.session?.thinkingEffort, "high");
+
+  // Switch second session to default model, then view first session again ->
+  // viewing/creating doesn't get confused and switching back keeps per-session binding
+  runtime.updateSessionModelForApp({
+    workspaceId: opened.workspace.id,
+    sessionId: secondState.session!.id,
+    modelId: "mdl_default",
+    thinkingEffort: null
+  });
+  assert.equal(runtime.getAppSettings().lastUsedModelId, "mdl_default");
+
+  // Selecting firstSession (which is bound to mdl_reasoner) must NOT overwrite global lastUsedModelId
+  const reselectedFirst = runtime.selectSessionForApp({
+    workspaceId: opened.workspace.id,
+    sessionId: firstSession.id
+  });
+  assert.equal(reselectedFirst.session?.modelId, "mdl_reasoner");
+  assert.equal(reselectedFirst.session?.thinkingEffort, "high");
+  assert.equal(runtime.getAppSettings().lastUsedModelId, "mdl_default");
+
+  // Delete mdl_reasoner -> new session falls back to defaultModelId when lastUsed was mdl_reasoner
+  runtime.updateAppSettings({
+    models: [runtime.getAppSettings().models[0]!],
+    defaultModelId: "mdl_default",
+    lastUsedModelId: "mdl_reasoner"
+  });
+  const thirdState = runtime.createSessionForApp({ workspaceId: opened.workspace.id });
+  assert.equal(thirdState.session?.modelId, "mdl_default");
+  assert.equal(thirdState.session?.thinkingEffort, null);
+});

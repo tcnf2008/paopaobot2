@@ -15,6 +15,7 @@ import type {
   SidebarSnapshot,
   SkillLibrarySnapshot,
   TaskSnapshot,
+  ThinkingEffort,
   TranscriptMessageSnapshot,
   WorkspaceSnapshot
 } from "@paopao/shared";
@@ -57,6 +58,10 @@ type StateUpdater = (current: PaopaoState) => PaopaoState;
 const INITIAL_STATE: PaopaoState = {
   appSettings: {
     accessPermission: "workspace_only",
+    models: [],
+    defaultModelId: null,
+    lastUsedModelId: null,
+    lastUsedThinkingEffort: null,
     llmBaseUrl: "",
     llmApiKey: "",
     llmModel: "",
@@ -487,6 +492,13 @@ class PaopaoStore {
         };
       }
 
+      if (event.eventType === "settings.updated") {
+        return {
+          ...current,
+          appSettings: event.payload.appSettings
+        };
+      }
+
       return current;
     });
 
@@ -692,6 +704,27 @@ class PaopaoStore {
         this.hydrateAppState(result);
       } catch (error) {
         this.setError(error instanceof Error ? error.message : "Failed to switch session.");
+      }
+    },
+    updateSessionModel: async (
+      workspaceId: string,
+      sessionId: string,
+      modelId: string,
+      thinkingEffort: ThinkingEffort | null
+    ): Promise<void> => {
+      this.setError(null);
+
+      try {
+        const result = await window.paopao.updateSessionModel({
+          workspaceId,
+          sessionId,
+          modelId,
+          thinkingEffort
+        });
+        this.hydrateAppState(result);
+      } catch (error) {
+        this.setError(error instanceof Error ? error.message : "Failed to switch model.");
+        throw error;
       }
     },
     renameSession: async (workspaceId: string, sessionId: string, title: string): Promise<void> => {

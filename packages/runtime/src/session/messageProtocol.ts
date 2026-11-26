@@ -6,7 +6,7 @@ import {
   getTranscriptToolResultText,
   sanitizeAssistantTextForDisplay
 } from "@paopao/shared";
-import type { AttachmentAssetSnapshot, TranscriptMessageSnapshot } from "@paopao/shared";
+import type { AttachmentAssetSnapshot, TranscriptMessageSnapshot, TranscriptThinkingContentBlock } from "@paopao/shared";
 import type {
   QueryProtocolContentPart,
   QueryProtocolImageContentPart,
@@ -310,6 +310,37 @@ function compactToolResultContent(
     .join(" ");
 }
 
+function extractProtocolThinkingBlocks(
+  message: TranscriptMessageSnapshot
+): NonNullable<Extract<QueryProtocolMessage, { role: "assistant" }>["thinking_blocks"]> | undefined {
+  const blocks = (message.content ?? []).filter(
+    (block): block is TranscriptThinkingContentBlock => block.type === "thinking"
+  );
+  if (blocks.length === 0) {
+    return undefined;
+  }
+
+  const result: NonNullable<Extract<QueryProtocolMessage, { role: "assistant" }>["thinking_blocks"]> = [];
+  for (const block of blocks) {
+    if (block.redacted && typeof block.redactedData === "string" && block.redactedData.length > 0) {
+      result.push({
+        type: "redacted_thinking",
+        data: block.redactedData
+      });
+      continue;
+    }
+    if (typeof block.signature === "string" && block.signature.length > 0) {
+      result.push({
+        type: "thinking",
+        thinking: block.thinking,
+        signature: block.signature
+      });
+    }
+  }
+
+  return result.length > 0 ? result : undefined;
+}
+
 export function normalizeTranscriptForModel(
   messages: TranscriptMessageSnapshot[],
   options?: {
@@ -402,9 +433,11 @@ export function normalizeTranscriptForModel(
             : null,
         input: getTranscriptToolInput(message)
       });
+      const thinkingBlocks = extractProtocolThinkingBlocks(message);
       normalized.push({
         role: "assistant",
         content: sanitizeAssistantTextForDisplay(getTranscriptMessageText(message) || null, true),
+        ...(thinkingBlocks ? { thinking_blocks: thinkingBlocks } : {}),
         tool_calls: [
           {
             id: toolCallId,
@@ -462,12 +495,14 @@ export function normalizeTranscriptForModel(
     }
 
     if (message.role === "assistant") {
+      const thinkingBlocks = extractProtocolThinkingBlocks(message);
       normalized.push({
         role: "assistant",
         content: sanitizeAssistantTextForDisplay(
           mergeTextWithAttachmentSummary(getTranscriptMessageText(message) || null, message),
           false
-        )
+        ),
+        ...(thinkingBlocks ? { thinking_blocks: thinkingBlocks } : {})
       });
       continue;
     }

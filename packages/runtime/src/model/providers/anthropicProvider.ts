@@ -5,22 +5,31 @@ import {
   type AggregatedToolCall
 } from "../providerProtocol.ts";
 import type {
+  QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnProviderEvent,
   QueryTurnProvider,
   QueryTurnProviderRequest,
   QueryTurnTrace
 } from "../types.ts";
+import {
+  resolveThinkingBudgetTokens,
+  type ModelThinkingConfig,
+  type ThinkingEffort
+} from "@paopao/shared";
 import type { Logger } from "pino";
 import type { ModelTextGenerationPurpose } from "../gateway.ts";
 
 export type AnthropicAgentTurnConfig = {
+  modelId?: string | null;
   baseUrl: string;
   apiKey: string;
   model: string;
   timeoutMs: number;
   maxOutputTokens?: number;
   enablePromptCaching?: boolean;
+  thinkingConfig?: ModelThinkingConfig;
+  thinkingEffort?: ThinkingEffort | null;
 };
 
 export type AnthropicCacheControl = {
@@ -65,9 +74,22 @@ type AnthropicImageBlock = {
   cache_control?: AnthropicCacheControl;
 };
 
+type AnthropicThinkingBlock = {
+  type: "thinking";
+  thinking: string;
+  signature: string;
+};
+
+type AnthropicRedactedThinkingBlock = {
+  type: "redacted_thinking";
+  data: string;
+};
+
 type AnthropicMessage = {
   role: "user" | "assistant";
   content: Array<
+    | AnthropicThinkingBlock
+    | AnthropicRedactedThinkingBlock
     | AnthropicTextBlock
     | AnthropicToolUseBlock
     | AnthropicToolResultBlock
@@ -88,6 +110,17 @@ type AnthropicMessagesRequest = {
   system?: string | AnthropicSystemBlock[];
   messages: AnthropicMessage[];
   tools?: AnthropicToolDefinition[];
+  thinking?:
+    | {
+        type: "enabled";
+        budget_tokens: number;
+      }
+    | {
+        type: "adaptive";
+      };
+  output_config?: {
+    effort: "low" | "medium" | "high" | "max";
+  };
 };
 
 type AnthropicMessagesResponse = {
@@ -96,7 +129,8 @@ type AnthropicMessagesResponse = {
   role?: "assistant";
   content?: Array<
     | { type?: "text"; text?: string }
-    | { type?: "thinking"; thinking?: string }
+    | { type?: "thinking"; thinking?: string; signature?: string }
+    | { type?: "redacted_thinking"; data?: string }
     | { type?: "tool_use"; id?: string; name?: string; input?: Record<string, unknown> }
   >;
   stop_reason?: string | null;
@@ -168,12 +202,15 @@ export function readAnthropicAgentTurnConfig(
   }
 
   return {
+    modelId: overrides.modelId ?? null,
     baseUrl: normalizeAnthropicBaseUrl(baseUrl),
     apiKey,
     model,
     timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000,
     maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192,
-    enablePromptCaching
+    enablePromptCaching,
+    thinkingConfig: overrides.thinkingConfig,
+    thinkingEffort: overrides.thinkingEffort ?? null
   };
 }
 
@@ -258,6 +295,21 @@ export function toAnthropicMessages(
     }
 
     if (message.role === "assistant") {
+      for (const thinkingBlock of message.thinking_blocks ?? []) {
+        if (thinkingBlock.type === "redacted_thinking" && thinkingBlock.data) {
+          pushContent("assistant", {
+            type: "redacted_thinking",
+            data: thinkingBlock.data
+          });
+        } else if (thinkingBlock.type === "thinking" && thinkingBlock.signature) {
+          pushContent("assistant", {
+            type: "thinking",
+            thinking: thinkingBlock.thinking,
+            signature: thinkingBlock.signature
+          });
+        }
+      }
+
       if (message.content?.trim()) {
         pushContent("assistant", {
           type: "text",
@@ -321,7 +373,7 @@ export function toAnthropicMessages(
       const secondLastUserIndex = userMessageIndexes[userMessageIndexes.length - 2];
       const targetUserMsg = projected[secondLastUserIndex];
       const lastBlock = targetUserMsg?.content[targetUserMsg.content.length - 1];
-      if (lastBlock) {
+      if (lastBlock && lastBlock.type !== "thinking" && lastBlock.type !== "redacted_thinking") {
         lastBlock.cache_control = { type: "ephemeral" };
       }
     }
@@ -342,9 +394,73 @@ function extractAssistantText(content: AnthropicMessagesResponse["content"]): st
 
 function extractThoughtText(content: AnthropicMessagesResponse["content"]): string {
   return (content ?? [])
-    .filter((block): block is { type?: "thinking"; thinking?: string } => block?.type === "thinking")
+    .filter((block): block is { type?: "thinking"; thinking?: string; signature?: string } => block?.type === "thinking")
     .map((block) => block.thinking ?? "")
     .join("");
+}
+
+function extractThinkingTurnBlocks(
+  content: AnthropicMessagesResponse["content"]
+): Extract<QueryTurnBlock, { type: "thinking" }>[] {
+  const blocks: Extract<QueryTurnBlock, { type: "thinking" }>[] = [];
+  for (const block of content ?? []) {
+    if (block?.type === "thinking") {
+      blocks.push({
+        type: "thinking",
+        thinking: block.thinking ?? "",
+        signature: typeof block.signature === "string" ? block.signature : null
+      });
+    } else if (block?.type === "redacted_thinking" && typeof block.data === "string") {
+      blocks.push({
+        type: "thinking",
+        thinking: "",
+        redacted: true,
+        redactedData: block.data
+      });
+    }
+  }
+  return blocks;
+}
+
+export function applyAnthropicThinkingPayload(
+  payload: AnthropicMessagesRequest,
+  config: Pick<AnthropicAgentTurnConfig, "model" | "thinkingConfig" | "thinkingEffort">,
+  logger?: Logger
+): AnthropicMessagesRequest {
+  const effort = config.thinkingEffort ?? null;
+  if (!config.thinkingConfig?.enabled || !effort || effort === "off") {
+    return payload;
+  }
+
+  const nextPayload: AnthropicMessagesRequest = { ...payload };
+  const rawProtocol = config.thinkingConfig.protocol;
+  const effectiveProtocol =
+    rawProtocol === "anthropic_adaptive" ? "anthropic_adaptive" : "anthropic_budget";
+
+  if (effectiveProtocol === "anthropic_adaptive") {
+    nextPayload.thinking = { type: "adaptive" };
+    nextPayload.output_config = {
+      effort: effort === "minimal" ? "low" : effort
+    };
+    return nextPayload;
+  }
+
+  const maxTokens = nextPayload.max_tokens;
+  if (maxTokens <= 1_024) {
+    logger?.warn(
+      { model: config.model, maxTokens, effort },
+      "Skipping Anthropic extended thinking because max_tokens <= 1024"
+    );
+    return nextPayload;
+  }
+
+  const rawBudget = resolveThinkingBudgetTokens(config.thinkingConfig, effort) ?? 4_096;
+  const clampedBudget = Math.max(1_024, Math.min(rawBudget, maxTokens - 1_024));
+  nextPayload.thinking = {
+    type: "enabled",
+    budget_tokens: clampedBudget
+  };
+  return nextPayload;
 }
 
 function extractToolCalls(content: AnthropicMessagesResponse["content"]): AggregatedToolCall[] {
@@ -440,13 +556,17 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
           }))
         : undefined;
 
-    const payload: AnthropicMessagesRequest = {
-      model: this.config.model,
-      max_tokens: this.config.maxOutputTokens ?? 8_192,
-      system: projected.system || undefined,
-      messages: projected.messages,
-      tools: toolsPayload
-    };
+    const payload = applyAnthropicThinkingPayload(
+      {
+        model: this.config.model,
+        max_tokens: this.config.maxOutputTokens ?? 8_192,
+        system: projected.system || undefined,
+        messages: projected.messages,
+        tools: toolsPayload
+      },
+      this.config,
+      this.logger
+    );
     const response = await this.createMessage(payload, {
       sessionId: input.sessionId ?? null,
       signal: input.signal
@@ -454,12 +574,26 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
 
     const assistantText = extractAssistantText(response.parsed.content).trim() || null;
     const thought = extractThoughtText(response.parsed.content).trim() || null;
+    const thinkingBlocks = extractThinkingTurnBlocks(response.parsed.content);
     const toolCalls = extractToolCalls(response.parsed.content);
+    const decisionBlocks: QueryTurnBlock[] = [
+      ...thinkingBlocks,
+      ...(assistantText ? [{ type: "text", text: assistantText } as const] : []),
+      ...toolCalls.map((toolCall, index) => ({
+        type: "tool_call" as const,
+        toolCallIndex: index,
+        toolCallId: toolCall.id,
+        toolName: toolCall.function.name,
+        argumentsJson: toolCall.function.arguments
+      }))
+    ];
     const trace: QueryTurnTrace = {
       request: {
         provider: "anthropic",
         model: this.config.model,
         baseUrl: this.config.baseUrl,
+        modelId: this.config.modelId ?? null,
+        thinkingEffort: this.config.thinkingEffort ?? null,
         workspaceRoot: input.workspaceRoot,
         iterationNo: input.prompt.iterationNo,
         systemPrompt: input.prompt.systemPrompt,
@@ -482,17 +616,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
           name: toolCall.function.name,
           argumentsJson: toolCall.function.arguments
         })),
-        blocks: [
-          ...(thought ? [{ type: "thinking", thinking: thought } as const] : []),
-          ...(assistantText ? [{ type: "text", text: assistantText } as const] : []),
-          ...toolCalls.map((toolCall, index) => ({
-            type: "tool_call" as const,
-            toolCallIndex: index,
-            toolCallId: toolCall.id,
-            toolName: toolCall.function.name,
-            argumentsJson: toolCall.function.arguments
-          }))
-        ],
+        blocks: decisionBlocks,
         streamed: false,
         transportResponseStatus: response.status,
         transportResponseBodyText: response.bodyText
@@ -511,7 +635,8 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       thought,
       finishReason: mapStopReason(response.parsed.stop_reason),
       turnLabel: this.label,
-      trace
+      trace,
+      blocks: decisionBlocks
     });
   }
 
@@ -533,7 +658,9 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     this.logger?.info(
       {
         provider: "anthropic",
+        modelId: this.config.modelId ?? null,
         model: this.config.model,
+        thinkingEffort: this.config.thinkingEffort ?? null,
         baseUrl: this.config.baseUrl,
         requestUrl,
         sessionId: logContext.sessionId ?? null,

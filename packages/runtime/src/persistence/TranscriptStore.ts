@@ -23,7 +23,32 @@ type TranscriptStoreOptions = {
   createId: (prefix: string) => string;
   nowIso: () => string;
   storageLayout: StorageLayout;
+  maxCachedSessions?: number;
+  maxCachedMessages?: number;
+  readChunkSizeBytes?: number;
 };
+
+const DEFAULT_MAX_CACHED_SESSIONS = 12;
+const DEFAULT_MAX_CACHED_MESSAGES = 8_000;
+const DEFAULT_READ_CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+
+const TRACE_REQUEST_SUMMARY_KEYS = [
+  "provider",
+  "model",
+  "baseUrl",
+  "modelId",
+  "thinkingEffort",
+  "iterationNo",
+  "transcriptMessageCount",
+  "compacted"
+] as const;
+
+const TRACE_RESPONSE_SUMMARY_KEYS = [
+  "finishReason",
+  "selectedToolName",
+  "streamed",
+  "transportResponseStatus"
+] as const;
 
 type AppendMessageInput = {
   role: TranscriptMessageRole;
@@ -48,12 +73,97 @@ type PersistedAttachmentReference = {
   assetId: string;
 };
 
-type PersistedTranscriptMessageSnapshot = Omit<TranscriptMessageSnapshot, "attachments"> & {
+type PersistedTranscriptMessageSnapshot = Omit<TranscriptMessageSnapshot, "attachments" | "contentJson"> & {
+  contentJson?: Record<string, unknown> | null;
   attachments?: Array<AttachmentAssetSnapshot | PersistedAttachmentReference> | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object";
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function pickDefinedFields(
+  source: Record<string, unknown>,
+  keys: readonly string[]
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (source[key] !== undefined) {
+      result[key] = source[key];
+    }
+  }
+  return result;
+}
+
+/**
+ * 将 QueryTurnTrace 压缩为轻量摘要，剥离每轮重复的大字段（systemPrompt、
+ * transcriptMessages、toolDefinitionsJson、transportRequestBodyJson、transportResponseBodyText 等），
+ * 仅保留 UI 与诊断需要的关键标量信息（如 durationMs、model、finishReason）。
+ */
+export function compactTraceForPersistence(trace: unknown): unknown {
+  if (!isRecord(trace)) {
+    return trace;
+  }
+
+  const compacted: Record<string, unknown> = {};
+  if (typeof trace.durationMs === "number") {
+    compacted.durationMs = trace.durationMs;
+  }
+  if (isRecord(trace.request)) {
+    compacted.request = pickDefinedFields(trace.request, TRACE_REQUEST_SUMMARY_KEYS);
+  }
+  if (isRecord(trace.response)) {
+    compacted.response = pickDefinedFields(trace.response, TRACE_RESPONSE_SUMMARY_KEYS);
+  }
+  return compacted;
+}
+
+function compactMessageMetadata(
+  value: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (!("trace" in value) || value.trace === undefined) {
+    return value;
+  }
+  return {
+    ...value,
+    trace: compactTraceForPersistence(value.trace)
+  };
+}
+
+function areJsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
+function isRedundantContentJson(
+  metadata: Record<string, unknown> | null,
+  contentJson: Record<string, unknown> | null
+): boolean {
+  if (!metadata || !contentJson) {
+    return false;
+  }
+  if (metadata === contentJson) {
+    return true;
+  }
+  const contentKeys = Object.keys(contentJson);
+  if (
+    contentKeys.length === 1 &&
+    contentKeys[0] === "trace" &&
+    "trace" in metadata &&
+    areJsonValuesEqual(metadata.trace, contentJson.trace)
+  ) {
+    return true;
+  }
+  return areJsonValuesEqual(metadata, contentJson);
 }
 
 function isAttachmentSnapshot(value: unknown): value is AttachmentAssetSnapshot {
@@ -118,6 +228,23 @@ function deriveContentFromLegacyInput(input: AppendMessageInput): TranscriptCont
   ];
 }
 
+function compactAndDeduplicateMetadata(
+  rawMetadata: Record<string, unknown> | null | undefined,
+  rawContentJson: Record<string, unknown> | null | undefined
+): {
+  metadata: Record<string, unknown> | null;
+  deduplicatedContentJson: Record<string, unknown> | null;
+} {
+  const compactedMetadata = compactMessageMetadata(rawMetadata);
+  const compactedContentJson = compactMessageMetadata(rawContentJson);
+  const metadata = compactedMetadata ?? compactedContentJson ?? null;
+  const deduplicatedContentJson =
+    compactedContentJson && !isRedundantContentJson(metadata, compactedContentJson)
+      ? compactedContentJson
+      : null;
+  return { metadata, deduplicatedContentJson };
+}
+
 function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: TranscriptMessageSnapshot): TranscriptMessageSnapshot {
   const content =
     Array.isArray(parsed.content) && parsed.content.length > 0
@@ -126,10 +253,15 @@ function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: Transcri
           role: parsed.role,
           kind: parsed.kind,
           contentText: parsed.contentText,
+          metadata: parsed.metadata ?? undefined,
           contentJson: parsed.contentJson ?? undefined,
           attachments: parsed.attachments ?? null
         });
-  const metadata = parsed.metadata ?? parsed.contentJson ?? null;
+  const { metadata, deduplicatedContentJson } = compactAndDeduplicateMetadata(
+    parsed.metadata,
+    parsed.contentJson
+  );
+  const contentJson = deduplicatedContentJson ?? metadata;
 
   return {
     ...parsed,
@@ -146,7 +278,7 @@ function normalizeMessage(parsed: TranscriptMessageSnapshot, previous?: Transcri
     content,
     metadata,
     contentText: parsed.contentText ?? getTranscriptMessageText({ ...parsed, content, metadata }),
-    contentJson: parsed.contentJson ?? metadata,
+    contentJson,
     attachments: Array.isArray(parsed.attachments) ? parsed.attachments : null
   };
 }
@@ -242,10 +374,14 @@ export class TranscriptStore {
     return this.options.storageLayout.getMainTranscriptPath(rootPath, sessionId);
   }
 
-  private resolveTranscriptPath(rootPath: string, sessionId: string): string | null {
+  private resolveTranscriptPath(
+    rootPath: string,
+    sessionId: string,
+    knownLocator?: SessionLocator
+  ): string | null {
     return this.options.storageLayout.resolveTranscriptPath(
       rootPath,
-      this.readSessionLocator(rootPath, sessionId)
+      knownLocator ?? this.readSessionLocator(rootPath, sessionId)
     );
   }
 
@@ -333,10 +469,83 @@ export class TranscriptStore {
   ): PersistedTranscriptMessageSnapshot {
     // Keep transcript lines lightweight: the attachment payload lives in the
     // sidecar meta files, and the JSONL only stores stable attachment ids.
+    // 同时压缩 trace 并避免将与 metadata 冗余的 contentJson 重复落盘。
+    const { metadata, deduplicatedContentJson } = compactAndDeduplicateMetadata(
+      message.metadata,
+      message.contentJson
+    );
+
     return {
       ...message,
+      metadata,
+      contentJson: deduplicatedContentJson ?? undefined,
       attachments: serializeAttachmentsForTranscript(message.attachments)
     };
+  }
+
+  private getMaxCachedSessions(): number {
+    return Math.max(1, this.options.maxCachedSessions ?? DEFAULT_MAX_CACHED_SESSIONS);
+  }
+
+  private getMaxCachedMessages(): number {
+    return Math.max(1, this.options.maxCachedMessages ?? DEFAULT_MAX_CACHED_MESSAGES);
+  }
+
+  private getReadChunkSizeBytes(): number {
+    return Math.max(16, this.options.readChunkSizeBytes ?? DEFAULT_READ_CHUNK_SIZE_BYTES);
+  }
+
+  private touchMessageCacheEntry(key: string): TranscriptMessageSnapshot[] | undefined {
+    const cached = this.messageCache.get(key);
+    if (!cached) {
+      return undefined;
+    }
+    this.messageCache.delete(key);
+    this.messageCache.set(key, cached);
+    return cached;
+  }
+
+  private setMessageCacheEntry(key: string, messages: TranscriptMessageSnapshot[]): void {
+    this.messageCache.delete(key);
+    this.messageCache.set(key, messages);
+    this.evictOverflowCacheEntries(key);
+  }
+
+  private evictOverflowCacheEntries(protectedKey?: string): void {
+    const maxSessions = this.getMaxCachedSessions();
+    const maxMessages = this.getMaxCachedMessages();
+    let totalMessages = 0;
+    for (const entry of this.messageCache.values()) {
+      totalMessages += entry.length;
+    }
+
+    if (this.messageCache.size <= maxSessions && totalMessages <= maxMessages) {
+      return;
+    }
+
+    for (const [candidateKey, candidateMessages] of this.messageCache.entries()) {
+      if (candidateKey === protectedKey) {
+        continue;
+      }
+      if (this.messageCache.size <= maxSessions && totalMessages <= maxMessages) {
+        break;
+      }
+      this.messageCache.delete(candidateKey);
+      totalMessages -= candidateMessages.length;
+    }
+  }
+
+  getCachedMessageCount(rootPath: string, sessionId: string): number | null {
+    const key = this.messageCacheKey(rootPath, sessionId);
+    const cached = this.messageCache.get(key);
+    return cached ? cached.length : null;
+  }
+
+  evictSession(rootPath: string, sessionId: string): void {
+    const key = this.messageCacheKey(rootPath, sessionId);
+    this.messageCache.delete(key);
+    this.compactionCache.delete(key);
+    this.compactionCacheKnown.delete(key);
   }
 
   listMessages(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
@@ -345,13 +554,77 @@ export class TranscriptStore {
 
   private loadMessages(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
     const key = this.messageCacheKey(rootPath, sessionId);
-    const cached = this.messageCache.get(key);
+    const cached = this.touchMessageCacheEntry(key);
     if (cached) {
       return cached;
     }
     const messages = this.readMessagesFromDisk(rootPath, sessionId);
-    this.messageCache.set(key, messages);
+    this.setMessageCacheEntry(key, messages);
     return messages;
+  }
+
+  private forEachJsonlLine(
+    filePath: string,
+    chunkSize: number,
+    onLine: (line: string) => boolean | void
+  ): void {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const stat = fs.fstatSync(fd);
+      if (stat.size <= 0) {
+        return;
+      }
+
+      const bufferSize = Math.min(chunkSize, stat.size);
+      const buffer = Buffer.allocUnsafe(bufferSize);
+      let leftoverChunks: Buffer[] = [];
+      let position = 0;
+
+      while (position < stat.size) {
+        const bytesToRead = Math.min(bufferSize, stat.size - position);
+        const bytesRead = fs.readSync(fd, buffer, 0, bytesToRead, position);
+        if (bytesRead <= 0) {
+          break;
+        }
+        position += bytesRead;
+
+        let lineStart = 0;
+        for (let i = 0; i < bytesRead; i += 1) {
+          if (buffer[i] !== 0x0a) {
+            continue;
+          }
+
+          const slice = buffer.subarray(lineStart, i);
+          lineStart = i + 1;
+          let lineText: string;
+          if (leftoverChunks.length > 0) {
+            leftoverChunks.push(slice);
+            lineText = Buffer.concat(leftoverChunks).toString("utf8").trim();
+            leftoverChunks = [];
+          } else {
+            lineText = slice.toString("utf8").trim();
+          }
+
+          if (lineText && onLine(lineText) === false) {
+            return;
+          }
+        }
+
+        if (lineStart < bytesRead) {
+          // 拷贝未闭合残片，避免下一轮 readSync 覆写共享底层 buffer
+          leftoverChunks.push(Buffer.from(buffer.subarray(lineStart, bytesRead)));
+        }
+      }
+
+      if (leftoverChunks.length > 0) {
+        const lineText = Buffer.concat(leftoverChunks).toString("utf8").trim();
+        if (lineText) {
+          onLine(lineText);
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   private readMessagesFromDisk(rootPath: string, sessionId: string): TranscriptMessageSnapshot[] {
@@ -360,15 +633,9 @@ export class TranscriptStore {
       return [];
     }
 
-    const lines = fs
-      .readFileSync(transcriptPath, "utf8")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-
     const messages: TranscriptMessageSnapshot[] = [];
     const attachmentCache = new Map<string, AttachmentAssetSnapshot | null>();
-    for (const line of lines) {
+    this.forEachJsonlLine(transcriptPath, this.getReadChunkSizeBytes(), (line) => {
       try {
         const parsed = JSON.parse(line) as PersistedTranscriptMessageSnapshot;
         const previous = messages[messages.length - 1];
@@ -376,9 +643,9 @@ export class TranscriptStore {
           this.normalizePersistedMessage(rootPath, sessionId, parsed, previous, attachmentCache)
         );
       } catch {
-        break;
+        return false;
       }
-    }
+    });
 
     return messages;
   }
@@ -454,6 +721,7 @@ export class TranscriptStore {
     // whole file. existingMessages is the cached array reference (or a freshly
     // cached one when this is the first append for the session).
     existingMessages.push(normalized);
+    this.setMessageCacheEntry(this.messageCacheKey(rootPath, sessionId), existingMessages);
     return normalized;
   }
 
@@ -461,7 +729,9 @@ export class TranscriptStore {
     rootPath: string,
     sessionId: string
   ): TranscriptSessionRecoverySnapshot | null {
-    const storedMessages = this.listMessages(rootPath, sessionId);
+    const key = this.messageCacheKey(rootPath, sessionId);
+    // 若会话尚未缓存，直接流式读盘而不污染 LRU 缓存，避免启动扫描大量历史会话造成堆内存膨胀
+    const storedMessages = this.messageCache.get(key) ?? this.readMessagesFromDisk(rootPath, sessionId);
     if (storedMessages.length === 0) {
       return null;
     }
@@ -642,7 +912,7 @@ export class TranscriptStore {
     }
 
     const key = this.messageCacheKey(rootPath, sessionId);
-    this.messageCache.set(key, keptMessages);
+    this.setMessageCacheEntry(key, keptMessages);
 
     // 如果 compaction 超出截断范围，清空旧 compaction 避免混乱
     const existingCompaction = this.readCompaction(rootPath, sessionId);

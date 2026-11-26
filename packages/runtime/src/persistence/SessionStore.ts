@@ -4,6 +4,7 @@ import type {
   SessionSnapshot,
   SessionContextUsageSnapshot,
   SessionOrigin,
+  ThinkingEffort,
   WorkspaceSnapshot,
   WorkspaceFolderSnapshot
 } from "@paopao/shared";
@@ -18,6 +19,10 @@ type SessionStoreOptions = {
   storageLayout: StorageLayout;
   transcriptStore: TranscriptStore;
   workspaceIdFromRoot?: (rootPath: string) => string;
+  resolveInitialSessionModel?: () => {
+    modelId: string | null;
+    thinkingEffort: ThinkingEffort | null;
+  };
 };
 
 type SessionUpdate = {
@@ -26,6 +31,8 @@ type SessionUpdate = {
   status?: SessionSnapshot["status"];
   parentSessionId?: string | null;
   taskId?: string | null;
+  modelId?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
   latestUserPrompt?: string | null;
   latestPromptId?: string | null;
   latestToolCallId?: string | null;
@@ -46,6 +53,14 @@ export class SessionStore {
   constructor(private readonly options: SessionStoreOptions) {}
 
   static readonly DEFAULT_SESSION_TITLE = "新会话";
+  private static readonly TERMINAL_SESSION_STATUSES = new Set<SessionSnapshot["status"]>([
+    "idle",
+    "waiting_user",
+    "requires_action",
+    "error"
+  ]);
+  private static readonly FAST_PATH_SMALL_FILE_BYTES = 256 * 1024;
+  private static readonly FAST_PATH_MTIME_GRACE_MS = 5_000;
 
   private readonly sessionCache = new Map<string, SessionSnapshot | null>();
   private readonly sessionCacheKnown = new Set<string>();
@@ -194,7 +209,9 @@ export class SessionStore {
       return {
         ...parsed,
         titleSource: parsed.titleSource ?? "default",
-        sessionOrigin: parsed.sessionOrigin ?? "user"
+        sessionOrigin: parsed.sessionOrigin ?? "user",
+        modelId: parsed.modelId ?? null,
+        thinkingEffort: parsed.thinkingEffort ?? null
       };
     } catch {
       return null;
@@ -222,6 +239,8 @@ export class SessionStore {
       status: recovery.status,
       parentSessionId: locator?.parentSessionId ?? null,
       taskId: recovery.taskId,
+      modelId: null,
+      thinkingEffort: null,
       latestUserPrompt: recovery.latestUserPrompt,
       latestPromptId: recovery.latestPromptId,
       latestToolCallId: recovery.latestToolCallId,
@@ -235,9 +254,77 @@ export class SessionStore {
     };
   }
 
+  private canUseStoredSessionFastPath(
+    workspaceKey: string,
+    sessionId: string,
+    stored: SessionSnapshot
+  ): boolean {
+    if (!SessionStore.TERMINAL_SESSION_STATUSES.has(stored.status)) {
+      return false;
+    }
+
+    const cachedCount = this.options.transcriptStore.getCachedMessageCount(workspaceKey, sessionId);
+    if (cachedCount !== null) {
+      return cachedCount === (stored.messageCount ?? 0);
+    }
+
+    const transcriptPath = this.options.storageLayout.resolveTranscriptPath(workspaceKey, {
+      sessionId,
+      kind: stored.kind,
+      parentSessionId: stored.parentSessionId
+    });
+    if (!transcriptPath) {
+      return true;
+    }
+
+    let transcriptStat: fs.Stats;
+    try {
+      transcriptStat = fs.statSync(transcriptPath);
+    } catch {
+      return true;
+    }
+
+    if (transcriptStat.size === 0) {
+      return true;
+    }
+
+    if ((stored.messageCount ?? 0) <= 0) {
+      return false;
+    }
+
+    const sessionPath = this.options.storageLayout.resolveSessionStatePath(workspaceKey, sessionId);
+    if (!sessionPath) {
+      return false;
+    }
+
+    let sessionStat: fs.Stats;
+    try {
+      sessionStat = fs.statSync(sessionPath);
+    } catch {
+      return false;
+    }
+
+    if (transcriptStat.mtimeMs < sessionStat.mtimeMs) {
+      return true;
+    }
+
+    if (
+      transcriptStat.mtimeMs <= sessionStat.mtimeMs &&
+      (transcriptStat.size >= SessionStore.FAST_PATH_SMALL_FILE_BYTES ||
+        Date.now() - transcriptStat.mtimeMs > SessionStore.FAST_PATH_MTIME_GRACE_MS)
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
   private hydrateSession(workspaceRef: string, sessionId: string): SessionSnapshot | null {
     const key = this.resolveKey(workspaceRef);
     const stored = this.readSession(key, sessionId);
+    if (stored && this.canUseStoredSessionFastPath(key, sessionId, stored)) {
+      return stored;
+    }
     const transcriptDerived = this.options.transcriptStore.getRecoverySnapshot(key, sessionId);
     if (!stored && !transcriptDerived) {
       return null;
@@ -272,6 +359,8 @@ export class SessionStore {
       status,
       parentSessionId: stored?.parentSessionId ?? locator?.parentSessionId ?? null,
       taskId: transcriptDerived.taskId ?? stored?.taskId ?? null,
+      modelId: stored?.modelId ?? base.modelId ?? null,
+      thinkingEffort: stored?.thinkingEffort ?? base.thinkingEffort ?? null,
       latestUserPrompt: transcriptDerived.latestUserPrompt,
       latestPromptId: transcriptDerived.latestPromptId,
       latestToolCallId: transcriptDerived.latestToolCallId,
@@ -610,21 +699,34 @@ export class SessionStore {
       kind?: SessionSnapshot["kind"];
       sessionOrigin?: SessionOrigin;
       taskId?: string | null;
+      modelId?: string | null;
+      thinkingEffort?: ThinkingEffort | null;
       makeCurrent?: boolean;
     } = {}
   ): SessionSnapshot {
     const now = this.options.nowIso();
     const key = workspace.id;
+    const kind = input.kind ?? "primary";
+    const sessionOrigin = input.sessionOrigin ?? "user";
+    const resolvedInitial =
+      input.modelId === undefined && kind === "primary" && sessionOrigin === "user"
+        ? this.options.resolveInitialSessionModel?.()
+        : undefined;
     const session: SessionSnapshot = {
       id: this.options.createId("session"),
       workspaceId: key,
       title: input.title?.trim() || SessionStore.DEFAULT_SESSION_TITLE,
       titleSource: input.title?.trim() ? "manual" : "default",
-      kind: input.kind ?? "primary",
-      sessionOrigin: input.sessionOrigin ?? "user",
+      kind,
+      sessionOrigin,
       status: "idle",
       parentSessionId: input.parentSessionId ?? null,
       taskId: input.taskId ?? null,
+      modelId: input.modelId !== undefined ? input.modelId : resolvedInitial?.modelId ?? null,
+      thinkingEffort:
+        input.thinkingEffort !== undefined
+          ? input.thinkingEffort
+          : resolvedInitial?.thinkingEffort ?? null,
       latestUserPrompt: null,
       latestPromptId: null,
       latestToolCallId: null,
@@ -693,6 +795,9 @@ export class SessionStore {
       parentSessionId:
         update.parentSessionId === undefined ? current.parentSessionId : update.parentSessionId,
       taskId: update.taskId === undefined ? current.taskId : update.taskId,
+      modelId: update.modelId === undefined ? current.modelId ?? null : update.modelId,
+      thinkingEffort:
+        update.thinkingEffort === undefined ? current.thinkingEffort ?? null : update.thinkingEffort,
       kind: current.kind,
       sessionOrigin: current.sessionOrigin ?? "user",
       latestUserPrompt:
@@ -790,6 +895,7 @@ export class SessionStore {
     }
 
     this.invalidateSessionCache(key, sessionId);
+    this.options.transcriptStore.evictSession(key, sessionId);
 
     this.writeWorkspaceState(key, {
       workspace: workspaceState.workspace,

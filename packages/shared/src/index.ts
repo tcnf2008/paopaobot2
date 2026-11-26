@@ -209,8 +209,72 @@ export function findWorkspaceFolderByPath(
 
 export type AppAccessPermission = "workspace_only" | "full_disk_access";
 
+export type LlmApiProtocol = "auto" | "openai_compatible" | "anthropic";
+
+export type ThinkingEffort = "off" | "minimal" | "low" | "medium" | "high" | "max";
+
+export const THINKING_EFFORT_ORDER: readonly ThinkingEffort[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "max"
+] as const;
+
+export type ThinkingProtocol =
+  | "auto"
+  | "openai_reasoning_effort"
+  | "anthropic_budget"
+  | "anthropic_adaptive"
+  | "qwen_thinking"
+  | "glm_thinking";
+
+export type ModelThinkingConfig = {
+  enabled: boolean;
+  protocol: ThinkingProtocol;
+  supportedEfforts: ThinkingEffort[];
+  defaultEffort: ThinkingEffort;
+  budgetTokens?: Partial<Record<Exclude<ThinkingEffort, "off">, number>>;
+};
+
+export type LlmModelConfig = {
+  id: string;
+  /** 可选展示别名；留空时展示 model 名称 */
+  name: string;
+  apiProtocol: LlmApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+  thinking: ModelThinkingConfig;
+};
+
+export const DEFAULT_THINKING_EFFORT_BUDGETS: Record<Exclude<ThinkingEffort, "off">, number> = {
+  minimal: 1_024,
+  low: 4_096,
+  medium: 10_240,
+  high: 24_576,
+  max: 32_768
+};
+
+export function createDefaultModelThinkingConfig(): ModelThinkingConfig {
+  return {
+    enabled: false,
+    protocol: "auto",
+    supportedEfforts: ["low", "medium", "high"],
+    defaultEffort: "medium"
+  };
+}
+
 export type AppSettings = {
   accessPermission: AppAccessPermission;
+  models: LlmModelConfig[];
+  defaultModelId: string | null;
+  lastUsedModelId: string | null;
+  lastUsedThinkingEffort: ThinkingEffort | null;
+  /** 兼容镜像字段：同步自当前默认模型（无有效模型时为空字符串） */
   llmBaseUrl: string;
   llmApiKey: string;
   llmModel: string;
@@ -227,12 +291,168 @@ export type CustomInstructionsPreviewSnapshot = {
   characterCount: number;
 };
 
+export function isModelConfigValid(
+  model: Partial<LlmModelConfig> | null | undefined
+): model is LlmModelConfig {
+  return Boolean(
+    model &&
+      typeof model.id === "string" &&
+      model.id.trim().length > 0 &&
+      typeof model.baseUrl === "string" &&
+      model.baseUrl.trim().length > 0 &&
+      typeof model.apiKey === "string" &&
+      model.apiKey.trim().length > 0 &&
+      typeof model.model === "string" &&
+      model.model.trim().length > 0
+  );
+}
+
+export function getModelDisplayName(
+  model: Pick<LlmModelConfig, "name" | "model">
+): string {
+  const alias = model.name.trim();
+  return alias || model.model.trim();
+}
+
 export function isAppSettingsConfigured(settings: AppSettings): boolean {
+  if (Array.isArray(settings.models) && settings.models.some((model) => isModelConfigValid(model))) {
+    return true;
+  }
+
   return (
     settings.llmBaseUrl.trim().length > 0 &&
     settings.llmApiKey.trim().length > 0 &&
     settings.llmModel.trim().length > 0
   );
+}
+
+export function resolveDefaultModel(
+  settings: Pick<AppSettings, "models" | "defaultModelId">
+): LlmModelConfig | null {
+  const validModels = (settings.models ?? []).filter((model) => isModelConfigValid(model));
+  if (validModels.length === 0) {
+    return null;
+  }
+
+  if (settings.defaultModelId) {
+    const matched = validModels.find((model) => model.id === settings.defaultModelId);
+    if (matched) {
+      return matched;
+    }
+  }
+
+  return validModels[0];
+}
+
+export function resolveThinkingEffortForModel(
+  model: LlmModelConfig,
+  requestedEffort: ThinkingEffort | null | undefined
+): ThinkingEffort | null {
+  if (!model.thinking?.enabled) {
+    return null;
+  }
+
+  const validEfforts = (model.thinking.supportedEfforts ?? []).filter((effort): effort is ThinkingEffort =>
+    THINKING_EFFORT_ORDER.includes(effort)
+  );
+  const supportedEfforts: ThinkingEffort[] = validEfforts.length > 0 ? validEfforts : ["medium"];
+
+  if (requestedEffort && supportedEfforts.includes(requestedEffort)) {
+    return requestedEffort;
+  }
+
+  if (model.thinking.defaultEffort && supportedEfforts.includes(model.thinking.defaultEffort)) {
+    return model.thinking.defaultEffort;
+  }
+
+  return supportedEfforts[0];
+}
+
+export function resolveInitialModelForNewSession(
+  settings: Pick<AppSettings, "models" | "defaultModelId" | "lastUsedModelId" | "lastUsedThinkingEffort">
+): {
+  model: LlmModelConfig;
+  thinkingEffort: ThinkingEffort | null;
+  source: "last_used" | "default";
+} | null {
+  const validModels = (settings.models ?? []).filter((model) => isModelConfigValid(model));
+  if (validModels.length === 0) {
+    return null;
+  }
+
+  if (settings.lastUsedModelId) {
+    const lastUsedModel = validModels.find((model) => model.id === settings.lastUsedModelId);
+    if (lastUsedModel) {
+      return {
+        model: lastUsedModel,
+        thinkingEffort: resolveThinkingEffortForModel(lastUsedModel, settings.lastUsedThinkingEffort),
+        source: "last_used"
+      };
+    }
+  }
+
+  const defaultModel = resolveDefaultModel({ models: validModels, defaultModelId: settings.defaultModelId });
+  if (!defaultModel) {
+    return null;
+  }
+
+  return {
+    model: defaultModel,
+    thinkingEffort: resolveThinkingEffortForModel(defaultModel, defaultModel.thinking?.defaultEffort),
+    source: "default"
+  };
+}
+
+export function resolveEffectiveModelForSession(
+  settings: Pick<AppSettings, "models" | "defaultModelId">,
+  session: { modelId?: string | null; thinkingEffort?: ThinkingEffort | null } | null | undefined
+): {
+  model: LlmModelConfig;
+  thinkingEffort: ThinkingEffort | null;
+  isFallback: boolean;
+} | null {
+  const validModels = (settings.models ?? []).filter((model) => isModelConfigValid(model));
+  if (validModels.length === 0) {
+    return null;
+  }
+
+  if (session?.modelId) {
+    const matched = validModels.find((model) => model.id === session.modelId);
+    if (matched) {
+      return {
+        model: matched,
+        thinkingEffort: resolveThinkingEffortForModel(matched, session.thinkingEffort),
+        isFallback: false
+      };
+    }
+  }
+
+  const defaultModel = resolveDefaultModel({ models: validModels, defaultModelId: settings.defaultModelId });
+  if (!defaultModel) {
+    return null;
+  }
+
+  return {
+    model: defaultModel,
+    thinkingEffort: resolveThinkingEffortForModel(defaultModel, defaultModel.thinking?.defaultEffort),
+    isFallback: Boolean(session?.modelId)
+  };
+}
+
+export function resolveThinkingBudgetTokens(
+  thinking: ModelThinkingConfig | null | undefined,
+  effort: ThinkingEffort | null | undefined
+): number | null {
+  if (!effort || effort === "off") {
+    return null;
+  }
+
+  const custom = thinking?.budgetTokens?.[effort];
+  if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+    return Math.floor(custom);
+  }
+
+  return DEFAULT_THINKING_EFFORT_BUDGETS[effort];
 }
 
 export type SessionContextUsageSnapshot = {
@@ -445,6 +665,8 @@ export type SessionSnapshot = {
   status: SessionStatus;
   parentSessionId: string | null;
   taskId: string | null;
+  modelId?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
   latestUserPrompt: string | null;
   latestPromptId?: string | null;
   latestToolCallId: string | null;
@@ -478,7 +700,9 @@ export type TranscriptTextContentBlock = {
 export type TranscriptThinkingContentBlock = {
   type: "thinking";
   thinking: string;
+  signature?: string | null;
   redacted?: boolean;
+  redactedData?: string | null;
 };
 
 export type TranscriptToolUseContentBlock = {
@@ -648,6 +872,15 @@ export type CreateSessionInput = {
   parentSessionId?: string | null;
   kind?: SessionKind;
   taskId?: string | null;
+  modelId?: string | null;
+  thinkingEffort?: ThinkingEffort | null;
+};
+
+export type UpdateSessionModelInput = {
+  workspaceId: string;
+  sessionId: string;
+  modelId: string;
+  thinkingEffort?: ThinkingEffort | null;
 };
 
 export type CreateSessionResult = {
@@ -921,6 +1154,15 @@ export type RuntimeEvent =
         sessionId: string;
         browserSession: BrowserSessionSnapshot | null;
       };
+    }
+  | {
+      eventId: string;
+      eventType: "settings.updated";
+      workspaceId: string | null;
+      occurredAt: string;
+      payload: {
+        appSettings: AppSettings;
+      };
     };
 
 export type WorkspaceEntrySnapshot = {
@@ -956,6 +1198,7 @@ export interface DesktopApi {
   continueSession(input: ContinueSessionInput): Promise<ContinueSessionResult>;
   createSession(input: CreateSessionInput): Promise<AppStateSnapshot>;
   selectSession(input: SelectSessionInput): Promise<AppStateSnapshot>;
+  updateSessionModel(input: UpdateSessionModelInput): Promise<AppStateSnapshot>;
   renameSession(input: RenameSessionInput): Promise<AppStateSnapshot>;
   deleteSession(input: DeleteSessionInput): Promise<AppStateSnapshot>;
   cancelSession(input: CancelSessionInput): Promise<AppStateSnapshot>;
