@@ -402,3 +402,172 @@ test("multi-folder workspace: sendMessage, tool execution across folders, switch
     "Second message must survive cold restart after switching default cwd"
   );
 });
+
+test("multi-folder workspace: sidechain explorer permission enforcement and multi-tool skip deduplication", async () => {
+  const dataRoot = createTempDir("paopao-data-phase12-");
+  const folderA = createTempDir("paopao-phase12-a-");
+  const folderB = createTempDir("paopao-phase12-b-");
+  const forbiddenFile = path.join(folderA, "should-not-exist.txt");
+  const missingFile = path.join(folderA, "missing.txt");
+  const existingFile = path.join(folderB, "ok.txt");
+  fs.writeFileSync(existingFile, "ok content");
+
+  let parentTurn = 0;
+  let childTurn = 0;
+  let observedToolNotAllowed = false;
+
+  const gateway = new TestScriptedGateway((input) => {
+    const isSidechain = input.prompt.systemPrompt.includes("Session 类型：sidechain");
+    if (isSidechain) {
+      childTurn += 1;
+      if (childTurn === 1) {
+        return {
+          plan: {
+            toolName: "Write",
+            input: { file_path: forbiddenFile, content: "hacked" },
+            inputJson: JSON.stringify({ file_path: forbiddenFile, content: "hacked" }),
+            inputSummary: forbiddenFile,
+            stepTitle: "Write file"
+          },
+          turnLabel: "child-attempt-write",
+          finishReason: "tool_calls",
+          assistantText: null,
+          toolCallId: "child_write_1",
+          trace: { request: {} as any, response: {} as any }
+        };
+      }
+      const hasNotAllowed = input.prompt.queryMessages.some(
+        (m) => m.role === "tool" && m.content.includes("not available to explorer agents")
+      );
+      if (hasNotAllowed) {
+        observedToolNotAllowed = true;
+      }
+      return {
+        plan: null,
+        turnLabel: "child-done",
+        finishReason: "stop",
+        assistantText: hasNotAllowed ? "Blocked as expected" : "Unexpectedly allowed",
+        toolCallId: null,
+        trace: { request: {} as any, response: {} as any }
+      };
+    }
+
+    parentTurn += 1;
+    if (parentTurn === 1) {
+      // 同轮发起两个顺序工具：第 1 个 Write 到不存在目录的 Read（报错），第 2 个 Write 被跳过；
+      // 同时验证不会重复落盘 tool_use
+      return {
+        plan: {
+          toolName: "Edit",
+          input: { file_path: missingFile, old_string: "a", new_string: "b" },
+          inputJson: JSON.stringify({ file_path: missingFile, old_string: "a", new_string: "b" }),
+          inputSummary: missingFile,
+          stepTitle: "Edit missing"
+        },
+        plans: [
+          {
+            toolName: "Edit",
+            input: { file_path: missingFile, old_string: "a", new_string: "b" },
+            inputJson: JSON.stringify({ file_path: missingFile, old_string: "a", new_string: "b" }),
+            inputSummary: missingFile,
+            stepTitle: "Edit missing"
+          },
+          {
+            toolName: "Read",
+            input: { file_path: existingFile },
+            inputJson: JSON.stringify({ file_path: existingFile }),
+            inputSummary: existingFile,
+            stepTitle: "Read existing"
+          }
+        ],
+        toolCalls: [
+          {
+            id: "call_edit_fail",
+            name: "Edit",
+            argumentsJson: JSON.stringify({ file_path: missingFile, old_string: "a", new_string: "b" })
+          },
+          {
+            id: "call_read_skipped",
+            name: "Read",
+            argumentsJson: JSON.stringify({ file_path: existingFile })
+          }
+        ],
+        turnLabel: "parent-multi-tool-fail",
+        finishReason: "tool_calls",
+        assistantText: null,
+        toolCallId: "call_edit_fail",
+        trace: { request: {} as any, response: {} as any }
+      };
+    }
+
+    if (parentTurn === 2) {
+      // 委派只读 explorer 子代理，验证多文件夹工作区下 workspace.id 存储寻址一致，权限不被放宽
+      return {
+        plan: {
+          toolName: "Subagent",
+          input: {
+            prompt: "Try writing a file",
+            agent_type: "explorer",
+            context_mode: "none",
+            execution_mode: "sync"
+          },
+          inputJson: JSON.stringify({
+            prompt: "Try writing a file",
+            agent_type: "explorer",
+            context_mode: "none",
+            execution_mode: "sync"
+          }),
+          inputSummary: "explorer",
+          stepTitle: "Spawn explorer"
+        },
+        turnLabel: "parent-spawn-explorer",
+        finishReason: "tool_calls",
+        assistantText: null,
+        toolCallId: "call_subagent_1",
+        trace: { request: {} as any, response: {} as any }
+      };
+    }
+
+    return {
+      plan: null,
+      turnLabel: "parent-done",
+      finishReason: "stop",
+      assistantText: "All checks completed.",
+      toolCallId: null,
+      trace: { request: {} as any, response: {} as any }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const createdApp = runtime.createWorkspaceForApp({
+    name: "Phase12 Workspace",
+    folders: [
+      { name: "FolderA", path: folderA },
+      { name: "FolderB", path: folderB }
+    ]
+  });
+  const ws = createdApp.sidebar.groups.map((g) => g.workspace).find((w) => w.name === "Phase12 Workspace")!;
+  const session = createdApp.session!;
+
+  await runtime.sendMessage({
+    workspaceId: ws.id,
+    sessionId: session.id,
+    content: "Run multi-tool and subagent checks"
+  });
+
+  await waitFor(async () => {
+    const app = runtime.bootstrapApp();
+    const currentSession = app.sidebar.groups
+      .find((g) => g.workspace.id === ws.id)
+      ?.sessions.find((s) => s.id === session.id);
+    return currentSession?.status === "idle";
+  });
+
+  const finalApp = runtime.bootstrapApp();
+  const skippedToolUses = finalApp.messages.filter(
+    (m) => m.kind === "tool_use" && (m.metadata?.toolCallId ?? m.contentJson?.toolCallId) === "call_read_skipped"
+  );
+  assert.equal(skippedToolUses.length, 1, "Skipped tool execution must NOT append a duplicate tool_use message");
+  assert.equal(fs.existsSync(forbiddenFile), false, "Explorer sidechain must not be allowed to write files");
+  assert.equal(observedToolNotAllowed, true, "Explorer sidechain should receive tool_not_allowed error");
+});

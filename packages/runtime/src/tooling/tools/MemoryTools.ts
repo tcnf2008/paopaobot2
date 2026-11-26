@@ -135,7 +135,7 @@ export const MemorySearchTool = buildTool({
   async execute(input, context) {
     const memoryStore = requireMemoryStore(context);
     const location = resolveLocation(input, context.agentType);
-    const memories = memoryStore.searchMemories(context.workspaceRoot, input.query, {
+    const memories = memoryStore.searchMemories(context.workspaceId ?? context.workspaceRoot, input.query, {
       ...location,
       limit: input.limit ?? 5
     });
@@ -196,7 +196,7 @@ export const MemoryReadTool = buildTool({
   },
   async execute(input, context) {
     const memoryStore = requireMemoryStore(context);
-    const memory = memoryStore.readMemory(context.workspaceRoot, input.slug, resolveLocation(input, context.agentType));
+    const memory = memoryStore.readMemory(context.workspaceId ?? context.workspaceRoot, input.slug, resolveLocation(input, context.agentType));
     if (!memory) {
       throw new Error(`Memory not found: ${input.slug}`);
     }
@@ -272,7 +272,7 @@ export const MemoryWriteTool = buildTool({
     const memoryStore = requireMemoryStore(context);
     const location = resolveLocation(input, context.agentType);
     const memory = memoryStore.upsertMemory(
-      context.workspaceRoot,
+      context.workspaceId ?? context.workspaceRoot,
       {
         action: "update",
         slug: input.slug,
@@ -347,7 +347,7 @@ export const MemoryConsolidateTool = buildTool({
     }
     const location = resolveLocation(input, context.agentType);
     const result = await context.memoryConsolidationPipeline.consolidateLocation(
-      context.workspaceRoot,
+      context.workspaceId ?? context.workspaceRoot,
       location,
       { force: input.force === true }
     );

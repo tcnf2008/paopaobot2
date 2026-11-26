@@ -111,7 +111,7 @@ export class BrowserSessionManager {
   }
 
   private getSessionKey(rootPath: string, sessionId: string): string {
-    return `${rootPath}::${sessionId}`;
+    return `${this.options.storageLayout.resolveWorkspaceId(rootPath)}::${sessionId}`;
   }
 
   private getSnapshotPath(rootPath: string, sessionId: string): string {

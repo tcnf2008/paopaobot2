@@ -317,7 +317,7 @@ export const TaskUpdateTool = buildTool({
     }
 
     const task = context.updateTask({
-      workspaceRoot: context.workspaceRoot,
+      workspaceRoot: context.workspaceId ?? context.workspaceRoot,
       taskId: input.task_id,
       title: input.title,
       status: input.status,

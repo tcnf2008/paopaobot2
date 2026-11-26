@@ -39,16 +39,16 @@ export function buildSubagentContextMessage(input: {
 }): SubagentInitialMessage | null {
   const sessionMemory = input.contextMode === "none"
     ? null
-    : input.sessionMemoryStore.readMemory(input.workspace.rootPath, input.parentSession.id);
+    : input.sessionMemoryStore.readMemory(input.workspace.id, input.parentSession.id);
   const compaction = input.contextMode === "none"
     ? null
-    : input.transcriptStore.readCompaction(input.workspace.rootPath, input.parentSession.id);
+    : input.transcriptStore.readCompaction(input.workspace.id, input.parentSession.id);
   const activeTask = input.parentSession.taskId
-    ? input.taskStore.getTask(input.workspace.rootPath, input.parentSession.taskId)
+    ? input.taskStore.getTask(input.workspace.id, input.parentSession.taskId)
     : null;
   const parentMessages = input.contextMode === "none"
     ? []
-    : input.transcriptStore.listMessages(input.workspace.rootPath, input.parentSession.id);
+    : input.transcriptStore.listMessages(input.workspace.id, input.parentSession.id);
   const includeRecent = input.contextMode === "recent" || input.contextMode === "fork";
   const transcriptSlice = includeRecent
     ? input.contextMode === "fork"

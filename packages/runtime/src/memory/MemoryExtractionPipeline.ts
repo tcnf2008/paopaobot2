@@ -108,10 +108,10 @@ export class MemoryExtractionPipeline {
     const minMessages = input.session.kind === "sidechain" ? 2 : 4;
     const locations = this.resolveLocations(input.session, input.agentType);
     for (const location of locations) {
-      const memoryRoot = resolveMemoryRoot(this.options.storageLayout, input.workspace.rootPath, location);
+      const memoryRoot = resolveMemoryRoot(this.options.storageLayout, input.workspace.id, location);
       fs.mkdirSync(memoryRoot, { recursive: true });
       const cursor = this.options.memoryExtractionCursorStore.getCursor(
-        input.workspace.rootPath,
+        input.workspace.id,
         input.session.id,
         location
       );
@@ -127,7 +127,7 @@ export class MemoryExtractionPipeline {
 
       if (this.containsExplicitMemoryWrite(messagesSinceCursor, memoryRoot)) {
         this.options.memoryExtractionCursorStore.setCursor(
-          input.workspace.rootPath,
+          input.workspace.id,
           input.session.id,
           location,
           latestSequenceNo
@@ -150,12 +150,12 @@ export class MemoryExtractionPipeline {
         continue;
       }
 
-      if (this.hasRunningExtraction(input.workspace.rootPath, input.session.id, location)) {
+      if (this.hasRunningExtraction(input.workspace.id, input.session.id, location)) {
         continue;
       }
 
-      const existingManifest = this.options.memoryStore.readIndex(input.workspace.rootPath, location) ?? "";
-      const existingMemories = this.options.memoryStore.listMemories(input.workspace.rootPath, location);
+      const existingManifest = this.options.memoryStore.readIndex(input.workspace.id, location) ?? "";
+      const existingMemories = this.options.memoryStore.listMemories(input.workspace.id, location);
       const agentDefinition = location.scope === "agent" && location.agentType
         ? getAgentDefinition(location.agentType)
         : null;

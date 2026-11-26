@@ -951,57 +951,62 @@ export class ToolExecutionPipeline {
     session: SessionSnapshot,
     execution: QueryLoopToolExecution,
     promptId: string | null,
-    reason: "requires_action" | "error"
+    reason: "requires_action" | "error",
+    options?: {
+      appendToolUse?: boolean;
+    }
   ): TranscriptMessageSnapshot {
-    const modelId = execution.trace?.request.modelId ?? session.modelId ?? null;
-    const model = execution.trace?.request.model ?? null;
-    const thinkingEffort =
-      execution.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null;
-    const toolUseMessage = this.appendMessage(workspace, session.id, {
-      role: "assistant",
-      kind: "tool_use",
-      content: [
-        ...(execution.thinkingBlocks ?? []),
-        {
-          type: "tool_use",
-          id: execution.toolCallId,
-          name: execution.plan.toolName,
-          input: execution.plan.input
-        }
-      ],
-      contentText: "",
-      metadata: {
-        toolCallId: execution.toolCallId,
-        toolName: execution.plan.toolName,
-        input: execution.plan.input,
-        inputSummary: execution.plan.inputSummary,
-        modelId,
-        model,
-        thinkingEffort,
-        trace: execution.trace ?? null
-      },
-      contentJson: {
-        toolCallId: execution.toolCallId,
-        toolName: execution.plan.toolName,
-        input: execution.plan.input,
-        inputSummary: execution.plan.inputSummary,
-        modelId,
-        model,
-        thinkingEffort,
-        trace: execution.trace ?? null
-      },
-      isSidechain: session.kind === "sidechain",
-      taskId: session.taskId,
-      promptId
-    });
+    if (options?.appendToolUse !== false) {
+      const modelId = execution.trace?.request.modelId ?? session.modelId ?? null;
+      const model = execution.trace?.request.model ?? null;
+      const thinkingEffort =
+        execution.trace?.request.thinkingEffort ?? session.thinkingEffort ?? null;
+      const toolUseMessage = this.appendMessage(workspace, session.id, {
+        role: "assistant",
+        kind: "tool_use",
+        content: [
+          ...(execution.thinkingBlocks ?? []),
+          {
+            type: "tool_use",
+            id: execution.toolCallId,
+            name: execution.plan.toolName,
+            input: execution.plan.input
+          }
+        ],
+        contentText: "",
+        metadata: {
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          input: execution.plan.input,
+          inputSummary: execution.plan.inputSummary,
+          modelId,
+          model,
+          thinkingEffort,
+          trace: execution.trace ?? null
+        },
+        contentJson: {
+          toolCallId: execution.toolCallId,
+          toolName: execution.plan.toolName,
+          input: execution.plan.input,
+          inputSummary: execution.plan.inputSummary,
+          modelId,
+          model,
+          thinkingEffort,
+          trace: execution.trace ?? null
+        },
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId,
+        promptId
+      });
 
-    this.updateSession(workspace, session.id, {
-      lastMessageAt: toolUseMessage.createdAt,
-      status: reason === "requires_action" ? "requires_action" : "retrying",
-      latestToolCallId: execution.toolCallId,
-      latestToolName: execution.plan.toolName,
-      messageCount: toolUseMessage.sequenceNo
-    });
+      this.updateSession(workspace, session.id, {
+        lastMessageAt: toolUseMessage.createdAt,
+        status: reason === "requires_action" ? "requires_action" : "retrying",
+        latestToolCallId: execution.toolCallId,
+        latestToolName: execution.plan.toolName,
+        messageCount: toolUseMessage.sequenceNo
+      });
+    }
 
     const skippedMessage = this.appendMessage(workspace, session.id, {
       role: "user",

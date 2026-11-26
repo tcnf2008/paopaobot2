@@ -141,7 +141,7 @@ function appendRecoveredToolResults(
     }
 
     repaired.push(
-      transcriptStore.appendMessage(workspace.rootPath, sessionId, {
+      transcriptStore.appendMessage(workspace.id, sessionId, {
         role: "user",
         kind: "error",
         content: [

@@ -639,3 +639,40 @@ test("applyOpenAICompatibleThinkingPayload injects protocol-specific parameters 
   );
   assert.equal(qwenBgDisabled.enable_thinking, false);
 });
+
+test("provider preserves multiple parallel tool calls in a single streamed turn without premature truncation", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestBodies: string[] = [];
+
+  globalThis.fetch = async (_input, init) => {
+    requestBodies.push(String(init?.body ?? ""));
+    return createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Glob","arguments":"{\\"pattern\\":\\"*.ts\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"Glob","arguments":"{\\"pattern\\":\\"*.json\\"}"}}]}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"tool_calls","delta":{}}]}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+  };
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "gpt-4o",
+      timeoutMs: 5_000
+    });
+
+    const decision = await provider.runTurn(createRequest());
+    assert.equal(requestBodies.length, 1);
+    assert.doesNotMatch(requestBodies[0] ?? "", /"parallel_tool_calls":false/);
+    assert.equal(decision.toolCalls?.length, 2);
+    assert.equal(decision.plannedToolCalls?.length, 2);
+    assert.equal(decision.toolCalls?.[0]?.id, "call_1");
+    assert.equal(decision.toolCalls?.[1]?.id, "call_2");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

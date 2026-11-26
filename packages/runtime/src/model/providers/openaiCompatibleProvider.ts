@@ -868,13 +868,6 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       return readyToolCallIndex;
     }
 
-    const switchedToolCall = (delta.tool_calls ?? []).some(
-      (toolCallDelta) => (toolCallDelta.index ?? readyToolCallIndex) !== readyToolCallIndex
-    );
-    if (switchedToolCall) {
-      return readyToolCallIndex;
-    }
-
     return null;
   }
 
@@ -1015,13 +1008,6 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
             continue;
           }
           if (data === "[DONE]") {
-            const readyToolCallIndex = this.getLatestReadyToolCallIndex(aggregation);
-            if (readyToolCallIndex !== null) {
-              aggregation.completedToolCallIndex = readyToolCallIndex;
-              aggregation.interruptedForToolCall = true;
-              return aggregation;
-            }
-
             streamFinished = true;
             yield {
               type: "completed",
@@ -1039,16 +1025,6 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
 
           if (parsedChunk.error?.message) {
             throw new Error(parsedChunk.error.message);
-          }
-
-          const completedToolCallIndex = this.detectToolCallCompletionBoundary(
-            aggregation,
-            parsedChunk
-          );
-          if (completedToolCallIndex !== null) {
-            aggregation.completedToolCallIndex = completedToolCallIndex;
-            aggregation.interruptedForToolCall = true;
-            return aggregation;
           }
 
           const events = this.collectChunkEvents(aggregation, parsedChunk);
@@ -1069,15 +1045,6 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
           const parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
           if (parsedChunk.error?.message) {
             throw new Error(parsedChunk.error.message);
-          }
-          const completedToolCallIndex = this.detectToolCallCompletionBoundary(
-            aggregation,
-            parsedChunk
-          );
-          if (completedToolCallIndex !== null) {
-            aggregation.completedToolCallIndex = completedToolCallIndex;
-            aggregation.interruptedForToolCall = true;
-            return aggregation;
           }
           const events = this.collectChunkEvents(aggregation, parsedChunk);
           if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
@@ -1290,7 +1257,6 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       {
         model: this.config.model,
         temperature: MODEL_TEMPERATURE,
-        parallel_tool_calls: false,
         tool_choice: "auto",
         max_tokens: this.config.maxOutputTokens ?? 8_192,
         messages: openAiMessages,

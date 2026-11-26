@@ -520,10 +520,10 @@ export class PaopaoRuntime {
       runSkillScript: (input) => this.runSkillScript(input),
       getSessionWorkingDirectories: (input) => this.getSessionWorkingDirectories(input),
       getBrowserSession: (workspaceRoot, workspaceId, sessionId) =>
-        this.browserSessionManager.readSession(workspaceRoot, workspaceId, sessionId),
+        this.browserSessionManager.readSession(workspaceId || workspaceRoot, workspaceId, sessionId),
       openBrowserPage: async (input) => {
         const snapshot = await this.browserSessionManager.open({
-          rootPath: input.workspaceRoot,
+          rootPath: input.workspaceId,
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           url: input.url
@@ -533,7 +533,7 @@ export class PaopaoRuntime {
       },
       inspectBrowserPage: async (input) => {
         const snapshot = await this.browserSessionManager.inspect({
-          rootPath: input.workspaceRoot,
+          rootPath: input.workspaceId,
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           selector: input.selector,
@@ -544,7 +544,7 @@ export class PaopaoRuntime {
       },
       actOnBrowserPage: async (input) => {
         const snapshot = await this.browserSessionManager.act({
-          rootPath: input.workspaceRoot,
+          rootPath: input.workspaceId,
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
           action: input.action,
@@ -559,7 +559,7 @@ export class PaopaoRuntime {
       },
       screenshotBrowserPage: async (input) => {
         const snapshot = await this.browserSessionManager.screenshot({
-          rootPath: input.workspaceRoot,
+          rootPath: input.workspaceId,
           workspaceId: input.workspaceId,
           sessionId: input.sessionId
         });
@@ -584,7 +584,7 @@ export class PaopaoRuntime {
         const agentDefinition = getAgentDefinition(agentType);
         const startedAt = nowIso();
         const promptId = createId("prompt");
-        const task = this.taskStore.createTask(workspace.rootPath, {
+        const task = this.taskStore.createTask(workspace.id, {
           workspaceId: workspace.id,
           sessionId: parentSession.id,
           parentTaskId: parentSession.taskId,
@@ -611,7 +611,7 @@ export class PaopaoRuntime {
           modelId: subagentModel?.id ?? null,
           thinkingEffort: subagentEffort
         });
-        this.subagentStore.writeMetadata(workspace.rootPath, parentSession.id, childSession.id, {
+        this.subagentStore.writeMetadata(workspace.id, parentSession.id, childSession.id, {
           agentType: agentDefinition.agentType,
           description: taskPrompt,
           reason,
@@ -627,7 +627,7 @@ export class PaopaoRuntime {
           memoryExtraction: metadata?.memoryExtraction
         });
 
-        const linkedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+        const linkedTask = this.taskStore.updateTask(workspace.id, task.id, {
           childSessionId: childSession.id,
           status: "running"
         });
@@ -685,7 +685,7 @@ export class PaopaoRuntime {
           workspaceId: workspace.id,
           payload: {
             session: updatedChildSession,
-            sessions: this.sessionStore.listSessions(workspace.rootPath),
+            sessions: this.sessionStore.listSessions(workspace.id),
             skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
             browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, childSession.id)
           }
@@ -710,9 +710,9 @@ export class PaopaoRuntime {
             });
           } catch (error) {
             const errorText = error instanceof Error ? error.message : "Subagent failed unexpectedly.";
-            const currentTask = this.taskStore.getTask(workspace.rootPath, task.id);
+            const currentTask = this.taskStore.getTask(workspace.id, task.id);
             const currentMetadata = this.subagentStore.readMetadata(
-              workspace.rootPath,
+              workspace.id,
               parentSession.id,
               childSession.id
             );
@@ -725,12 +725,12 @@ export class PaopaoRuntime {
                 agentType: agentDefinition.agentType
               });
             }
-            this.subagentStore.updateMetadata(workspace.rootPath, parentSession.id, childSession.id, {
+            this.subagentStore.updateMetadata(workspace.id, parentSession.id, childSession.id, {
               status: "failed",
               completedAt: nowIso(),
               errorText
             });
-            const failedTask = this.taskStore.updateTask(workspace.rootPath, task.id, {
+            const failedTask = this.taskStore.updateTask(workspace.id, task.id, {
               latestSummary: errorText,
               status: "failed",
               errorText
@@ -1014,12 +1014,9 @@ export class PaopaoRuntime {
   }
 
   closeWorkspaceForApp(input: CloseWorkspaceInput): AppStateSnapshot {
-    const workspaceRoot = this.resolveWorkspaceRoot(input.workspaceId);
-    if (workspaceRoot) {
-      const currentSessionId = this.sessionStore.getCurrentSessionId(input.workspaceId);
-      if (currentSessionId) {
-        void this.browserSessionManager.close(workspaceRoot, input.workspaceId, currentSessionId);
-      }
+    const currentSessionId = this.sessionStore.getCurrentSessionId(input.workspaceId);
+    if (currentSessionId) {
+      void this.browserSessionManager.close(input.workspaceId, input.workspaceId, currentSessionId);
     }
     this.workspaceRegistryStore.closeWorkspace(input.workspaceId);
     this.dropWorkspaceCache(input.workspaceId);
@@ -1037,7 +1034,7 @@ export class PaopaoRuntime {
       throw new Error("The session is still running. Wait for the current turn to finish.");
     }
 
-    void this.browserSessionManager.close(workspaceRoot, input.workspaceId, input.sessionId);
+    void this.browserSessionManager.close(input.workspaceId, input.workspaceId, input.sessionId);
     void bashProcessManager.killAllForSession(input.sessionId);
 
     this.taskStore.deleteTasksForSession(input.workspaceId, input.sessionId);
@@ -1872,8 +1869,7 @@ export class PaopaoRuntime {
   }
 
   private enrichTaskForEvent(workspaceId: string, task: TaskSnapshot): TaskSnapshot {
-    const rootPath = this.resolveWorkspaceRoot(workspaceId);
-    return rootPath ? this.enrichTaskForSnapshot(rootPath, task) : task;
+    return this.enrichTaskForSnapshot(workspaceId, task);
   }
 
   private listWorkspaceTasks(rootPath: string, visibleOnly = false): TaskSnapshot[] {
@@ -2014,7 +2010,7 @@ export class PaopaoRuntime {
 
   private upsertCachedSession(workspaceId: string, session: SessionSnapshot): void {
     const cached = this.ensureWorkspaceCacheById(workspaceId);
-    if (!this.shouldExposeSession(cached.rootPath, session)) {
+    if (!this.shouldExposeSession(workspaceId, session)) {
       this.workspaceCache.set(workspaceId, {
         ...cached,
         sessions: cached.sessions.filter((candidate) => candidate.id !== session.id)
@@ -2100,11 +2096,11 @@ export class PaopaoRuntime {
     workspaceId: string | null,
     sessionId: string | null
   ): BrowserSessionSnapshot | null {
-    if (!workspaceRoot || !workspaceId || !sessionId) {
+    if (!workspaceId || !sessionId) {
       return null;
     }
 
-    return this.browserSessionManager.readSession(workspaceRoot, workspaceId, sessionId);
+    return this.browserSessionManager.readSession(workspaceId, workspaceId, sessionId);
   }
 
   private emitBrowserSessionUpdated(
@@ -2465,7 +2461,9 @@ export class PaopaoRuntime {
           reason
         });
       }
-      this.requestSessionCancellation(task.childSessionId, reason);
+      if (this.runningSessions.has(task.childSessionId)) {
+        this.requestSessionCancellation(task.childSessionId, reason);
+      }
     }
 
     const cancelledTask = this.taskStore.updateTask(workspaceRef, task.id, {
@@ -2508,14 +2506,14 @@ export class PaopaoRuntime {
     summary: string;
     errorText?: string | null;
   }): void {
-    const nextTask = this.taskStore.updateTask(input.workspace.rootPath, input.task.id, {
+    const nextTask = this.taskStore.updateTask(input.workspace.id, input.task.id, {
       status: input.status,
       latestSummary: input.summary,
       errorText: input.errorText ?? null
     });
     this.emitTaskUpdated(input.workspace.id, nextTask);
     this.subagentStore.updateMetadata(
-      input.workspace.rootPath,
+      input.workspace.id,
       input.parentSessionId,
       input.childSessionId,
       {
@@ -2591,7 +2589,7 @@ export class PaopaoRuntime {
     handoff?: ReturnType<typeof buildSubagentHandoff>;
   }): void {
     const metadata = this.subagentStore.readMetadata(
-      input.workspace.rootPath,
+      input.workspace.id,
       input.parentSessionId,
       input.childSessionId
     );
@@ -2605,7 +2603,7 @@ export class PaopaoRuntime {
       return;
     }
 
-    const parentSession = this.sessionStore.getSession(input.workspace.rootPath, input.parentSessionId);
+    const parentSession = this.sessionStore.getSession(input.workspace.id, input.parentSessionId);
     if (!parentSession) {
       return;
     }
@@ -2644,7 +2642,7 @@ export class PaopaoRuntime {
       return;
     }
 
-    this.subagentStore.updateMetadata(input.workspace.rootPath, input.parentSessionId, input.childSessionId, {
+    this.subagentStore.updateMetadata(input.workspace.id, input.parentSessionId, input.childSessionId, {
       parentNotificationMessageId: notificationMessage.id,
       parentNotifiedAt: notificationMessage.createdAt
     });
@@ -2665,9 +2663,9 @@ export class PaopaoRuntime {
   } {
     const childMessages = this.transcriptStore.listMessages(input.workspace.id, input.childSessionId);
     const completedChildSession = this.sessionStore.getSession(input.workspace.id, input.childSessionId);
-    const task = this.taskStore.getTask(input.workspace.rootPath, input.taskId);
+    const task = this.taskStore.getTask(input.workspace.id, input.taskId);
     const metadata = this.subagentStore.readMetadata(
-      input.workspace.rootPath,
+      input.workspace.id,
       input.parentSessionId,
       input.childSessionId
     );
@@ -2698,7 +2696,7 @@ export class PaopaoRuntime {
     });
 
     if (cancelled) {
-      this.subagentStore.updateMetadata(input.workspace.rootPath, input.parentSessionId, input.childSessionId, {
+      this.subagentStore.updateMetadata(input.workspace.id, input.parentSessionId, input.childSessionId, {
         completedAt: metadata?.completedAt ?? nowIso(),
         summary,
         errorText: metadata?.errorText ?? summary,
@@ -2722,7 +2720,7 @@ export class PaopaoRuntime {
       };
     }
 
-    this.subagentStore.updateMetadata(input.workspace.rootPath, input.parentSessionId, input.childSessionId, {
+    this.subagentStore.updateMetadata(input.workspace.id, input.parentSessionId, input.childSessionId, {
       status: failed ? "failed" : "completed",
       completedAt: nowIso(),
       summary,
@@ -2730,7 +2728,7 @@ export class PaopaoRuntime {
       handoff
     });
 
-    const completedTask = this.taskStore.updateTask(input.workspace.rootPath, input.taskId, {
+    const completedTask = this.taskStore.updateTask(input.workspace.id, input.taskId, {
       latestSummary: summary,
       status: failed ? "failed" : "completed",
       errorText: failed ? summary : null
@@ -2747,7 +2745,7 @@ export class PaopaoRuntime {
     });
     if (memoryExtraction && !failed && !cancelled && !requiresAction) {
       this.memoryExtractionCursorStore.setCursor(
-        input.workspace.rootPath,
+        input.workspace.id,
         memoryExtraction.sourceSessionId,
         memoryExtraction.location,
         memoryExtraction.latestSequenceNo
@@ -2780,7 +2778,7 @@ export class PaopaoRuntime {
       return;
     }
 
-    const parentSession = this.sessionStore.getSession(workspace.rootPath, task.sessionId);
+    const parentSession = this.sessionStore.getSession(workspace.id, task.sessionId);
     if (!parentSession) {
       this.markSubagentTaskTerminal({
         workspace,
@@ -2794,12 +2792,12 @@ export class PaopaoRuntime {
       return;
     }
 
-    const metadata = this.subagentStore.readMetadata(workspace.rootPath, parentSession.id, childSessionId);
+    const metadata = this.subagentStore.readMetadata(workspace.id, parentSession.id, childSessionId);
     if (!metadata || metadata.executionMode !== "background" || metadata.status !== "running") {
       return;
     }
 
-    const childSession = this.sessionStore.getSession(workspace.rootPath, childSessionId);
+    const childSession = this.sessionStore.getSession(workspace.id, childSessionId);
     if (!childSession) {
       this.markSubagentTaskTerminal({
         workspace,
@@ -2902,6 +2900,7 @@ export class PaopaoRuntime {
     } finally {
       this.runningSessions.delete(input.sessionId);
       this.runningSessionControllers.delete(input.sessionId);
+      this.cancelledSessions.delete(input.sessionId);
     }
   }
 

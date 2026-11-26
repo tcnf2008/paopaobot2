@@ -46,12 +46,13 @@ export const TaskReadTool = buildTool({
     if (!context.taskStore) {
       throw new Error("Task store is not available in this runtime.");
     }
-    const task = context.taskStore.getTask(context.workspaceRoot, input.task_id);
+    const workspaceRef = context.workspaceId ?? context.workspaceRoot;
+    const task = context.taskStore.getTask(workspaceRef, input.task_id);
     if (!task) {
       throw new Error(`Task not found: ${input.task_id}`);
     }
     const subagentMetadata = task.childSessionId && context.subagentStore
-      ? context.subagentStore.readMetadata(context.workspaceRoot, task.sessionId, task.childSessionId)
+      ? context.subagentStore.readMetadata(workspaceRef, task.sessionId, task.childSessionId)
       : null;
     const rawOutputText = [
       `# ${task.title}`,

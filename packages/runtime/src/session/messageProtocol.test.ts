@@ -557,3 +557,92 @@ test("normalizeTranscriptForModel guards against unsupported MIME types and empt
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("normalizeTranscriptForModel merges consecutive assistant tool_use messages for OpenAI protocol compliance", () => {
+  const messages: TranscriptMessageSnapshot[] = [
+    makeMessage({
+      sequenceNo: 1,
+      role: "user",
+      kind: "text",
+      contentText: "Read both files"
+    }),
+    makeMessage({
+      sequenceNo: 2,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "Reading files in parallel.",
+      contentJson: {
+        toolCallId: "call_1",
+        toolName: "Read",
+        input: { file_path: "/tmp/a.ts" }
+      }
+    }),
+    makeMessage({
+      sequenceNo: 3,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "",
+      contentJson: {
+        toolCallId: "call_2",
+        toolName: "Read",
+        input: { file_path: "/tmp/b.ts" }
+      }
+    }),
+    makeMessage({
+      sequenceNo: 4,
+      role: "user",
+      kind: "tool_result",
+      contentText: "content a",
+      contentJson: { toolCallId: "call_1", toolName: "Read" }
+    }),
+    makeMessage({
+      sequenceNo: 5,
+      role: "user",
+      kind: "tool_result",
+      contentText: "content b",
+      contentJson: { toolCallId: "call_2", toolName: "Read" }
+    })
+  ];
+
+  const normalized = normalizeTranscriptForModel(messages);
+  assert.equal(normalized.droppedDuplicateToolUses, 0);
+  assert.equal(normalized.droppedOrphanToolResults, 0);
+  assert.deepEqual(normalized.messages, [
+    {
+      role: "user",
+      content: "Read both files"
+    },
+    {
+      role: "assistant",
+      content: "Reading files in parallel.",
+      tool_calls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: {
+            name: "Read",
+            arguments: JSON.stringify({ file_path: "/tmp/a.ts" })
+          }
+        },
+        {
+          id: "call_2",
+          type: "function",
+          function: {
+            name: "Read",
+            arguments: JSON.stringify({ file_path: "/tmp/b.ts" })
+          }
+        }
+      ]
+    },
+    {
+      role: "tool",
+      tool_call_id: "call_1",
+      content: "content a"
+    },
+    {
+      role: "tool",
+      tool_call_id: "call_2",
+      content: "content b"
+    }
+  ]);
+});

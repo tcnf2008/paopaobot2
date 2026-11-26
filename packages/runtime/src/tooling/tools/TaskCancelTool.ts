@@ -48,7 +48,7 @@ export const TaskCancelTool = buildTool({
       throw new Error("Task cancellation is not available in this runtime.");
     }
     const task = context.cancelTask({
-      workspaceRoot: context.workspaceRoot,
+      workspaceRoot: context.workspaceId ?? context.workspaceRoot,
       taskId: input.task_id,
       reason: input.reason
     });

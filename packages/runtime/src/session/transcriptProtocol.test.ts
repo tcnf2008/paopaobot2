@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import {
   findSafeCompactionBoundary,
-  isSafeCompactionCutoff
+  isSafeCompactionCutoff,
+  repairTranscriptForRuntime
 } from "./transcriptProtocol.ts";
 
 function createMsg(
@@ -266,4 +267,50 @@ test("findSafeCompactionBoundary safely compacts single-prompt multi-step tasks 
   // 3. 验证保留区与压缩区之间没有任何跨边界的孤立/未闭合 tool call
   const check = isSafeCompactionCutoff(messages, result.cutoffIndex);
   assert.equal(check.safe, true);
+});
+
+test("repairTranscriptForRuntime writes recovered tool result under workspace.id instead of workspace.rootPath", () => {
+  const appendedCalls: Array<{ workspaceRef: string; sessionId: string }> = [];
+  const fakeStore = {
+    appendMessage(workspaceRef: string, sessionId: string, input: Record<string, unknown>) {
+      appendedCalls.push({ workspaceRef, sessionId });
+      return createMsg({
+        sequenceNo: 3,
+        role: input.role as TranscriptMessageSnapshot["role"],
+        kind: input.kind as TranscriptMessageSnapshot["kind"],
+        contentText: String(input.contentText ?? ""),
+        metadata: (input.metadata as Record<string, unknown>) ?? null,
+        contentJson: (input.contentJson as Record<string, unknown>) ?? null
+      });
+    }
+  } as any;
+
+  const messages: TranscriptMessageSnapshot[] = [
+    createMsg({ sequenceNo: 1, role: "user", kind: "text", contentText: "run" }),
+    createMsg({
+      sequenceNo: 2,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "calling",
+      contentJson: { toolCallId: "call_interrupted", toolName: "Read" }
+    })
+  ];
+
+  const repaired = repairTranscriptForRuntime({
+    transcriptStore: fakeStore,
+    workspace: {
+      id: "ws_custom_multifolder",
+      name: "Multi",
+      rootPath: "/tmp/some-other-root",
+      folders: [],
+      defaultFolderId: null,
+      createdAt: new Date().toISOString(),
+      lastOpenedAt: null
+    },
+    sessionId: "session_1",
+    messages
+  });
+
+  assert.equal(repaired.appendedMessages.length, 1);
+  assert.deepEqual(appendedCalls, [{ workspaceRef: "ws_custom_multifolder", sessionId: "session_1" }]);
 });

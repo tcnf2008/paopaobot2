@@ -563,7 +563,7 @@ export class QueryLoop {
           taskClosureRepairNotes = [];
         }
         const browserSession = this.options.getBrowserSession(
-          input.workspace.rootPath,
+          input.workspace.id,
           input.workspace.id,
           refreshedSession.id
         );
@@ -617,16 +617,16 @@ export class QueryLoop {
           updatedActiveSkills
         );
         const agentDefinition = this.getSessionAgentDefinition(
-          input.workspace.rootPath,
+          input.workspace.id,
           refreshedSession
         );
         const agentType = this.getSessionAgentType(
-          input.workspace.rootPath,
+          input.workspace.id,
           refreshedSession,
           agentDefinition
         );
         const manifestNotes = this.getDurableMemoryManifestNotes(
-          input.workspace.rootPath,
+          input.workspace.id,
           agentType
         );
         const effectiveMemoryQuery = this.resolveEffectiveMemoryQuery(
@@ -634,7 +634,7 @@ export class QueryLoop {
           input.initialUserPrompt
         );
         const relevantMemories = this.getRelevantDurableMemories(
-          input.workspace.rootPath,
+          input.workspace.id,
           effectiveMemoryQuery,
           agentType
         );
@@ -943,16 +943,16 @@ export class QueryLoop {
       return Promise.reject(signal.reason ?? new Error("Operation cancelled."));
     }
 
-    return new Promise((resolve) => {
-      const timeout = setTimeout(resolve, ms);
-      signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timeout);
-          resolve();
-        },
-        { once: true }
-      );
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timeout);
+        reject(signal?.reason ?? new Error("Operation cancelled."));
+      };
+      const timeout = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -1053,7 +1053,7 @@ export class QueryLoop {
           skillResourcesLoaded: existingCompaction.structuredSummary.skillResourcesLoaded ?? []
         }
       : null;
-    const agentType = this.getSessionAgentType(workspace.rootPath, session);
+    const agentType = this.getSessionAgentType(workspace.id, session);
     const sessionMemory = await this.updateSessionMemory(
       workspace,
       session,
@@ -1064,7 +1064,7 @@ export class QueryLoop {
     );
     signal?.throwIfAborted();
     const summaryText = await this.generateCompactionSummary(
-      workspace.rootPath,
+      workspace.id,
       session.id,
       session.modelId ?? null,
       messagesToCompact,
@@ -1207,11 +1207,11 @@ export class QueryLoop {
     signal?: AbortSignal
   ): Promise<SessionMemorySnapshot | null> {
     if (messages.length === 0) {
-      return this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+      return this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
     }
 
     const latestSequenceNo = messages.at(-1)?.sequenceNo ?? 0;
-    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+    const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
 
     if (!force) {
       if (existingMemory) {
@@ -1268,11 +1268,11 @@ export class QueryLoop {
       });
 
       let content: string | null = null;
-      const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.rootPath, {
+      const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.id, {
         scope: "project"
       });
       try {
-        const manifestNotes = this.getDurableMemoryManifestNotes(workspace.rootPath, agentType);
+        const manifestNotes = this.getDurableMemoryManifestNotes(workspace.id, agentType);
         content = await this.options.modelGateway.generateText({
           workspaceRoot: workspace.rootPath,
           sessionId: session.id,
@@ -1313,12 +1313,12 @@ export class QueryLoop {
           existingMemory
         });
 
-      const currentStored = this.options.sessionMemoryStore.readMemory(workspace.rootPath, session.id);
+      const currentStored = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
       if (!force && currentStored && currentStored.upToSequenceNo > latestSequenceNo) {
         return currentStored;
       }
 
-      return this.options.sessionMemoryStore.writeMemory(workspace.rootPath, {
+      return this.options.sessionMemoryStore.writeMemory(workspace.id, {
         sessionId: session.id,
         upToSequenceNo: latestSequenceNo,
         content: memoryContent
@@ -1825,7 +1825,8 @@ export class QueryLoop {
               session,
               skippedExecution,
               promptId,
-              outcome
+              outcome,
+              { appendToolUse: false }
             );
           }
           return {
@@ -1853,7 +1854,8 @@ export class QueryLoop {
             session,
             skippedExecution,
             promptId,
-            outcome
+            outcome,
+            { appendToolUse: false }
           );
         }
         return {
@@ -2622,7 +2624,7 @@ export class QueryLoop {
       messageCount: finalMessages.length
     });
 
-    const agentType = this.getSessionAgentType(workspace.rootPath, updatedSession);
+    const agentType = this.getSessionAgentType(workspace.id, updatedSession);
     const sessionMemoryUpdate = this.updateSessionMemory(
       workspace,
       updatedSession,
@@ -2642,7 +2644,7 @@ export class QueryLoop {
           session: updatedSession,
           messages: finalMessages,
           agentType: updatedSession.kind === "sidechain"
-            ? this.getSessionAgentDefinition(workspace.rootPath, updatedSession)?.agentType
+            ? this.getSessionAgentDefinition(workspace.id, updatedSession)?.agentType
             : null,
           spawnSubagent: this.options.spawnSubagent
         }).catch((error) => {

@@ -2303,14 +2303,13 @@ test("runtime closes skipped tool calls after an earlier block-native tool failu
       "assistant:text",
       "assistant:tool_use",
       "user:error",
-      "assistant:tool_use",
       "user:tool_result",
       "assistant:text"
     ]
   );
-  assert.equal(selected.messages[7]?.contentJson?.skipped, true);
-  assert.equal(selected.messages[7]?.contentJson?.toolCallId, "tool_glob_block_native");
-  assert.match(selected.messages[7]?.contentText ?? "", /Skipped Glob/);
+  assert.equal(selected.messages[6]?.contentJson?.skipped, true);
+  assert.equal(selected.messages[6]?.contentJson?.toolCallId, "tool_glob_block_native");
+  assert.match(selected.messages[6]?.contentText ?? "", /Skipped Glob/);
 });
 
 test("Edit fails when the file has not been fully read in the session", async () => {

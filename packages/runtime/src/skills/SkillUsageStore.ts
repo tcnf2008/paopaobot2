@@ -29,7 +29,7 @@ export class SkillUsageStore implements SkillUsageReader {
   }
 
   private getCacheKey(rootPath: string, sessionId: string): string {
-    return `${rootPath}::${sessionId}`;
+    return `${this.options.storageLayout.resolveWorkspaceId(rootPath)}::${sessionId}`;
   }
 
   private readSnapshot(rootPath: string, sessionId: string): SessionSkillUsageSnapshot {

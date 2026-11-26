@@ -61,7 +61,7 @@ export class AutoDreamPipeline {
     force?: boolean;
   }): Promise<void> {
     for (const location of this.resolveLocations(input.session, input.agentType)) {
-      await this.runLocation(input.workspace.rootPath, location, { force: input.force });
+      await this.runLocation(input.workspace.id, location, { force: input.force });
     }
   }
 

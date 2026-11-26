@@ -93,7 +93,7 @@ export const TaskListTool = buildTool({
     }
 
     const tasks = context.listTasks({
-      workspaceRoot: context.workspaceRoot,
+      workspaceRoot: context.workspaceId ?? context.workspaceRoot,
       visibleOnly: true
     })
       .filter((task) => !input.status || task.status === input.status)

@@ -434,20 +434,35 @@ export function normalizeTranscriptForModel(
         input: getTranscriptToolInput(message)
       });
       const thinkingBlocks = extractProtocolThinkingBlocks(message);
+      const narration = sanitizeAssistantTextForDisplay(getTranscriptMessageText(message) || null, true);
+      const nextToolCall = {
+        id: toolCallId,
+        type: "function" as const,
+        function: {
+          name: toolName,
+          arguments: JSON.stringify(getTranscriptToolInput(message) ?? {})
+        }
+      };
+      // 同一轮多工具调用在 transcript 中会连续落盘为多条 assistant(tool_use) 消息；
+      // OpenAI 兼容协议要求相邻的 tool_calls 合并在单条 assistant 消息内，
+      // 紧随其后才是对应的多条 role="tool" 响应，避免触发 400 协议校验错误。
+      const previous = normalized[normalized.length - 1];
+      if (previous && previous.role === "assistant" && Array.isArray(previous.tool_calls)) {
+        previous.tool_calls.push(nextToolCall);
+        if (narration) {
+          previous.content = previous.content ? `${previous.content}\n${narration}` : narration;
+        }
+        if (thinkingBlocks?.length) {
+          previous.thinking_blocks = [...(previous.thinking_blocks ?? []), ...thinkingBlocks];
+        }
+        continue;
+      }
+
       normalized.push({
         role: "assistant",
-        content: sanitizeAssistantTextForDisplay(getTranscriptMessageText(message) || null, true),
+        content: narration,
         ...(thinkingBlocks ? { thinking_blocks: thinkingBlocks } : {}),
-        tool_calls: [
-          {
-            id: toolCallId,
-            type: "function",
-            function: {
-              name: toolName,
-              arguments: JSON.stringify(getTranscriptToolInput(message) ?? {})
-            }
-          }
-        ]
+        tool_calls: [nextToolCall]
       });
       continue;
     }
