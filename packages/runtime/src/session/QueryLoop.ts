@@ -66,6 +66,7 @@ import {
 import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
+import { classifyModelError } from "../model/errors.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
 import { findSafeCompactionBoundary, repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import {
@@ -371,7 +372,8 @@ export class QueryLoop {
     if (tokens <= maxTokens) {
       return trimmed;
     }
-    const maxChars = maxTokens * 4;
+    const charsPerToken = Math.max(1.2, trimmed.length / Math.max(1, tokens));
+    const maxChars = Math.floor(maxTokens * charsPerToken);
     const targetHead = Math.floor(maxChars * 0.7);
     const targetTail = Math.floor(maxChars * 0.25);
 
@@ -438,6 +440,14 @@ export class QueryLoop {
 
   private static readonly TASK_CLOSURE_REPAIR_MAX_ATTEMPTS = 2;
 
+  private static readonly REACTIVE_COMPACTION_MAX_ATTEMPTS = 2;
+
+  private static readonly REACTIVE_COMPACTION_RETAIN_CANDIDATES = [6, 4, 2] as const;
+
+  private static readonly DOOM_LOOP_WARN_THRESHOLD = 3;
+
+  private static readonly DOOM_LOOP_ABORT_THRESHOLD = 5;
+
   private readonly toolPipeline: ToolExecutionPipeline;
 
   private readonly customInstructionsManager: CustomInstructionsManager;
@@ -481,13 +491,26 @@ export class QueryLoop {
 
   async run(input: RunInput): Promise<void> {
     let modelRetryCount = 0;
+    let reactiveCompactionCount = 0;
+    let didFullBudgetCompactThisTurn = false;
+    let lastObservedInputTokens: number | null = null;
+    let lastFailedToolSignature: string | null = null;
+    let consecutiveSameToolFailureCount = 0;
+    let doomLoopGuardNotes: string[] = [];
     let substantiveWorkVersion = 0;
     let lastTaskUpdateVersion = 0;
     let taskClosureRepairCount = 0;
     let taskClosureRepairNotes: string[] = [];
 
     try {
-      for (let iteration = 1; iteration <= this.getMaxToolIterations(); iteration += 1) {
+      const initialSession = this.getRequiredSession(input.workspace.id, input.sessionId);
+      const initialAgentDefinition = this.getSessionAgentDefinition(
+        input.workspace.id,
+        initialSession
+      );
+      const maxIterations = this.getMaxToolIterations(initialAgentDefinition);
+
+      for (let iteration = 1; iteration <= maxIterations; iteration += 1) {
         const session = this.getRequiredSession(input.workspace.id, input.sessionId);
         if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
@@ -520,8 +543,14 @@ export class QueryLoop {
           session,
           messages,
           compaction,
-          input.signal
+          input.signal,
+          {
+            observedInputTokens: lastObservedInputTokens
+          }
         );
+        if (!reusedView) {
+          lastObservedInputTokens = null;
+        }
 
         const refreshedSession = this.getRequiredSession(input.workspace.id, input.sessionId);
         // When compaction did not happen, the compaction snapshot is unchanged.
@@ -681,18 +710,48 @@ export class QueryLoop {
               finalizedActiveSkills,
               browserSession
             ),
-            ...taskClosureRepairNotes
+            ...taskClosureRepairNotes,
+            ...doomLoopGuardNotes
           ]
         });
         const modelTarget: ModelInvocationTarget = {
           modelId: refreshedSession.modelId ?? null,
           thinkingEffort: refreshedSession.thinkingEffort ?? null
         };
+        const contextBudget = this.options.modelGateway.getContextBudget(modelTarget);
         const contextUsage = estimateQueryTurnContextUsage({
           messages: prompt.queryMessages,
           toolDefinitionsJson: prompt.toolDefinitionsJson,
-          contextBudget: this.options.modelGateway.getContextBudget(modelTarget)
+          contextBudget
         });
+        // 全量预算水位检查：将 systemPrompt、toolDefinitionsJson、contextNotes（Skills/Memories）
+        // 与 compactionPrelude 一并纳入触发判定，避免仅按对话历史估算而漏算固定/动态开销。
+        if (
+          !didFullBudgetCompactThisTurn &&
+          reusedView !== null &&
+          contextUsage.usedTokens > contextBudget.compactionTriggerTokens
+        ) {
+          const fullBudgetCompactResult = await this.compactTranscriptIfNeeded(
+            input.workspace,
+            refreshedSession,
+            messages,
+            refreshedCompaction,
+            input.signal,
+            {
+              forceCompact: true,
+              retainCandidates: [
+                QueryLoop.COMPACTION_RETAIN_RECENT,
+                ...QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+              ]
+            }
+          );
+          if (fullBudgetCompactResult === null) {
+            didFullBudgetCompactThisTurn = true;
+            lastObservedInputTokens = null;
+            iteration -= 1;
+            continue;
+          }
+        }
         this.updateSession(input.workspace, refreshedSession.id, {
           contextUsage
         });
@@ -728,7 +787,82 @@ export class QueryLoop {
             }
           }
           modelRetryCount = 0;
+          reactiveCompactionCount = 0;
+          didFullBudgetCompactThisTurn = false;
+          const observedInput = decision?.usage?.inputTokens;
+          if (typeof observedInput === "number" && Number.isFinite(observedInput) && observedInput > 0) {
+            lastObservedInputTokens = observedInput;
+            const limitTokens = contextBudget.contextWindowTokens;
+            this.updateSession(input.workspace, refreshedSession.id, {
+              contextUsage: {
+                ...contextUsage,
+                usedTokens: observedInput,
+                usagePercent: limitTokens > 0 ? (observedInput / limitTokens) * 100 : 0
+              }
+            });
+          }
         } catch (error) {
+          if (input.signal?.aborted) {
+            if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
+              throw error;
+            }
+            return;
+          }
+
+          const classified = classifyModelError(error);
+          if (
+            classified.isContextOverflow &&
+            reactiveCompactionCount < QueryLoop.REACTIVE_COMPACTION_MAX_ATTEMPTS
+          ) {
+            const latestCompaction = this.options.transcriptStore.readCompaction(
+              input.workspace.id,
+              input.sessionId
+            );
+            const latestMessages = this.options.transcriptStore.listMessages(
+              input.workspace.id,
+              input.sessionId
+            );
+            const reactiveResult = await this.compactTranscriptIfNeeded(
+              input.workspace,
+              refreshedSession,
+              latestMessages,
+              latestCompaction,
+              input.signal,
+              {
+                forceCompact: true,
+                retainCandidates: QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+              }
+            );
+            if (reactiveResult === null) {
+              reactiveCompactionCount += 1;
+              lastObservedInputTokens = null;
+              didFullBudgetCompactThisTurn = true;
+              this.options.logger.warn(
+                {
+                  err: error,
+                  sessionId: input.sessionId,
+                  reactiveCompactionCount
+                },
+                "Context overflow detected; compacted transcript reactively and retrying turn"
+              );
+              iteration -= 1;
+              continue;
+            }
+          }
+
+          if (!classified.isRetryable) {
+            this.options.logger.warn(
+              {
+                err: error,
+                sessionId: input.sessionId,
+                statusCode: classified.statusCode,
+                errorCode: classified.errorCode
+              },
+              "Model turn failed with non-retryable error"
+            );
+            throw error;
+          }
+
           modelRetryCount += 1;
           const retryDelayMs = QueryLoop.getModelRetryDelayMs(modelRetryCount);
           this.options.logger.warn(
@@ -741,16 +875,11 @@ export class QueryLoop {
             "Model turn failed"
           );
           if (retryDelayMs !== null) {
-            if (input.signal?.aborted) {
-              if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
-                throw error;
-              }
-              return;
-            }
             this.updateSession(input.workspace, refreshedSession.id, {
               status: "retrying"
             });
             await QueryLoop.delay(retryDelayMs, input.signal);
+            iteration -= 1;
             continue;
           }
 
@@ -807,6 +936,50 @@ export class QueryLoop {
           }
           if (toolExecutionResult.outcome === "requires_action") {
             return;
+          }
+          if (
+            toolExecutionResult.outcome === "success" ||
+            toolExecutionResult.hadSuccessfulExecution
+          ) {
+            lastFailedToolSignature = null;
+            consecutiveSameToolFailureCount = 0;
+            doomLoopGuardNotes = [];
+          } else if (
+            toolExecutionResult.outcome === "error" &&
+            toolExecutionResult.failedToolSignature
+          ) {
+            if (toolExecutionResult.failedToolSignature === lastFailedToolSignature) {
+              consecutiveSameToolFailureCount += 1;
+            } else {
+              lastFailedToolSignature = toolExecutionResult.failedToolSignature;
+              consecutiveSameToolFailureCount = 1;
+              doomLoopGuardNotes = [];
+            }
+
+            if (consecutiveSameToolFailureCount >= QueryLoop.DOOM_LOOP_ABORT_THRESHOLD) {
+              const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
+                role: "assistant",
+                kind: "error",
+                contentText:
+                  `Stopped after repeating the same failing tool call ${consecutiveSameToolFailureCount} times consecutively.`,
+                isSidechain: refreshedSession.kind === "sidechain",
+                taskId: refreshedSession.taskId,
+                promptId: input.promptId
+              });
+              this.finishSession(input.workspace, refreshedSession, abortedMessage.createdAt, "error");
+              return;
+            }
+
+            if (consecutiveSameToolFailureCount >= QueryLoop.DOOM_LOOP_WARN_THRESHOLD) {
+              doomLoopGuardNotes = [
+                [
+                  "# Repeated Tool Failure Guard",
+                  `你已经连续 ${consecutiveSameToolFailureCount} 次以完全相同的参数调用同一工具并持续失败。`,
+                  "- 禁止再次重复完全相同的失败调用。",
+                  "- 请先重新检查报错信息、重新读取目标文件或更换排查/执行方案；如果确实受阻，请向用户说明原因。"
+                ].join("\n")
+              ];
+            }
           }
           continue;
         }
@@ -931,11 +1104,17 @@ export class QueryLoop {
     }
   }
 
-  private getMaxToolIterations(): number {
-    const maxToolIterations = this.options.getAppSettings().maxToolIterations;
-    return Number.isFinite(maxToolIterations) && maxToolIterations > 0
-      ? Math.floor(maxToolIterations)
-      : 1_000;
+  private getMaxToolIterations(agentDefinition?: AgentDefinition | null): number {
+    const configuredMax = this.options.getAppSettings().maxToolIterations;
+    const globalMax =
+      Number.isFinite(configuredMax) && configuredMax > 0
+        ? Math.floor(configuredMax)
+        : 1_000;
+    const agentMaxTurns = agentDefinition?.maxTurns;
+    if (typeof agentMaxTurns === "number" && Number.isFinite(agentMaxTurns) && agentMaxTurns > 0) {
+      return Math.min(globalMax, Math.floor(agentMaxTurns));
+    }
+    return globalMax;
   }
 
   private static delay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -998,7 +1177,12 @@ export class QueryLoop {
     session: SessionSnapshot,
     messages: TranscriptMessageSnapshot[],
     existingCompaction: SessionCompactionSnapshot | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: {
+      forceCompact?: boolean;
+      observedInputTokens?: number | null;
+      retainCandidates?: readonly number[];
+    }
   ): Promise<TranscriptView | null> {
     const visibleMessages = existingCompaction
       ? messages.filter((message) => message.sequenceNo > existingCompaction.upToSequenceNo)
@@ -1018,21 +1202,29 @@ export class QueryLoop {
     // changed) so the caller recomputes from the new compaction snapshot.
     const reusableView: TranscriptView = { visibleMessages, visibleRepair, normalizedTranscript };
     const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedTranscript.messages);
+    const effectiveTokenCount = Math.max(visibleTokenCount, options?.observedInputTokens ?? 0);
     const contextBudget = this.options.modelGateway.getContextBudget({
       modelId: session.modelId ?? null
     });
 
-    if (visibleTokenCount <= contextBudget.compactionTriggerTokens) {
+    if (!options?.forceCompact && effectiveTokenCount <= contextBudget.compactionTriggerTokens) {
       return reusableView;
     }
 
     const uncompactedMessages = messages.filter(
       (message) => message.sequenceNo > (existingCompaction?.upToSequenceNo ?? 0)
     );
-    const boundary = findSafeCompactionBoundary(
+    const retainCandidates = options?.retainCandidates ?? [
+      QueryLoop.COMPACTION_RETAIN_RECENT,
+      ...QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+    ];
+    let boundary = findSafeCompactionBoundary(
       uncompactedMessages,
-      QueryLoop.COMPACTION_RETAIN_RECENT
+      retainCandidates[0] ?? QueryLoop.COMPACTION_RETAIN_RECENT
     );
+    for (let i = 1; (!boundary.safe || boundary.cutoffIndex <= 0) && i < retainCandidates.length; i += 1) {
+      boundary = findSafeCompactionBoundary(uncompactedMessages, retainCandidates[i]);
+    }
     if (!boundary.safe || boundary.cutoffIndex <= 0) {
       return reusableView;
     }
@@ -1735,9 +1927,13 @@ export class QueryLoop {
   ): Promise<{
     outcome: "success" | "requires_action" | "error";
     executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]>;
+    failedToolSignature: string | null;
+    hadSuccessfulExecution: boolean;
   }> {
     const pendingExecutions: QueryLoopToolExecution[] = [];
     let blockedReason: "requires_action" | "error" | null = null;
+    let recoveredFailureSignature: string | null = null;
+    let hadSuccessfulExecution = false;
     const executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]> = [];
 
     for (const operation of operations) {
@@ -1778,6 +1974,9 @@ export class QueryLoop {
           promptId
         });
         blockedReason = "error";
+        recoveredFailureSignature =
+          recoveredFailureSignature ??
+          `${operation.recovery.toolName}:${operation.recovery.errorCode}:${operation.recovery.argumentsJson}`;
         continue;
       }
 
@@ -1816,9 +2015,13 @@ export class QueryLoop {
             )
           )
         );
+        if (outcomes.some((outcome) => outcome === "success")) {
+          hadSuccessfulExecution = true;
+        }
         const failedBatchOffset = outcomes.findIndex((outcome) => outcome !== "success");
         if (failedBatchOffset !== -1) {
           const outcome = outcomes[failedBatchOffset] as "requires_action" | "error";
+          const failedExecution = batch[failedBatchOffset];
           for (const skippedExecution of pendingExecutions.slice(index + batch.length)) {
             this.toolPipeline.skipPreparedExecution(
               workspace,
@@ -1831,7 +2034,12 @@ export class QueryLoop {
           }
           return {
             outcome,
-            executedToolNames
+            executedToolNames,
+            failedToolSignature:
+              outcome === "error" && failedExecution
+                ? `${failedExecution.plan.toolName}:${failedExecution.plan.inputJson}`
+                : null,
+            hadSuccessfulExecution
           };
         }
 
@@ -1860,16 +2068,31 @@ export class QueryLoop {
         }
         return {
           outcome,
-          executedToolNames
+          executedToolNames,
+          failedToolSignature:
+            outcome === "error" ? `${execution.plan.toolName}:${execution.plan.inputJson}` : null,
+          hadSuccessfulExecution
         };
       }
 
+      hadSuccessfulExecution = true;
       index += 1;
+    }
+
+    if (blockedReason) {
+      return {
+        outcome: blockedReason,
+        executedToolNames,
+        failedToolSignature: recoveredFailureSignature,
+        hadSuccessfulExecution
+      };
     }
 
     return {
       outcome: "success",
-      executedToolNames
+      executedToolNames,
+      failedToolSignature: null,
+      hadSuccessfulExecution
     };
   }
 

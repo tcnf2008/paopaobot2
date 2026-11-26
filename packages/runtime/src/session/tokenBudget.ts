@@ -5,7 +5,8 @@ const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 const DEFAULT_RESERVED_OUTPUT_TOKENS = 8_192;
 const DEFAULT_COMPACTION_BUFFER_TOKENS = 24_576;
 const DEFAULT_COMPACT_SUMMARY_MAX_TOKENS = 4_096;
-const CHARS_PER_TOKEN = 4;
+const ASCII_TOKENS_PER_CHAR = 0.25;
+const NON_ASCII_TOKENS_PER_CHAR = 0.75;
 export const ESTIMATED_TOKENS_PER_IMAGE = 1_600;
 
 export type ContextBudgetSettings = {
@@ -25,12 +26,27 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * 区分 ASCII 与非 ASCII（中文/CJK/全角符号等）估算文本 Token 数：
+ * - ASCII 字符按 ~4 chars/token（0.25）估算，贴合英文与代码；
+ * - 非 ASCII 字符按 ~1.33 chars/token（0.75）估算，避免中文场景下低估 60%~75%。
+ */
 export function estimateTextTokens(value: string): number {
   if (!value) {
     return 0;
   }
 
-  return Math.ceil(value.length / CHARS_PER_TOKEN);
+  let asciiCount = 0;
+  let nonAsciiCount = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) <= 0x7f) {
+      asciiCount += 1;
+    } else {
+      nonAsciiCount += 1;
+    }
+  }
+
+  return Math.ceil(asciiCount * ASCII_TOKENS_PER_CHAR + nonAsciiCount * NON_ASCII_TOKENS_PER_CHAR);
 }
 
 export function readContextBudgetSettings(overrides: Partial<ContextBudgetSettings> = {}): ContextBudgetSettings {

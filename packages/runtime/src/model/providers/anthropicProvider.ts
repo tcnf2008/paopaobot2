@@ -10,8 +10,11 @@ import type {
   QueryTurnProviderEvent,
   QueryTurnProvider,
   QueryTurnProviderRequest,
-  QueryTurnTrace
+  QueryTurnStreamEvent,
+  QueryTurnTrace,
+  QueryTurnUsage
 } from "../types.ts";
+import { createModelRequestError } from "../errors.ts";
 import {
   resolveThinkingBudgetTokens,
   type ModelThinkingConfig,
@@ -107,6 +110,7 @@ type AnthropicToolDefinition = {
 type AnthropicMessagesRequest = {
   model: string;
   max_tokens: number;
+  stream?: boolean;
   system?: string | AnthropicSystemBlock[];
   messages: AnthropicMessage[];
   tools?: AnthropicToolDefinition[];
@@ -135,6 +139,7 @@ type AnthropicMessagesResponse = {
   >;
   stop_reason?: string | null;
   error?: {
+    type?: string;
     message?: string;
   };
   usage?: {
@@ -492,6 +497,41 @@ function mapStopReason(stopReason: string | null | undefined): string | null {
   }
 }
 
+function createAnthropicStreamIdleTimeoutError(timeoutMs: number): Error {
+  const error = new Error(
+    `Anthropic streaming request aborted due to timeout after ${timeoutMs}ms of inactivity.`
+  );
+  error.name = "TimeoutError";
+  return error;
+}
+
+function toAnthropicUsage(
+  usage?: AnthropicMessagesResponse["usage"] | null
+): QueryTurnUsage | null {
+  if (!usage) {
+    return null;
+  }
+  const inputTokens =
+    (usage.input_tokens ?? 0) +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0);
+  if (inputTokens <= 0 && !usage.output_tokens) {
+    return null;
+  }
+  return {
+    inputTokens,
+    outputTokens: usage.output_tokens,
+    cacheCreationInputTokens: usage.cache_creation_input_tokens,
+    cacheReadInputTokens: usage.cache_read_input_tokens
+  };
+}
+
+type AnthropicStreamBlockState =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string; signature: string }
+  | { type: "redacted_thinking"; data: string }
+  | { type: "tool_use"; id: string; name: string; argumentsJson: string; toolCallIndex: number };
+
 export class AnthropicAgentTurnProvider implements QueryTurnProvider {
   constructor(
     private readonly config: AnthropicAgentTurnConfig,
@@ -502,13 +542,628 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     return `Anthropic query turn (${this.config.model})`;
   }
 
+  private createStreamIdleTimeoutController() {
+    const controller = new AbortController();
+    let timeoutHandle: NodeJS.Timeout | null = null;
+    const schedule = () => {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+      timeoutHandle = setTimeout(() => {
+        controller.abort(createAnthropicStreamIdleTimeoutError(this.config.timeoutMs));
+      }, this.config.timeoutMs);
+    };
+    schedule();
+    return {
+      signal: controller.signal,
+      refresh: () => {
+        if (!controller.signal.aborted) {
+          schedule();
+        }
+      },
+      dispose: () => {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+          timeoutHandle = null;
+        }
+      }
+    };
+  }
+
+  private rethrowStreamAbortReason(signal: AbortSignal, error: unknown): never {
+    if (signal.aborted && signal.reason instanceof Error) {
+      throw signal.reason;
+    }
+    throw error;
+  }
+
+  private buildTurnPayload(input: QueryTurnProviderRequest, stream: boolean): AnthropicMessagesRequest {
+    const enablePromptCaching = this.config.enablePromptCaching ?? true;
+    const projected = toAnthropicMessages(input.prompt.queryMessages, {
+      enablePromptCaching
+    });
+    const toolsPayload: AnthropicToolDefinition[] | undefined =
+      input.prompt.tools.length > 0
+        ? input.prompt.tools.map((tool, index, array) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+            // 在最后一个工具定义上注入 cache_control，将 system 到全部 tools 作为一个整体前缀缓存
+            cache_control:
+              enablePromptCaching && index === array.length - 1
+                ? ({ type: "ephemeral" } as const)
+                : undefined
+          }))
+        : undefined;
+
+    return applyAnthropicThinkingPayload(
+      {
+        model: this.config.model,
+        max_tokens: this.config.maxOutputTokens ?? 8_192,
+        ...(stream ? { stream: true } : {}),
+        system: projected.system || undefined,
+        messages: projected.messages,
+        tools: toolsPayload
+      },
+      this.config,
+      this.logger
+    );
+  }
+
+  private buildDecisionFromParsedResponse(
+    input: QueryTurnProviderRequest,
+    response: {
+      parsed: AnthropicMessagesResponse;
+      bodyText: string;
+      status: number;
+      requestBodyJson: string;
+      streamed: boolean;
+    }
+  ): QueryTurnDecision {
+    const assistantText = extractAssistantText(response.parsed.content).trim() || null;
+    const thought = extractThoughtText(response.parsed.content).trim() || null;
+    const thinkingBlocks = extractThinkingTurnBlocks(response.parsed.content);
+    const toolCalls = extractToolCalls(response.parsed.content);
+    const usage = toAnthropicUsage(response.parsed.usage);
+    const decisionBlocks: QueryTurnBlock[] = [
+      ...thinkingBlocks,
+      ...(assistantText ? [{ type: "text", text: assistantText } as const] : []),
+      ...toolCalls.map((toolCall, index) => ({
+        type: "tool_call" as const,
+        toolCallIndex: index,
+        toolCallId: toolCall.id,
+        toolName: toolCall.function.name,
+        argumentsJson: toolCall.function.arguments
+      }))
+    ];
+    const finishReason = mapStopReason(response.parsed.stop_reason);
+    const trace: QueryTurnTrace = {
+      request: {
+        provider: "anthropic",
+        model: this.config.model,
+        baseUrl: this.config.baseUrl,
+        modelId: this.config.modelId ?? null,
+        thinkingEffort: this.config.thinkingEffort ?? null,
+        workspaceRoot: input.workspaceRoot,
+        iterationNo: input.prompt.iterationNo,
+        systemPrompt: input.prompt.systemPrompt,
+        availableToolNames: input.prompt.availableToolNames,
+        toolDefinitionsJson: input.prompt.toolDefinitionsJson,
+        transcriptDebugText: input.prompt.transcriptDebugText,
+        transcriptMessageCount: input.prompt.queryMessages.length,
+        transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
+        compacted: input.prompt.compacted,
+        transportRequestBodyJson: sanitizeAnthropicJsonForLog(response.requestBodyJson)
+      },
+      response: {
+        finishReason,
+        assistantText,
+        thought,
+        selectedToolName: toolCalls[0]?.function.name ?? null,
+        selectedArgumentsJson: toolCalls[0]?.function.arguments ?? null,
+        toolCalls: toolCalls.map((toolCall) => ({
+          id: toolCall.id,
+          name: toolCall.function.name,
+          argumentsJson: toolCall.function.arguments
+        })),
+        blocks: decisionBlocks,
+        usage,
+        streamed: response.streamed,
+        transportResponseStatus: response.status,
+        transportResponseBodyText: response.bodyText
+      }
+    };
+
+    return buildQueryTurnDecisionFromToolCalls({
+      workspaceRoot: input.workspaceRoot,
+      accessPermission: input.accessPermission,
+      allowedRoots: input.allowedRoots,
+      sessionDataDir: input.sessionDataDir,
+      sessionOutputDir: input.sessionOutputDir,
+      sessionScratchDir: input.sessionScratchDir,
+      toolCalls,
+      assistantText,
+      thought,
+      finishReason,
+      turnLabel: this.label,
+      trace,
+      blocks: decisionBlocks,
+      usage
+    });
+  }
+
+  private snapshotStreamBlocks(blockMap: Map<number, AnthropicStreamBlockState>): QueryTurnBlock[] {
+    const blocks: QueryTurnBlock[] = [];
+    const sortedIndexes = [...blockMap.keys()].sort((a, b) => a - b);
+    for (const idx of sortedIndexes) {
+      const state = blockMap.get(idx);
+      if (!state) continue;
+      if (state.type === "text") {
+        blocks.push({ type: "text", text: state.text });
+      } else if (state.type === "thinking") {
+        blocks.push({
+          type: "thinking",
+          thinking: state.thinking,
+          signature: state.signature || null
+        });
+      } else if (state.type === "redacted_thinking") {
+        blocks.push({
+          type: "thinking",
+          thinking: "",
+          redacted: true,
+          redactedData: state.data
+        });
+      } else if (state.type === "tool_use") {
+        blocks.push({
+          type: "tool_call",
+          toolCallIndex: state.toolCallIndex,
+          toolCallId: state.id || null,
+          toolName: state.name,
+          argumentsJson: state.argumentsJson
+        });
+      }
+    }
+    return blocks;
+  }
+
   async *streamTurn(
     input: QueryTurnProviderRequest
   ): AsyncGenerator<QueryTurnProviderEvent, void, void> {
-    yield {
-      type: "decision",
-      decision: await this.runTurn(input)
+    const payload = this.buildTurnPayload(input, true);
+    const requestUrl = buildMessagesUrl(this.config.baseUrl);
+    const requestBodyJson = JSON.stringify(payload);
+    const idleTimeout = this.createStreamIdleTimeoutController();
+    const signal = input.signal
+      ? AbortSignal.any([idleTimeout.signal, input.signal])
+      : idleTimeout.signal;
+
+    this.logger?.info(
+      {
+        provider: "anthropic",
+        modelId: this.config.modelId ?? null,
+        model: this.config.model,
+        thinkingEffort: this.config.thinkingEffort ?? null,
+        baseUrl: this.config.baseUrl,
+        requestUrl,
+        stream: true,
+        sessionId: input.sessionId ?? null,
+        requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+      },
+      "LLM request"
+    );
+
+    let response: Response;
+    try {
+      response = await fetch(requestUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": this.config.apiKey,
+          "anthropic-version": "2023-06-01",
+          "anthropic-beta": "prompt-caching-2024-07-31"
+        },
+        body: requestBodyJson,
+        signal
+      });
+    } catch (error) {
+      idleTimeout.dispose();
+      this.rethrowStreamAbortReason(signal, error);
+    }
+
+    if (!response.ok) {
+      let bodyText = "";
+      try {
+        bodyText = await response.text();
+      } finally {
+        idleTimeout.dispose();
+      }
+      let parsedError: AnthropicMessagesResponse | null = null;
+      try {
+        parsedError = JSON.parse(bodyText) as AnthropicMessagesResponse;
+      } catch {
+        parsedError = null;
+      }
+      throw createModelRequestError({
+        statusCode: response.status,
+        errorCode: parsedError?.error?.type ?? null,
+        message: parsedError?.error?.message || `Model request failed with status ${response.status}.`
+      });
+    }
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!response.body || contentType.includes("application/json")) {
+      let bodyText = "";
+      try {
+        bodyText = await response.text();
+      } finally {
+        idleTimeout.dispose();
+      }
+      let parsed: AnthropicMessagesResponse;
+      try {
+        parsed = JSON.parse(bodyText) as AnthropicMessagesResponse;
+      } catch {
+        throw createModelRequestError({
+          statusCode: response.status,
+          message: `Anthropic returned non-JSON response (status ${response.status}): ${bodyText.slice(0, 500)}`
+        });
+      }
+      const decision = this.buildDecisionFromParsedResponse(input, {
+        parsed,
+        bodyText,
+        status: response.status,
+        requestBodyJson,
+        streamed: false
+      });
+      yield { type: "decision", decision };
+      return;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const blockMap = new Map<number, AnthropicStreamBlockState>();
+    let nextToolCallIndex = 0;
+    let stopReason: string | null = null;
+    let rawUsage: NonNullable<AnthropicMessagesResponse["usage"]> = {};
+    let buffer = "";
+    let transportResponseBodyText = "";
+    let streamFinished = false;
+
+    const processSseData = (rawData: string): QueryTurnStreamEvent[] => {
+      let eventPayload: Record<string, unknown>;
+      try {
+        eventPayload = JSON.parse(rawData) as Record<string, unknown>;
+      } catch {
+        return [];
+      }
+
+      const eventType = typeof eventPayload.type === "string" ? eventPayload.type : "";
+      const emitted: QueryTurnStreamEvent[] = [];
+
+      if (eventType === "error") {
+        const errObj = eventPayload.error as { type?: string; message?: string } | undefined;
+        throw createModelRequestError({
+          errorCode: errObj?.type ?? null,
+          message: errObj?.message || "Anthropic streaming request failed."
+        });
+      }
+
+      if (eventType === "message_start") {
+        const msg = eventPayload.message as { usage?: AnthropicMessagesResponse["usage"] } | undefined;
+        if (msg?.usage) {
+          rawUsage = {
+            ...rawUsage,
+            ...msg.usage
+          };
+        }
+        return emitted;
+      }
+
+      if (eventType === "content_block_start") {
+        const index = typeof eventPayload.index === "number" ? eventPayload.index : blockMap.size;
+        const block = eventPayload.content_block as Record<string, unknown> | undefined;
+        const blockType = typeof block?.type === "string" ? block.type : "";
+        if (blockType === "text") {
+          const initialText = typeof block?.text === "string" ? block.text : "";
+          blockMap.set(index, { type: "text", text: initialText });
+          if (initialText) {
+            emitted.push({ type: "text_delta", textDelta: initialText });
+          }
+        } else if (blockType === "thinking") {
+          const initialThinking = typeof block?.thinking === "string" ? block.thinking : "";
+          const initialSignature = typeof block?.signature === "string" ? block.signature : "";
+          blockMap.set(index, {
+            type: "thinking",
+            thinking: initialThinking,
+            signature: initialSignature
+          });
+          if (initialThinking) {
+            emitted.push({ type: "thought_delta", thoughtDelta: initialThinking });
+          }
+        } else if (blockType === "redacted_thinking") {
+          blockMap.set(index, {
+            type: "redacted_thinking",
+            data: typeof block?.data === "string" ? block.data : ""
+          });
+        } else if (blockType === "tool_use") {
+          const toolCallIndex = nextToolCallIndex++;
+          const id = typeof block?.id === "string" ? block.id : "";
+          const name = typeof block?.name === "string" ? block.name : "";
+          const rawInput = block?.input;
+          const initialArgs =
+            rawInput && typeof rawInput === "object" && Object.keys(rawInput as Record<string, unknown>).length > 0
+              ? JSON.stringify(rawInput)
+              : "";
+          blockMap.set(index, {
+            type: "tool_use",
+            id,
+            name,
+            argumentsJson: initialArgs,
+            toolCallIndex
+          });
+          emitted.push({
+            type: "tool_call_delta",
+            toolCallIndex,
+            toolCallId: id || null,
+            toolName: name || null,
+            argumentsDelta: initialArgs
+          });
+        }
+        if (blockMap.has(index)) {
+          emitted.push({
+            type: "block_snapshot",
+            blocks: this.snapshotStreamBlocks(blockMap)
+          });
+        }
+        return emitted;
+      }
+
+      if (eventType === "content_block_delta") {
+        const index = typeof eventPayload.index === "number" ? eventPayload.index : -1;
+        const state = blockMap.get(index);
+        const delta = eventPayload.delta as Record<string, unknown> | undefined;
+        const deltaType = typeof delta?.type === "string" ? delta.type : "";
+        if (!state || !delta) {
+          return emitted;
+        }
+
+        if (deltaType === "text_delta" && state.type === "text" && typeof delta.text === "string") {
+          state.text += delta.text;
+          emitted.push({ type: "text_delta", textDelta: delta.text });
+          emitted.push({ type: "block_snapshot", blocks: this.snapshotStreamBlocks(blockMap) });
+        } else if (
+          deltaType === "thinking_delta" &&
+          state.type === "thinking" &&
+          typeof delta.thinking === "string"
+        ) {
+          state.thinking += delta.thinking;
+          emitted.push({ type: "thought_delta", thoughtDelta: delta.thinking });
+          emitted.push({ type: "block_snapshot", blocks: this.snapshotStreamBlocks(blockMap) });
+        } else if (
+          deltaType === "signature_delta" &&
+          state.type === "thinking" &&
+          typeof delta.signature === "string"
+        ) {
+          state.signature += delta.signature;
+        } else if (
+          deltaType === "input_json_delta" &&
+          state.type === "tool_use" &&
+          typeof delta.partial_json === "string"
+        ) {
+          state.argumentsJson += delta.partial_json;
+          emitted.push({
+            type: "tool_call_delta",
+            toolCallIndex: state.toolCallIndex,
+            toolCallId: state.id || null,
+            toolName: state.name || null,
+            argumentsDelta: delta.partial_json
+          });
+          emitted.push({ type: "block_snapshot", blocks: this.snapshotStreamBlocks(blockMap) });
+        }
+        return emitted;
+      }
+
+      if (eventType === "message_delta") {
+        const delta = eventPayload.delta as { stop_reason?: string | null } | undefined;
+        if (delta?.stop_reason !== undefined) {
+          stopReason = delta.stop_reason;
+        }
+        const deltaUsage = eventPayload.usage as AnthropicMessagesResponse["usage"] | undefined;
+        if (deltaUsage) {
+          if (typeof deltaUsage.input_tokens === "number" && deltaUsage.input_tokens > 0) {
+            rawUsage.input_tokens = deltaUsage.input_tokens;
+          }
+          if (
+            typeof deltaUsage.cache_creation_input_tokens === "number" &&
+            deltaUsage.cache_creation_input_tokens > 0
+          ) {
+            rawUsage.cache_creation_input_tokens = deltaUsage.cache_creation_input_tokens;
+          }
+          if (
+            typeof deltaUsage.cache_read_input_tokens === "number" &&
+            deltaUsage.cache_read_input_tokens > 0
+          ) {
+            rawUsage.cache_read_input_tokens = deltaUsage.cache_read_input_tokens;
+          }
+          if (typeof deltaUsage.output_tokens === "number") {
+            rawUsage.output_tokens = deltaUsage.output_tokens;
+          }
+        }
+        return emitted;
+      }
+
+      return emitted;
     };
+
+    try {
+      while (true) {
+        let done: boolean;
+        let value: Uint8Array | undefined;
+        try {
+          ({ done, value } = await reader.read());
+        } catch (error) {
+          this.rethrowStreamAbortReason(signal, error);
+        }
+
+        if (done) {
+          const tail = decoder.decode();
+          if (tail) {
+            transportResponseBodyText += tail;
+            buffer += tail;
+          }
+          break;
+        }
+
+        idleTimeout.refresh();
+        const chunkText = decoder.decode(value, { stream: true });
+        transportResponseBodyText += chunkText;
+        buffer += chunkText;
+
+        while (true) {
+          const lineBreakIndex = buffer.indexOf("\n");
+          if (lineBreakIndex === -1) {
+            break;
+          }
+          const line = buffer.slice(0, lineBreakIndex).trim();
+          buffer = buffer.slice(lineBreakIndex + 1);
+          if (!line.startsWith("data:")) {
+            continue;
+          }
+          const rawData = line.slice(5).trim();
+          if (!rawData || rawData === "[DONE]") {
+            continue;
+          }
+          for (const event of processSseData(rawData)) {
+            yield { type: "stream_event", event };
+          }
+        }
+      }
+
+      const trailingLine = buffer.trim();
+      if (trailingLine.startsWith("data:")) {
+        const rawData = trailingLine.slice(5).trim();
+        if (rawData && rawData !== "[DONE]") {
+          for (const event of processSseData(rawData)) {
+            yield { type: "stream_event", event };
+          }
+        }
+      }
+
+      streamFinished = true;
+      const finishReason = mapStopReason(stopReason);
+      yield {
+        type: "stream_event",
+        event: {
+          type: "completed",
+          finishReason
+        }
+      };
+
+      const sortedIndexes = [...blockMap.keys()].sort((a, b) => a - b);
+      const aggregatedBlocks = this.snapshotStreamBlocks(blockMap);
+      const textParts: string[] = [];
+      const thoughtParts: string[] = [];
+      const toolCalls: AggregatedToolCall[] = [];
+      for (const idx of sortedIndexes) {
+        const state = blockMap.get(idx);
+        if (!state) continue;
+        if (state.type === "text") {
+          textParts.push(state.text);
+        } else if (state.type === "thinking") {
+          thoughtParts.push(state.thinking);
+        } else if (state.type === "tool_use") {
+          toolCalls.push({
+            id: state.id || null,
+            type: "tool_use",
+            function: {
+              name: state.name,
+              arguments: state.argumentsJson.trim() || (finishReason === "length" ? "" : "{}")
+            }
+          });
+        }
+      }
+
+      const assistantText = textParts.join("").trim() || null;
+      const thought = thoughtParts.join("").trim() || null;
+      const usage = toAnthropicUsage(rawUsage);
+      const trace: QueryTurnTrace = {
+        request: {
+          provider: "anthropic",
+          model: this.config.model,
+          baseUrl: this.config.baseUrl,
+          modelId: this.config.modelId ?? null,
+          thinkingEffort: this.config.thinkingEffort ?? null,
+          workspaceRoot: input.workspaceRoot,
+          iterationNo: input.prompt.iterationNo,
+          systemPrompt: input.prompt.systemPrompt,
+          availableToolNames: input.prompt.availableToolNames,
+          toolDefinitionsJson: input.prompt.toolDefinitionsJson,
+          transcriptDebugText: input.prompt.transcriptDebugText,
+          transcriptMessageCount: input.prompt.queryMessages.length,
+          transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
+          compacted: input.prompt.compacted,
+          transportRequestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+        },
+        response: {
+          finishReason,
+          assistantText,
+          thought,
+          selectedToolName: toolCalls[0]?.function.name ?? null,
+          selectedArgumentsJson: toolCalls[0]?.function.arguments ?? null,
+          toolCalls: toolCalls.map((toolCall) => ({
+            id: toolCall.id,
+            name: toolCall.function.name,
+            argumentsJson: toolCall.function.arguments
+          })),
+          blocks: aggregatedBlocks,
+          usage,
+          streamed: true,
+          transportResponseStatus: response.status
+        }
+      };
+
+      this.logger?.info(
+        {
+          provider: "anthropic",
+          model: this.config.model,
+          baseUrl: this.config.baseUrl,
+          requestUrl,
+          stream: true,
+          sessionId: input.sessionId ?? null,
+          responseStatus: response.status,
+          promptCacheUsage: usage
+        },
+        "LLM response"
+      );
+
+      yield {
+        type: "decision",
+        decision: buildQueryTurnDecisionFromToolCalls({
+          workspaceRoot: input.workspaceRoot,
+          accessPermission: input.accessPermission,
+          allowedRoots: input.allowedRoots,
+          sessionDataDir: input.sessionDataDir,
+          sessionOutputDir: input.sessionOutputDir,
+          sessionScratchDir: input.sessionScratchDir,
+          toolCalls,
+          assistantText,
+          thought,
+          finishReason,
+          turnLabel: this.label,
+          trace,
+          blocks: aggregatedBlocks,
+          usage
+        })
+      };
+    } finally {
+      idleTimeout.dispose();
+      if (!streamFinished) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancellation errors on aborted streams.
+        }
+      }
+    }
   }
 
   async generateText(input: {
@@ -538,106 +1193,16 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
   }
 
   async runTurn(input: QueryTurnProviderRequest): Promise<QueryTurnDecision> {
-    const enablePromptCaching = this.config.enablePromptCaching ?? true;
-    const projected = toAnthropicMessages(input.prompt.queryMessages, {
-      enablePromptCaching
-    });
-    const toolsPayload: AnthropicToolDefinition[] | undefined =
-      input.prompt.tools.length > 0
-        ? input.prompt.tools.map((tool, index, array) => ({
-            name: tool.name,
-            description: tool.description,
-            input_schema: tool.input_schema,
-            // 在最后一个工具定义上注入 cache_control，将 system 到全部 tools 作为一个整体前缀缓存
-            cache_control:
-              enablePromptCaching && index === array.length - 1
-                ? ({ type: "ephemeral" } as const)
-                : undefined
-          }))
-        : undefined;
-
-    const payload = applyAnthropicThinkingPayload(
-      {
-        model: this.config.model,
-        max_tokens: this.config.maxOutputTokens ?? 8_192,
-        system: projected.system || undefined,
-        messages: projected.messages,
-        tools: toolsPayload
-      },
-      this.config,
-      this.logger
-    );
-    const response = await this.createMessage(payload, {
-      sessionId: input.sessionId ?? null,
-      signal: input.signal
-    });
-
-    const assistantText = extractAssistantText(response.parsed.content).trim() || null;
-    const thought = extractThoughtText(response.parsed.content).trim() || null;
-    const thinkingBlocks = extractThinkingTurnBlocks(response.parsed.content);
-    const toolCalls = extractToolCalls(response.parsed.content);
-    const decisionBlocks: QueryTurnBlock[] = [
-      ...thinkingBlocks,
-      ...(assistantText ? [{ type: "text", text: assistantText } as const] : []),
-      ...toolCalls.map((toolCall, index) => ({
-        type: "tool_call" as const,
-        toolCallIndex: index,
-        toolCallId: toolCall.id,
-        toolName: toolCall.function.name,
-        argumentsJson: toolCall.function.arguments
-      }))
-    ];
-    const trace: QueryTurnTrace = {
-      request: {
-        provider: "anthropic",
-        model: this.config.model,
-        baseUrl: this.config.baseUrl,
-        modelId: this.config.modelId ?? null,
-        thinkingEffort: this.config.thinkingEffort ?? null,
-        workspaceRoot: input.workspaceRoot,
-        iterationNo: input.prompt.iterationNo,
-        systemPrompt: input.prompt.systemPrompt,
-        availableToolNames: input.prompt.availableToolNames,
-        toolDefinitionsJson: input.prompt.toolDefinitionsJson,
-        transcriptDebugText: input.prompt.transcriptDebugText,
-        transcriptMessageCount: input.prompt.queryMessages.length,
-        transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
-        compacted: input.prompt.compacted,
-        transportRequestBodyJson: sanitizeAnthropicJsonForLog(response.requestBodyJson)
-      },
-      response: {
-        finishReason: mapStopReason(response.parsed.stop_reason),
-        assistantText,
-        thought,
-        selectedToolName: toolCalls[0]?.function.name ?? null,
-        selectedArgumentsJson: toolCalls[0]?.function.arguments ?? null,
-        toolCalls: toolCalls.map((toolCall) => ({
-          id: toolCall.id,
-          name: toolCall.function.name,
-          argumentsJson: toolCall.function.arguments
-        })),
-        blocks: decisionBlocks,
-        streamed: false,
-        transportResponseStatus: response.status,
-        transportResponseBodyText: response.bodyText
+    let finalDecision: QueryTurnDecision | null = null;
+    for await (const event of this.streamTurn(input)) {
+      if (event.type === "decision" || event.type === "tool_call_completed") {
+        finalDecision = event.decision;
       }
-    };
-
-    return buildQueryTurnDecisionFromToolCalls({
-      workspaceRoot: input.workspaceRoot,
-      accessPermission: input.accessPermission,
-      allowedRoots: input.allowedRoots,
-      sessionDataDir: input.sessionDataDir,
-      sessionOutputDir: input.sessionOutputDir,
-      sessionScratchDir: input.sessionScratchDir,
-      toolCalls,
-      assistantText,
-      thought,
-      finishReason: mapStopReason(response.parsed.stop_reason),
-      turnLabel: this.label,
-      trace,
-      blocks: decisionBlocks
-    });
+    }
+    if (!finalDecision) {
+      throw new Error("Anthropic stream ended without a final turn decision.");
+    }
+    return finalDecision;
   }
 
   private async createMessage(
@@ -725,7 +1290,11 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     );
 
     if (!response.ok) {
-      throw new Error(parsed.error?.message || `Model request failed with status ${response.status}.`);
+      throw createModelRequestError({
+        statusCode: response.status,
+        errorCode: parsed.error?.type ?? null,
+        message: parsed.error?.message || `Model request failed with status ${response.status}.`
+      });
     }
 
     return {

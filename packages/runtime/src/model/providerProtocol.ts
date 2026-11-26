@@ -9,7 +9,8 @@ import type {
   QueryTurnBlock,
   QueryTurnDecision,
   QueryTurnToolCall,
-  QueryTurnTrace
+  QueryTurnTrace,
+  QueryTurnUsage
 } from "./types.ts";
 import { createToolPlanFromInput, getToolByName } from "../tooling/registry.ts";
 
@@ -310,6 +311,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
   turnLabel: string;
   trace: QueryTurnTrace;
   blocks?: QueryTurnBlock[];
+  usage?: QueryTurnUsage | null;
 }): QueryTurnDecision {
   const structuredToolCalls = input.toolCalls?.filter((toolCall) => Boolean(toolCall.function.name)) ?? [];
   const toolCalls = mapQueryTurnToolCalls(structuredToolCalls);
@@ -353,6 +355,7 @@ export function buildQueryTurnDecisionFromToolCalls(input: {
     plannedToolCalls,
     blocks: finalBlocks,
     toolCallRecoveries,
+    usage: input.usage ?? input.trace.response.usage ?? null,
     trace
   };
 }

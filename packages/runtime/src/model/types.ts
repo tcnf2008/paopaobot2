@@ -45,6 +45,13 @@ export type QueryTurnRequestSummary = {
   transportRequestBodyJson?: string;
 };
 
+export type QueryTurnUsage = {
+  inputTokens: number;
+  outputTokens?: number;
+  cacheCreationInputTokens?: number;
+  cacheReadInputTokens?: number;
+};
+
 export type QueryTurnResponseSummary = {
   finishReason: string | null;
   assistantText: string | null;
@@ -59,6 +66,7 @@ export type QueryTurnResponseSummary = {
   plannedToolCalls?: QueryTurnPlannedToolCall[];
   blocks?: QueryTurnBlock[];
   toolCallRecoveries?: ToolCallRecovery[];
+  usage?: QueryTurnUsage | null;
   streamed: boolean;
   transportResponseStatus?: number | null;
   transportResponseBodyText?: string | null;
@@ -127,6 +135,7 @@ export type QueryTurnDecision = {
   plannedToolCalls?: QueryTurnPlannedToolCall[];
   blocks?: QueryTurnBlock[];
   toolCallRecoveries?: ToolCallRecovery[];
+  usage?: QueryTurnUsage | null;
   trace: QueryTurnTrace;
 };
 

@@ -12,8 +12,10 @@ import type {
   QueryTurnProvider,
   QueryTurnProviderRequest,
   QueryTurnStreamEvent,
-  QueryTurnTrace
+  QueryTurnTrace,
+  QueryTurnUsage
 } from "../types.ts";
+import { createModelRequestError } from "../errors.ts";
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
 import {
   buildQueryTurnDecisionFromToolCalls,
@@ -51,8 +53,14 @@ type OpenAICompatibleChatCompletionResponse = {
       }>;
     };
   }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+  };
   error?: {
     message?: string;
+    code?: string | null;
+    type?: string | null;
   };
 };
 
@@ -73,8 +81,14 @@ type OpenAICompatibleChatCompletionChunk = {
       }>;
     };
   }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+  };
   error?: {
     message?: string;
+    code?: string | null;
+    type?: string | null;
   };
 };
 
@@ -276,6 +290,7 @@ type StreamAggregation = {
   assistantText: string;
   thoughtText: string;
   finishReason: string | null;
+  usage: QueryTurnUsage | null;
   toolCalls: AggregatedToolCall[];
   blocks: QueryTurnBlock[];
   completedToolCallIndex: number | null;
@@ -470,7 +485,11 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     }
 
     if (!response.ok) {
-      throw new Error(parsed.error?.message || `Model request failed with status ${response.status}.`);
+      throw createModelRequestError({
+        statusCode: response.status,
+        errorCode: parsed.error?.code ?? parsed.error?.type ?? null,
+        message: parsed.error?.message || `Model request failed with status ${response.status}.`
+      });
     }
 
     return {
@@ -486,6 +505,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       assistantText: "",
       thoughtText: "",
       finishReason: null,
+      usage: null,
       toolCalls: [],
       blocks: [],
       completedToolCallIndex: null,
@@ -716,6 +736,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     chunk: OpenAICompatibleChatCompletionChunk
   ): QueryTurnStreamEvent[] {
     const events: QueryTurnStreamEvent[] = [];
+    if (chunk.usage && typeof chunk.usage.prompt_tokens === "number") {
+      aggregation.usage = {
+        inputTokens: chunk.usage.prompt_tokens,
+        outputTokens: chunk.usage.completion_tokens
+      };
+    }
     const choice = chunk.choices?.[0];
     if (!choice) {
       return events;
@@ -931,9 +957,11 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         parsed = null;
       }
 
-      throw new Error(
-        parsed?.error?.message || `Model request failed with status ${response.status}.`
-      );
+      throw createModelRequestError({
+        statusCode: response.status,
+        errorCode: parsed?.error?.code ?? parsed?.error?.type ?? null,
+        message: parsed?.error?.message || `Model request failed with status ${response.status}.`
+      });
     }
 
     if (!response.body) {
@@ -1024,7 +1052,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
           }
 
           if (parsedChunk.error?.message) {
-            throw new Error(parsedChunk.error.message);
+            throw createModelRequestError({
+              errorCode: parsedChunk.error.code ?? parsedChunk.error.type ?? null,
+              message: parsedChunk.error.message
+            });
           }
 
           const events = this.collectChunkEvents(aggregation, parsedChunk);
@@ -1044,7 +1075,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         if (data && data !== "[DONE]") {
           const parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
           if (parsedChunk.error?.message) {
-            throw new Error(parsedChunk.error.message);
+            throw createModelRequestError({
+              errorCode: parsedChunk.error.code ?? parsedChunk.error.type ?? null,
+              message: parsedChunk.error.message
+            });
           }
           const events = this.collectChunkEvents(aggregation, parsedChunk);
           if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
@@ -1113,6 +1147,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     aggregation.thoughtText = nonStreamReasoning;
     aggregation.assistantText = firstChoice?.message?.content ?? "";
     aggregation.finishReason = firstChoice?.finish_reason ?? null;
+    if (completion.parsed.usage && typeof completion.parsed.usage.prompt_tokens === "number") {
+      aggregation.usage = {
+        inputTokens: completion.parsed.usage.prompt_tokens,
+        outputTokens: completion.parsed.usage.completion_tokens
+      };
+    }
     if (aggregation.thoughtText) {
       aggregation.blocks.push({
         type: "thinking",
@@ -1205,6 +1245,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         selectedArgumentsJson: aggregation.toolCalls[0]?.function.arguments || null,
         toolCalls,
         blocks: aggregation.blocks,
+        usage: aggregation.usage,
         streamed: true,
         ...(malformedToolResponse
           ? {
@@ -1228,7 +1269,8 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       finishReason: aggregation.finishReason,
       turnLabel: this.label,
       trace,
-      blocks: aggregation.blocks
+      blocks: aggregation.blocks,
+      usage: aggregation.usage
     });
   }
 

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AnthropicAgentTurnProvider,
   applyAnthropicThinkingPayload,
   toAnthropicMessages,
   readAnthropicAgentTurnConfig,
   sanitizeAnthropicJsonForLog
 } from "./anthropicProvider.ts";
+import { ModelRequestError } from "../errors.ts";
 import type { QueryProtocolMessage } from "../../planning/prompt.ts";
 
 test("toAnthropicMessages injects cache_control on base system prompt and preserves dynamic notes without cache_control", () => {
@@ -290,4 +292,152 @@ test("toAnthropicMessages preserves signed thinking_blocks ahead of assistant te
   });
   assert.equal(result.messages[1]?.content[1]?.type, "text");
   assert.equal(result.messages[1]?.content[2]?.type, "tool_use");
+});
+
+test("AnthropicAgentTurnProvider streams thinking, signature, text, tool_use, and usage over native SSE", async () => {
+  const originalFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  const sseChunks = [
+    'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":120,"cache_read_input_tokens":300}}}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan: read file"}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_xyz"}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Reading now."}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+    'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"Glob","input":{}}}\n\n',
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"pattern\\":\\"*.ts\\"}"}}\n\n',
+    'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":45}}\n\n',
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+  ];
+
+  let sentRequestBody = "";
+  globalThis.fetch = async (_input, init) => {
+    sentRequestBody = String(init?.body ?? "");
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of sseChunks) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      }
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" }
+    });
+  };
+
+  try {
+    const provider = new AnthropicAgentTurnProvider({
+      baseUrl: "https://api.anthropic.com",
+      apiKey: "test-key",
+      model: "claude-sonnet-4-5",
+      timeoutMs: 5_000
+    });
+
+    const streamEventTypes: string[] = [];
+    let finalDecision: any = null;
+    for await (const event of provider.streamTurn({
+      workspaceRoot: "/tmp/workspace",
+      accessPermission: "workspace_only",
+      prompt: {
+        systemPrompt: "sys",
+        iterationNo: 1,
+        tools: [
+          {
+            name: "Glob",
+            description: "List files",
+            input_schema: { type: "object", properties: { pattern: { type: "string" } } }
+          }
+        ],
+        toolDefinitionsJson: "[]",
+        availableToolNames: ["Glob"],
+        queryMessages: [
+          { role: "system", content: "sys" },
+          { role: "user", content: "list ts files" }
+        ],
+        transcriptDebugText: "",
+        compacted: false
+      }
+    })) {
+      if (event.type === "stream_event") {
+        streamEventTypes.push(event.event.type);
+      } else if (event.type === "decision") {
+        finalDecision = event.decision;
+      }
+    }
+
+    assert.match(sentRequestBody, /"stream":true/);
+    assert.ok(streamEventTypes.includes("thought_delta"));
+    assert.ok(streamEventTypes.includes("text_delta"));
+    assert.ok(streamEventTypes.includes("tool_call_delta"));
+    assert.ok(streamEventTypes.includes("completed"));
+    assert.ok(finalDecision);
+    assert.equal(finalDecision.finishReason, "tool_calls");
+    assert.equal(finalDecision.thought, "Plan: read file");
+    assert.equal(finalDecision.assistantText, "Reading now.");
+    assert.equal(finalDecision.toolCalls?.length, 1);
+    assert.equal(finalDecision.toolCalls?.[0]?.id, "toolu_1");
+    assert.deepEqual(finalDecision.usage, {
+      inputTokens: 420,
+      outputTokens: 45,
+      cacheCreationInputTokens: undefined,
+      cacheReadInputTokens: 300
+    });
+    const thinkingBlock = finalDecision.blocks?.find((b: any) => b.type === "thinking");
+    assert.equal(thinkingBlock?.signature, "sig_xyz");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("AnthropicAgentTurnProvider classifies 400 context overflow as non-retryable context overflow error", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message: "prompt is too long: 210000 tokens > 200000 maximum"
+        }
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+
+  try {
+    const provider = new AnthropicAgentTurnProvider({
+      baseUrl: "https://api.anthropic.com",
+      apiKey: "test-key",
+      model: "claude-sonnet-4-5",
+      timeoutMs: 5_000
+    });
+    await assert.rejects(
+      () =>
+        provider.runTurn({
+          workspaceRoot: "/tmp/workspace",
+          accessPermission: "workspace_only",
+          prompt: {
+            systemPrompt: "sys",
+            iterationNo: 1,
+            tools: [],
+            toolDefinitionsJson: "[]",
+            availableToolNames: [],
+            queryMessages: [{ role: "user", content: "hi" }],
+            transcriptDebugText: "",
+            compacted: false
+          }
+        }),
+      (err: unknown) =>
+        err instanceof ModelRequestError &&
+        err.statusCode === 400 &&
+        err.isContextOverflow === true &&
+        err.isRetryable === false
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

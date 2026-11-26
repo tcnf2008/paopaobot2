@@ -33,3 +33,13 @@ test("estimateQueryProtocolMessageTokens computes reasonable tokens for multimod
   );
   assert.ok(multimodalTokens < 2_000);
 });
+
+test("estimateTextTokens distinguishes ASCII from CJK/non-ASCII density", () => {
+  // 纯 ASCII 保持 4 chars/token（100 chars -> 25 tokens）
+  assert.equal(estimateTextTokens("a".repeat(100)), 25);
+  // 纯中文按 ~1.33 chars/token（0.75 tokens/char）估算（100 汉字 -> 75 tokens）
+  assert.equal(estimateTextTokens("中".repeat(100)), 75);
+  // 中英混合
+  const mixed = "const msg = '你好世界';";
+  assert.ok(estimateTextTokens(mixed) > Math.ceil(mixed.length / 4));
+});
