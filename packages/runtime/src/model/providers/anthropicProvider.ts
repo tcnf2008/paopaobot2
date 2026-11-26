@@ -255,7 +255,15 @@ export function toAnthropicMessages(
     if (message.role === "system") {
       const text = message.content.trim();
       if (text) {
-        if (isFirstSystem) {
+        if (projected.length > 0) {
+          // 对话历史之后追加的尾部动态 system 提醒（如 <system-reminder>）：
+          // 合并到尾部 user 消息的 content block 中，绝不提回顶部 system 字段，
+          // 以免破坏顶部 system 与历史消息的 Anthropic Prompt Caching 前缀。
+          pushContent("user", {
+            type: "text",
+            text
+          });
+        } else if (isFirstSystem) {
           // 首条系统提示作为静态基础 System Prompt，注入 cache_control 实现长期前缀命中
           systemBlocks.push({
             type: "text",
@@ -264,7 +272,7 @@ export function toAnthropicMessages(
           });
           isFirstSystem = false;
         } else {
-          // 后续动态 ContextNotes 归集
+          // 前置静态/低频 ContextNotes 归集
           systemParts.push(text);
         }
       }

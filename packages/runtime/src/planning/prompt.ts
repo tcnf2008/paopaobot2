@@ -638,6 +638,7 @@ export function buildQueryTurnPrompt(input: {
   transcriptMessages: QueryProtocolMessage[];
   compaction: SessionCompactionSnapshot | null;
   contextNotes?: string[];
+  dynamicContextNotes?: string[];
   agentDefinition?: AgentDefinition | null;
   customInstructions?: string | null;
 }): QueryTurnPrompt {
@@ -669,18 +670,36 @@ export function buildQueryTurnPrompt(input: {
     }
   ];
 
+  // 静态/低频变动的上下文（如 Durable Memory Manifest、Sidechain 声明）置于稳定前缀中，
+  // 保障 Anthropic/OpenAI Prompt Caching 命中率。
+  for (const note of input.contextNotes ?? []) {
+    if (note.trim()) {
+      queryMessages.push({
+        role: "system",
+        content: note
+      });
+    }
+  }
+
   if (input.compaction) {
     queryMessages.push(buildCompactionPrelude(input.compaction));
   }
 
-  for (const note of input.contextNotes ?? []) {
+  queryMessages.push(...input.transcriptMessages);
+
+  // 每轮动态变化的上下文（Task 进度、Browser 状态、Skill 候选、护栏提示等）
+  // 统一作为尾部 <system-reminder> system 消息追加：
+  // - OpenAI 协议透传在消息尾部，保持前面所有历史前缀 100% 命中 Prefix Cache 且不污染 user 角色；
+  // - Anthropic 协议在 toAnthropicMessages 中将对话历史之后的尾部 system 映射至末条 user block，同样不击穿顶部 system 与历史断点缓存。
+  const nonEmptyDynamicNotes = (input.dynamicContextNotes ?? [])
+    .map((note) => note.trim())
+    .filter(Boolean);
+  if (nonEmptyDynamicNotes.length > 0) {
     queryMessages.push({
       role: "system",
-      content: note
+      content: `<system-reminder>\n${nonEmptyDynamicNotes.join("\n\n")}\n</system-reminder>`
     });
   }
-
-  queryMessages.push(...input.transcriptMessages);
 
   const transcriptDebugText =
     queryMessages.length === 0

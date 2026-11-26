@@ -56,6 +56,37 @@ export const TOOL_RESULT_BUDGET_MAX_TOKENS = DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKE
 export const TOOL_RESULT_BUDGET_HEAD_CHARS = DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS;
 export const TOOL_RESULT_BUDGET_TAIL_CHARS = DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS;
 
+// 单轮并行工具结果聚合预算上限，防止同轮并发多个高容量工具瞬间打爆上下文窗口
+export const DEFAULT_TURN_AGGREGATE_TOOL_BUDGET_TOKENS = 32_000;
+
+// 管线级统一工具超时兜底（长耗时工具默认 5 分钟，其余默认 2 分钟）
+export const DEFAULT_TOOL_EXECUTION_TIMEOUT_MS = 120_000;
+export const LONG_RUNNING_TOOL_EXECUTION_TIMEOUT_MS = 300_000;
+
+const LONG_RUNNING_TOOL_NAMES = new Set([
+  "Bash",
+  "Subagent",
+  "SkillRun",
+  "BrowserOpen",
+  "BrowserInspect",
+  "BrowserAction",
+  "BrowserScreenshot",
+  "WebFetch",
+  "WebSearch"
+]);
+
+export function getDefaultToolTimeoutMs(toolName: string): number {
+  const envOverride = process.env.PAOPAO_TOOL_TIMEOUT_MS
+    ? Number.parseInt(process.env.PAOPAO_TOOL_TIMEOUT_MS, 10)
+    : Number.NaN;
+  if (Number.isFinite(envOverride) && envOverride > 0) {
+    return envOverride;
+  }
+  return LONG_RUNNING_TOOL_NAMES.has(toolName)
+    ? LONG_RUNNING_TOOL_EXECUTION_TIMEOUT_MS
+    : DEFAULT_TOOL_EXECUTION_TIMEOUT_MS;
+}
+
 export type ToolResultBudgetOutcome = {
   outputText: string;
   isBudgetTruncated: boolean;
@@ -63,6 +94,22 @@ export type ToolResultBudgetOutcome = {
   estimatedTokens: number;
   originalChars: number;
 };
+
+export type PreparedToolExecutionResult =
+  | {
+      status: "success" | "requires_action";
+      execution: QueryLoopToolExecution;
+      result: Awaited<ReturnType<typeof executeToolPlan>>;
+      budget: ToolResultBudgetOutcome;
+      persisted: ReturnType<ArtifactStore["persistArtifact"]> | null;
+      durationMs: number;
+    }
+  | {
+      status: "error";
+      execution: QueryLoopToolExecution;
+      error: unknown;
+      durationMs: number;
+    };
 
 /**
  * 在 maxHeadChars 范围内寻找最后一个换行符，实现整行截断（Line-boundary-aware），避免把一行代码或中文字符拦腰截断
@@ -153,6 +200,96 @@ export function applyToolResultBudget(input: {
     estimatedTokens,
     originalChars
   };
+}
+
+/**
+ * 单轮聚合预算门控：当同轮并行执行多个工具返回结果合计超过 maxAggregateTokens 时，
+ * 采用两阶段 Water-Filling 分配将小结果未消耗的配额让渡给大结果，并按文本实际字符密度
+ * （兼容中英文/CJK）收紧大结果并落盘 Artifact，避免并行大输出瞬间打爆上下文窗口。
+ */
+export function applyTurnAggregateBudget(input: {
+  results: PreparedToolExecutionResult[];
+  artifactStore: ArtifactStore;
+  workspaceRoot: string;
+  sessionId: string;
+  maxAggregateTokens?: number;
+}): PreparedToolExecutionResult[] {
+  const maxAggregateTokens = Math.max(
+    4_000,
+    Math.floor(input.maxAggregateTokens ?? DEFAULT_TURN_AGGREGATE_TOOL_BUDGET_TOKENS)
+  );
+  const itemTokens: Array<number | null> = input.results.map((item) =>
+    item && item.status !== "error" ? estimateTextTokens(item.budget.outputText) : null
+  );
+  const successIndexes: number[] = [];
+  let totalTokens = 0;
+  for (let i = 0; i < itemTokens.length; i += 1) {
+    const tokens = itemTokens[i];
+    if (tokens !== null) {
+      successIndexes.push(i);
+      totalTokens += tokens;
+    }
+  }
+
+  if (successIndexes.length <= 1 || totalTokens <= maxAggregateTokens) {
+    return input.results;
+  }
+
+  // 两阶段 Water-Filling：先锁定不超过均分线的小结果，将剩余预算均分给超标的大结果
+  const equalShare = Math.floor(maxAggregateTokens / successIndexes.length);
+  let smallResultsTokens = 0;
+  let largeCount = 0;
+  for (const idx of successIndexes) {
+    const tokens = itemTokens[idx]!;
+    if (tokens <= equalShare) {
+      smallResultsTokens += tokens;
+    } else {
+      largeCount += 1;
+    }
+  }
+  const remainingBudget = Math.max(equalShare, maxAggregateTokens - smallResultsTokens);
+  const perItemFloorTokens = Math.min(1_500, Math.max(400, equalShare));
+  const perItemTargetTokens = Math.max(
+    perItemFloorTokens,
+    Math.floor(remainingBudget / Math.max(1, largeCount))
+  );
+
+  return input.results.map((item, idx) => {
+    if (item.status === "error") {
+      return item;
+    }
+    const currentTokens = itemTokens[idx] ?? 0;
+    if (currentTokens <= perItemTargetTokens) {
+      return item;
+    }
+
+    // 按当前文本实测字符密度换算字符预算，避免 CJK 场景下用英文密度换算导致严重超标
+    const rawTokens = Math.max(1, estimateTextTokens(item.result.rawOutputText));
+    const charsPerToken = Math.max(1.2, item.result.rawOutputText.length / rawTokens);
+    const targetChars = Math.max(600, Math.floor(perItemTargetTokens * charsPerToken));
+    // 为截断提示语预留约 15% 空间（head 65% + tail 20%）
+    const headChars = Math.floor(targetChars * 0.65);
+    const tailChars = Math.floor(targetChars * 0.2);
+    const tightenedBudget = applyToolResultBudget({
+      rawOutputText: item.result.rawOutputText,
+      toolName: item.execution.plan.toolName,
+      artifactStore: input.artifactStore,
+      workspaceRoot: input.workspaceRoot,
+      sessionId: input.sessionId,
+      existingPersisted: item.persisted ?? item.budget.persistedArtifact,
+      mimeType: item.result.mimeType,
+      maxTokens: perItemTargetTokens,
+      maxChars: targetChars,
+      headChars,
+      tailChars
+    });
+
+    return {
+      ...item,
+      budget: tightenedBudget,
+      persisted: tightenedBudget.persistedArtifact ?? item.persisted
+    };
+  });
 }
 
 type ErrorCauseDetails = {
@@ -407,7 +544,7 @@ export class ToolExecutionPipeline {
     }
   }
 
-  recordRecoveredToolCallFailure(
+  appendRecoveredToolUse(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
     input: {
@@ -416,7 +553,7 @@ export class ToolExecutionPipeline {
       trace: QueryTurnTrace | null;
       promptId: string | null;
     }
-  ): TranscriptMessageSnapshot {
+  ): { recoveredToolCallId: string; message: TranscriptMessageSnapshot } {
     const recoveredToolCallId = input.recovery.toolCallId ?? `recovery_${Date.now()}`;
     const modelId = input.trace?.request.modelId ?? session.modelId ?? null;
     const model = input.trace?.request.model ?? null;
@@ -474,13 +611,25 @@ export class ToolExecutionPipeline {
       messageCount: toolUseMessage.sequenceNo
     });
 
+    return { recoveredToolCallId, message: toolUseMessage };
+  }
+
+  recordRecoveredToolCallError(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    input: {
+      recovery: ToolCallRecovery;
+      recoveredToolCallId: string;
+      promptId: string | null;
+    }
+  ): TranscriptMessageSnapshot {
     const errorMessage = this.appendMessage(workspace, session.id, {
       role: "user",
       kind: "error",
       content: [
         {
           type: "tool_result",
-          tool_use_id: recoveredToolCallId,
+          tool_use_id: input.recoveredToolCallId,
           tool_name: input.recovery.toolName,
           content: input.recovery.errorText,
           is_error: true
@@ -488,7 +637,7 @@ export class ToolExecutionPipeline {
       ],
       contentText: input.recovery.errorText,
       metadata: {
-        toolCallId: recoveredToolCallId,
+        toolCallId: input.recoveredToolCallId,
         toolName: input.recovery.toolName,
         code: input.recovery.errorCode,
         llmContent: {
@@ -498,7 +647,7 @@ export class ToolExecutionPipeline {
         }
       },
       contentJson: {
-        toolCallId: recoveredToolCallId,
+        toolCallId: input.recoveredToolCallId,
         toolName: input.recovery.toolName,
         code: input.recovery.errorCode,
         llmContent: {
@@ -519,6 +668,24 @@ export class ToolExecutionPipeline {
     });
 
     return errorMessage;
+  }
+
+  recordRecoveredToolCallFailure(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    input: {
+      recovery: ToolCallRecovery;
+      thinkingBlocks?: import("@paopao/shared").TranscriptThinkingContentBlock[];
+      trace: QueryTurnTrace | null;
+      promptId: string | null;
+    }
+  ): TranscriptMessageSnapshot {
+    const { recoveredToolCallId } = this.appendRecoveredToolUse(workspace, session, input);
+    return this.recordRecoveredToolCallError(workspace, session, {
+      recovery: input.recovery,
+      recoveredToolCallId,
+      promptId: input.promptId
+    });
   }
 
   private getToolUseNarration(execution: QueryLoopToolExecution): string {
@@ -621,9 +788,60 @@ export class ToolExecutionPipeline {
     session: SessionSnapshot,
     execution: QueryLoopToolExecution,
     promptId: string | null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number }
   ): Promise<"success" | "requires_action" | "error"> {
+    const prepared = await this.runPreparedExecution(
+      workspace,
+      session,
+      execution,
+      promptId,
+      signal,
+      options
+    );
+    return this.commitPreparedExecutionResult(workspace, session, promptId, prepared);
+  }
+
+  /**
+   * 仅执行工具与计算单工具预算，不落盘 Transcript / 不修改 Session 状态。
+   * 便于并发批次先全部执行并统一经过 Turn 聚合预算后再按原始顺序原子提交。
+   */
+  async runPreparedExecution(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    promptId: string | null,
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number }
+  ): Promise<PreparedToolExecutionResult> {
     const startedAt = Date.now();
+    const timeoutMs =
+      options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? Math.floor(options.timeoutMs)
+        : getDefaultToolTimeoutMs(execution.plan.toolName);
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(
+        new ToolExecutionError(
+          `Tool ${execution.plan.toolName} timed out after ${timeoutMs}ms.`,
+          {
+            code: "tool_timeout",
+            llmContent: {
+              timeout_ms: timeoutMs,
+              tool_name: execution.plan.toolName
+            }
+          }
+        )
+      );
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    const effectiveSignal = signal
+      ? AbortSignal.any([signal, timeoutController.signal])
+      : timeoutController.signal;
+
     try {
       signal?.throwIfAborted();
       const { agentType, toolWorkspaceRoot } = this.resolveSidechainContext(workspace, session);
@@ -670,7 +888,7 @@ export class ToolExecutionPipeline {
         sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
         appSettings: this.options.getAppSettings(),
         sessionId: session.id,
-        signal,
+        signal: effectiveSignal,
         agentType,
         memoryStore: this.options.memoryStore,
         memoryConsolidationPipeline: this.options.memoryConsolidationPipeline,
@@ -726,11 +944,45 @@ export class ToolExecutionPipeline {
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
           inputSummary: execution.plan.inputSummary,
-          agentType
+          agentType,
+          timeoutMs
         },
         "Tool execution started"
       );
-      const result = await executeToolPlan(execution.plan, executionContext);
+
+      // 同时监听用户取消 signal 与管线超时 timeoutController.signal，
+      // 即使底层工具未监听 executionContext.signal，取消与超时也能立即解除阻塞，并在 finally 清理监听器防泄漏。
+      let onEffectiveAbort: (() => void) | null = null;
+      const abortOrTimeoutPromise = new Promise<never>((_, reject) => {
+        onEffectiveAbort = () => {
+          reject(
+            effectiveSignal.reason ??
+              (timedOut
+                ? new ToolExecutionError(
+                    `Tool ${execution.plan.toolName} timed out after ${timeoutMs}ms.`,
+                    { code: "tool_timeout" }
+                  )
+                : new Error("Operation cancelled."))
+          );
+        };
+        if (effectiveSignal.aborted) {
+          onEffectiveAbort();
+          return;
+        }
+        effectiveSignal.addEventListener("abort", onEffectiveAbort, { once: true });
+      });
+
+      let result: Awaited<ReturnType<typeof executeToolPlan>>;
+      try {
+        result = await Promise.race([
+          executeToolPlan(execution.plan, executionContext),
+          abortOrTimeoutPromise
+        ]);
+      } finally {
+        if (onEffectiveAbort) {
+          effectiveSignal.removeEventListener("abort", onEffectiveAbort);
+        }
+      }
       signal?.throwIfAborted();
       let persisted = this.persistToolResultIfNeeded(
         workspace,
@@ -753,116 +1005,70 @@ export class ToolExecutionPipeline {
         persisted = budget.persistedArtifact;
       }
 
-      const finalOutputText = budget.outputText;
-      const previewText = budget.isBudgetTruncated
-        ? truncatePreview(budget.outputText, 800)
-        : result.preview;
-
-      const toolResultMessage = this.appendMessage(workspace, session.id, {
-        role: "user",
-        kind: "tool_result",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: execution.toolCallId,
-            tool_name: execution.plan.toolName,
-            content: finalOutputText
-          }
-        ],
-        contentText: previewText,
-        metadata: {
-          toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName,
-          display: result.display ?? null,
-          budgetTruncated: budget.isBudgetTruncated,
-          originalChars: budget.originalChars,
-          estimatedTokens: budget.estimatedTokens,
-          llmContent: persisted
-            ? ("buildPersistedLlmContent" in result &&
-              typeof result.buildPersistedLlmContent === "function"
-                ? result.buildPersistedLlmContent(persisted)
-                : result.llmContent)
-            : result.llmContent,
-          artifact:
-            persisted
-              ? {
-                  artifactId: persisted.artifactId,
-                  path: persisted.storageUri,
-                  sizeBytes: persisted.sizeBytes,
-                  artifactKind: persisted.artifactKind
-                }
-              : null
-        },
-        contentJson: {
-          toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName,
-          display: result.display ?? null,
-          budgetTruncated: budget.isBudgetTruncated,
-          originalChars: budget.originalChars,
-          estimatedTokens: budget.estimatedTokens,
-          llmContent: persisted
-            ? ("buildPersistedLlmContent" in result &&
-              typeof result.buildPersistedLlmContent === "function"
-                ? result.buildPersistedLlmContent(persisted)
-                : result.llmContent)
-            : result.llmContent,
-          artifact:
-            persisted
-              ? {
-                  artifactId: persisted.artifactId,
-                  path: persisted.storageUri,
-                  sizeBytes: persisted.sizeBytes,
-                  artifactKind: persisted.artifactKind
-                }
-              : null
-        },
-        isSidechain: session.kind === "sidechain",
-        taskId: session.taskId,
-        promptId
-      });
-
-      this.updateSession(workspace, session.id, {
-        lastMessageAt: toolResultMessage.createdAt,
-        status: result.contextModifier?.requiresAction ? "requires_action" : "retrying",
-        messageCount: toolResultMessage.sequenceNo
-      });
-
-      let lastAppendedMessage = toolResultMessage;
-      for (const extraMessage of result.newMessages ?? []) {
-        lastAppendedMessage = this.appendMessage(workspace, session.id, {
-          ...extraMessage,
-          isSidechain: session.kind === "sidechain",
-          taskId: session.taskId,
-          promptId
-        });
-      }
-
-      if (lastAppendedMessage.id !== toolResultMessage.id) {
-        this.updateSession(workspace, session.id, {
-          lastMessageAt: lastAppendedMessage.createdAt,
-          messageCount: lastAppendedMessage.sequenceNo
-        });
-      }
-
-      this.options.logger.info(
-        {
-          sessionId: session.id,
-          workspaceId: workspace.id,
-          promptId,
-          toolCallId: execution.toolCallId,
-          toolName: execution.plan.toolName,
-          durationMs: Date.now() - startedAt,
-          requiresAction: Boolean(result.contextModifier?.requiresAction),
-          persistedArtifactId: persisted?.artifactId ?? null,
-          resultMessageId: toolResultMessage.id
-        },
-        "Tool execution completed"
-      );
-      return result.contextModifier?.requiresAction ? "requires_action" : "success";
+      return {
+        status: result.contextModifier?.requiresAction ? "requires_action" : "success",
+        execution,
+        result,
+        budget,
+        persisted,
+        durationMs: Date.now() - startedAt
+      };
     } catch (error) {
+      // 用户主动取消向上抛出，由外层统一闭合所有未完成工具调用
       if (signal?.aborted) {
         throw error;
       }
+      const normalizedError =
+        timedOut && !(error instanceof ToolExecutionError)
+          ? new ToolExecutionError(
+              `Tool ${execution.plan.toolName} timed out after ${timeoutMs}ms.`,
+              {
+                code: "tool_timeout",
+                llmContent: {
+                  timeout_ms: timeoutMs,
+                  tool_name: execution.plan.toolName
+                }
+              }
+            )
+          : error;
+      return {
+        status: "error",
+        execution,
+        error: normalizedError,
+        durationMs: Date.now() - startedAt
+      };
+    } finally {
+      clearTimeout(timeoutTimer);
+    }
+  }
+
+  applyTurnAggregateBudget(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    results: PreparedToolExecutionResult[],
+    maxAggregateTokens?: number
+  ): PreparedToolExecutionResult[] {
+    return applyTurnAggregateBudget({
+      results,
+      artifactStore: this.options.artifactStore,
+      workspaceRoot: workspace.id,
+      sessionId: session.id,
+      maxAggregateTokens
+    });
+  }
+
+  /**
+   * 按确定顺序提交单个工具的执行结果到 Transcript 与 SessionStore。
+   */
+  commitPreparedExecutionResult(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    promptId: string | null,
+    prepared: PreparedToolExecutionResult
+  ): "success" | "requires_action" | "error" {
+    const { execution, durationMs } = prepared;
+    if (prepared.status === "error") {
+      const error = prepared.error;
       this.options.logger.warn(
         {
           err: error,
@@ -871,7 +1077,7 @@ export class ToolExecutionPipeline {
           promptId,
           toolCallId: execution.toolCallId,
           toolName: execution.plan.toolName,
-          durationMs: Date.now() - startedAt
+          durationMs
         },
         "Tool execution failed"
       );
@@ -913,6 +1119,163 @@ export class ToolExecutionPipeline {
 
       return "error";
     }
+
+    const { result, budget, persisted } = prepared;
+    const finalOutputText = budget.outputText;
+    const previewText = budget.isBudgetTruncated
+      ? truncatePreview(budget.outputText, 800)
+      : result.preview;
+
+    const toolResultMessage = this.appendMessage(workspace, session.id, {
+      role: "user",
+      kind: "tool_result",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: execution.toolCallId,
+          tool_name: execution.plan.toolName,
+          content: finalOutputText
+        }
+      ],
+      contentText: previewText,
+      metadata: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        display: result.display ?? null,
+        budgetTruncated: budget.isBudgetTruncated,
+        originalChars: budget.originalChars,
+        estimatedTokens: budget.estimatedTokens,
+        llmContent: persisted
+          ? ("buildPersistedLlmContent" in result &&
+            typeof result.buildPersistedLlmContent === "function"
+              ? result.buildPersistedLlmContent(persisted)
+              : result.llmContent)
+          : result.llmContent,
+        artifact:
+          persisted
+            ? {
+                artifactId: persisted.artifactId,
+                path: persisted.storageUri,
+                sizeBytes: persisted.sizeBytes,
+                artifactKind: persisted.artifactKind
+              }
+            : null
+      },
+      contentJson: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        display: result.display ?? null,
+        budgetTruncated: budget.isBudgetTruncated,
+        originalChars: budget.originalChars,
+        estimatedTokens: budget.estimatedTokens,
+        llmContent: persisted
+          ? ("buildPersistedLlmContent" in result &&
+            typeof result.buildPersistedLlmContent === "function"
+              ? result.buildPersistedLlmContent(persisted)
+              : result.llmContent)
+          : result.llmContent,
+        artifact:
+          persisted
+            ? {
+                artifactId: persisted.artifactId,
+                path: persisted.storageUri,
+                sizeBytes: persisted.sizeBytes,
+                artifactKind: persisted.artifactKind
+              }
+            : null
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: toolResultMessage.createdAt,
+      status: result.contextModifier?.requiresAction ? "requires_action" : "retrying",
+      messageCount: toolResultMessage.sequenceNo
+    });
+
+    let lastAppendedMessage = toolResultMessage;
+    for (const extraMessage of result.newMessages ?? []) {
+      lastAppendedMessage = this.appendMessage(workspace, session.id, {
+        ...extraMessage,
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId,
+        promptId
+      });
+    }
+
+    if (lastAppendedMessage.id !== toolResultMessage.id) {
+      this.updateSession(workspace, session.id, {
+        lastMessageAt: lastAppendedMessage.createdAt,
+        messageCount: lastAppendedMessage.sequenceNo
+      });
+    }
+
+    this.options.logger.info(
+      {
+        sessionId: session.id,
+        workspaceId: workspace.id,
+        promptId,
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        durationMs,
+        requiresAction: Boolean(result.contextModifier?.requiresAction),
+        persistedArtifactId: persisted?.artifactId ?? null,
+        resultMessageId: toolResultMessage.id
+      },
+      "Tool execution completed"
+    );
+    return prepared.status;
+  }
+
+  /**
+   * 当会话被用户取消时，为已写入 tool_use 但尚未落盘 tool_result 的调用立即补写 cancelled 结果，
+   * 确保 Transcript 实时闭合，避免 UI 悬空或后续恢复时才被动修补。
+   */
+  recordCancelledExecution(
+    workspace: WorkspaceSnapshot,
+    session: SessionSnapshot,
+    execution: QueryLoopToolExecution,
+    promptId: string | null,
+    reason = "Tool execution was cancelled by user."
+  ): TranscriptMessageSnapshot {
+    const cancelledMessage = this.appendMessage(workspace, session.id, {
+      role: "user",
+      kind: "error",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: execution.toolCallId,
+          tool_name: execution.plan.toolName,
+          content: reason,
+          is_error: true
+        }
+      ],
+      contentText: reason,
+      metadata: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        code: "tool_cancelled",
+        cancelled: true
+      },
+      contentJson: {
+        toolCallId: execution.toolCallId,
+        toolName: execution.plan.toolName,
+        code: "tool_cancelled",
+        cancelled: true
+      },
+      isSidechain: session.kind === "sidechain",
+      taskId: session.taskId,
+      promptId
+    });
+
+    this.updateSession(workspace, session.id, {
+      lastMessageAt: cancelledMessage.createdAt,
+      messageCount: cancelledMessage.sequenceNo
+    });
+
+    return cancelledMessage;
   }
 
   skipPreparedExecution(

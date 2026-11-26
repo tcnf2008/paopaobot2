@@ -170,6 +170,23 @@ export class TurnContextAssembler {
     );
     const customInstructions = this.options.customInstructionsManager.loadInstructions();
 
+    const { staticNotes, dynamicNotes } = this.buildContextNotes(
+      session,
+      activeTask,
+      normalizedTranscript,
+      input.hadTrailingUserMessage,
+      manifestNotes,
+      relevantMemories,
+      this.buildSkillDiscoveryDigest(
+        workspace.rootPath,
+        skillSelection.candidates,
+        finalizedActiveSkills
+      ),
+      this.buildActiveSkillContentNotes(workspace.rootPath, finalizedActiveSkills),
+      finalizedActiveSkills,
+      browserSession
+    );
+
     return buildQueryTurnPrompt({
       workspaceRoot: workspace.rootPath,
       workspaceFolders: workspace.folders,
@@ -184,23 +201,9 @@ export class TurnContextAssembler {
       compaction,
       agentDefinition: input.agentDefinition,
       customInstructions,
-      contextNotes: [
-        ...this.buildContextNotes(
-          session,
-          activeTask,
-          normalizedTranscript,
-          input.hadTrailingUserMessage,
-          manifestNotes,
-          relevantMemories,
-          this.buildSkillDiscoveryDigest(
-            workspace.rootPath,
-            skillSelection.candidates,
-            finalizedActiveSkills
-          ),
-          this.buildActiveSkillContentNotes(workspace.rootPath, finalizedActiveSkills),
-          finalizedActiveSkills,
-          browserSession
-        ),
+      contextNotes: staticNotes,
+      dynamicContextNotes: [
+        ...dynamicNotes,
         ...(input.extraContextNotes ?? [])
       ]
     });
@@ -229,11 +232,18 @@ export class TurnContextAssembler {
     activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
     browserSession: BrowserSessionSnapshot | null = null
-  ): string[] {
-    const notes: string[] = [...manifestNotes];
+  ): { staticNotes: string[]; dynamicNotes: string[] } {
+    // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定
+    const staticNotes: string[] = [...manifestNotes];
+    // 每轮可能动态变化的运行时状态放入尾部 dynamicContextNotes
+    const dynamicNotes: string[] = [];
+
+    if (session.kind === "sidechain" && session.parentSessionId) {
+      staticNotes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
+    }
 
     if (activeTask) {
-      notes.push(
+      dynamicNotes.push(
         [
           `Task id: ${activeTask.id}.`,
           `Task kind: ${activeTask.kind}.`,
@@ -256,35 +266,31 @@ export class TurnContextAssembler {
       );
     }
 
-    if (session.kind === "sidechain" && session.parentSessionId) {
-      notes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
-    }
-
     if (hadTrailingUserMessage) {
-      notes.push(
+      dynamicNotes.push(
         "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
       );
     }
 
     const surfacedMemories = this.collectSurfacedMemoryPaths(normalization.messages);
     if (relevantMemories.length > 0) {
-      notes.push(this.buildMemoryContextNote(relevantMemories, surfacedMemories));
+      dynamicNotes.push(this.buildMemoryContextNote(relevantMemories, surfacedMemories));
     }
 
     if (skillDiscoveryNotes.length > 0) {
-      notes.push(...skillDiscoveryNotes);
+      dynamicNotes.push(...skillDiscoveryNotes);
     }
 
     if (activeSkillContentNotes.length > 0) {
-      notes.push(...activeSkillContentNotes);
+      dynamicNotes.push(...activeSkillContentNotes);
     }
 
     if (activeSkills.length > 0) {
-      notes.push(this.buildActiveSkillsNote(activeSkills));
+      dynamicNotes.push(this.buildActiveSkillsNote(activeSkills));
     }
 
     if (browserSession) {
-      notes.push(this.buildBrowserSessionNote(browserSession));
+      dynamicNotes.push(this.buildBrowserSessionNote(browserSession));
     }
 
     if (
@@ -307,11 +313,11 @@ export class TurnContextAssembler {
       ].filter(Boolean);
 
       if (protocolNotes.length > 0) {
-        notes.push(`Transcript protocol notes: ${protocolNotes.join(" ")}`);
+        dynamicNotes.push(`Transcript protocol notes: ${protocolNotes.join(" ")}`);
       }
     }
 
-    return notes;
+    return { staticNotes, dynamicNotes };
   }
 
   private selectSkillsForTurn(

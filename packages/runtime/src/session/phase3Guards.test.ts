@@ -143,7 +143,7 @@ test("QueryLoop halts doom-loop after 5 consecutive identical failing tool calls
     primaryTurnCount += 1;
     if (
       input.prompt.queryMessages.some(
-        (m) => m.role === "system" && m.content.includes("# Repeated Tool Failure Guard")
+        (m) => typeof m.content === "string" && m.content.includes("# Repeated Tool Failure Guard")
       )
     ) {
       sawGuardNote = true;
@@ -267,4 +267,92 @@ test("QueryLoop performs reactive compaction and retries when model throws conte
 
   assert.equal(threwOverflowOnce, true);
   assert.equal(sawCompactedAfterOverflow, true, "QueryLoop must compact transcript reactively before retrying");
+});
+
+test("QueryLoop sliding-window doom-loop guard catches A-B oscillation (Edit fail -> Read success -> Edit fail)", async () => {
+  const dataRoot = createTempDir("paopao-p3-ab-doom-data-");
+  const workspaceRoot = createTempDir("paopao-p3-ab-doom-ws-");
+  const existingFile = path.join(workspaceRoot, "existing.txt");
+  const missingFile = path.join(workspaceRoot, "missing-target.ts");
+  fs.writeFileSync(existingFile, "hello world", "utf8");
+
+  let primaryTurnCount = 0;
+  let sawGuardInTailReminder = false;
+
+  const gateway = new Phase3ScriptedGateway((input) => {
+    if (input.prompt.systemPrompt.includes("Session 类型：sidechain")) {
+      return {
+        plan: null,
+        turnLabel: "sidechain-noop",
+        finishReason: "stop",
+        assistantText: "no-op",
+        toolCallId: null,
+        trace: { request: {} as any, response: {} as any }
+      };
+    }
+
+    primaryTurnCount += 1;
+    const lastMessage = input.prompt.queryMessages[input.prompt.queryMessages.length - 1];
+    if (
+      lastMessage?.role === "system" &&
+      typeof lastMessage.content === "string" &&
+      lastMessage.content.includes("<system-reminder>") &&
+      lastMessage.content.includes("# Repeated Tool Failure Guard")
+    ) {
+      sawGuardInTailReminder = true;
+    }
+
+    // 奇数轮失败 Edit，偶数轮成功 Read，模拟 A-B 振荡死循环
+    if (primaryTurnCount % 2 === 1) {
+      return {
+        plan: {
+          toolName: "Edit",
+          input: { file_path: missingFile, old_string: `a_${primaryTurnCount}`, new_string: "b" },
+          inputJson: JSON.stringify({ file_path: missingFile, old_string: `a_${primaryTurnCount}`, new_string: "b" }),
+          inputSummary: missingFile,
+          stepTitle: "Edit missing target"
+        },
+        turnLabel: `ab-edit-${primaryTurnCount}`,
+        finishReason: "tool_calls",
+        assistantText: null,
+        toolCallId: `ab_edit_${primaryTurnCount}`,
+        trace: { request: {} as any, response: {} as any }
+      };
+    }
+
+    return {
+      plan: {
+        toolName: "Read",
+        input: { file_path: existingFile },
+        inputJson: JSON.stringify({ file_path: existingFile }),
+        inputSummary: existingFile,
+        stepTitle: "Read existing file"
+      },
+      turnLabel: `ab-read-${primaryTurnCount}`,
+      finishReason: "tool_calls",
+      assistantText: null,
+      toolCallId: `ab_read_${primaryTurnCount}`,
+      trace: { request: {} as any, response: {} as any }
+    };
+  });
+
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  const opened = runtime.openWorkspace(workspaceRoot);
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Keep oscillating"
+  });
+
+  await waitFor(() => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "error";
+  });
+
+  // 10 轮窗口内第 5 次 Edit 失败（即第 9 轮）即被滑动窗口熔断
+  assert.equal(primaryTurnCount, 9);
+  assert.equal(sawGuardInTailReminder, true, "Dynamic guard note should be injected as tail <system-reminder>");
 });

@@ -387,6 +387,11 @@ export function normalizeTranscriptForModel(
     toolResultCharBudget?: number;
     collapseContext?: boolean;
     collapseThresholdToolCalls?: number;
+    /**
+     * 阶梯式微压缩步长（默认为 1 保持兼容；传入 > 1 如 6 时，历史折叠/微压缩边界按步长批量推进，
+     * 避免每多执行 1 个工具就改写历史消息前缀从而击穿 Prompt Caching）。
+     */
+    collapseStepSize?: number;
     includeImages?: boolean;
     maxRecentImageUserTurns?: number;
   }
@@ -397,19 +402,29 @@ export function normalizeTranscriptForModel(
   const toolMessages = messages.filter(
     (message) => message.role === "tool" || message.kind === "tool_result" || message.kind === "error"
   );
+  const recentKeepCount = options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT;
+  const stepSize = Math.max(1, Math.floor(options?.collapseStepSize ?? 1));
+  const rawMicrocompactCutoff = Math.max(0, toolMessages.length - recentKeepCount);
+  const stableMicrocompactCutoff =
+    stepSize > 1
+      ? Math.floor(rawMicrocompactCutoff / stepSize) * stepSize
+      : rawMicrocompactCutoff;
   const recentToolResultIds = new Set(
-    toolMessages
-      .slice(-1 * (options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT))
-      .map((message) => message.id)
+    toolMessages.slice(stableMicrocompactCutoff).map((message) => message.id)
   );
 
   const collapseThreshold =
     options?.collapseThresholdToolCalls ??
     options?.recentToolResultCount ??
     DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS;
+  const rawCollapseCutoff = Math.max(0, toolMessages.length - collapseThreshold);
+  const stableCollapseCutoff =
+    stepSize > 1
+      ? Math.floor(rawCollapseCutoff / stepSize) * stepSize
+      : rawCollapseCutoff;
   const collapsibleToolResultIds = new Set(
-    toolMessages.length > collapseThreshold
-      ? toolMessages.slice(0, toolMessages.length - collapseThreshold).map((m) => m.id)
+    stableCollapseCutoff > 0
+      ? toolMessages.slice(0, stableCollapseCutoff).map((m) => m.id)
       : []
   );
 

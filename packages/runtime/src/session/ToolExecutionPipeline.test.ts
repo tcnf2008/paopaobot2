@@ -6,6 +6,10 @@ import path from "node:path";
 import {
   formatToolExecutionErrorForUser,
   applyToolResultBudget,
+  applyTurnAggregateBudget,
+  getDefaultToolTimeoutMs,
+  DEFAULT_TOOL_EXECUTION_TIMEOUT_MS,
+  LONG_RUNNING_TOOL_EXECUTION_TIMEOUT_MS,
   TOOL_RESULT_BUDGET_MAX_TOKENS,
   TOOL_RESULT_BUDGET_HEAD_CHARS,
   TOOL_RESULT_BUDGET_TAIL_CHARS,
@@ -204,6 +208,148 @@ test("applyToolResultBudget truncates output exceeding 3000 tokens and persists 
     bashLargeOutput.slice(-BASH_TOOL_RESULT_BUDGET_TAIL_CHARS)
   );
   assert.ok(bashOutcome.outputText.includes("_TEST_FAILURE_STACK_TAIL"));
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("applyTurnAggregateBudget tightens parallel tool results when combined tokens exceed turn limit", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aggregate-budget-test-"));
+  const storageLayout = new StorageLayout({
+    dataRoot: tmpDir,
+    skillsRoot: path.join(tmpDir, "skills"),
+    workspaceIdFromRoot: () => "ws_test"
+  });
+  let idCounter = 0;
+  const artifactStore = new ArtifactStore({
+    createId: (prefix) => `${prefix}_${++idCounter}`,
+    storageLayout
+  });
+
+  // 4 个 Read 输出，每个约 12,000 tokens（单条均低于 Read 的 20,000 上限，但合计 ~48,000 > 32,000）
+  const chunk = "const line = 'abcdefghij';\n".repeat(1_800);
+  const makePrepared = (idx: number) => {
+    const budget = applyToolResultBudget({
+      rawOutputText: chunk,
+      toolName: "Read",
+      artifactStore,
+      workspaceRoot: tmpDir,
+      sessionId: "s_agg"
+    });
+    return {
+      status: "success" as const,
+      execution: {
+        plan: {
+          toolName: "Read" as const,
+          input: { file_path: `/tmp/file_${idx}.ts` },
+          inputJson: `{"file_path":"/tmp/file_${idx}.ts"}`,
+          inputSummary: `/tmp/file_${idx}.ts`,
+          stepTitle: `Read ${idx}`
+        },
+        toolCallId: `call_${idx}`,
+        assistantText: null,
+        trace: null
+      },
+      result: {
+        rawOutputText: chunk,
+        preview: chunk.slice(0, 200),
+        mimeType: "text/plain",
+        llmContent: {}
+      } as any,
+      budget,
+      persisted: budget.persistedArtifact,
+      durationMs: 10
+    };
+  };
+
+  const results = [makePrepared(1), makePrepared(2), makePrepared(3), makePrepared(4)];
+  assert.equal(results.every((r) => !r.budget.isBudgetTruncated), true);
+
+  const tightened = applyTurnAggregateBudget({
+    results,
+    artifactStore,
+    workspaceRoot: tmpDir,
+    sessionId: "s_agg",
+    maxAggregateTokens: 16_000
+  });
+
+  assert.equal(tightened.every((r) => r.status === "success" && r.budget.isBudgetTruncated), true);
+  assert.equal(tightened.every((r) => r.status === "success" && Boolean(r.persisted)), true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("getDefaultToolTimeoutMs distinguishes standard and long-running tools", () => {
+  assert.equal(getDefaultToolTimeoutMs("Read"), DEFAULT_TOOL_EXECUTION_TIMEOUT_MS);
+  assert.equal(getDefaultToolTimeoutMs("Bash"), LONG_RUNNING_TOOL_EXECUTION_TIMEOUT_MS);
+  assert.equal(getDefaultToolTimeoutMs("Subagent"), LONG_RUNNING_TOOL_EXECUTION_TIMEOUT_MS);
+});
+
+test("applyTurnAggregateBudget respects CJK token density and water-filling quota", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aggregate-cjk-test-"));
+  const storageLayout = new StorageLayout({
+    dataRoot: tmpDir,
+    skillsRoot: path.join(tmpDir, "skills"),
+    workspaceIdFromRoot: () => "ws_test"
+  });
+  let idCounter = 0;
+  const artifactStore = new ArtifactStore({
+    createId: (prefix) => `${prefix}_${++idCounter}`,
+    storageLayout
+  });
+
+  // 6 个纯中文结果，每个 10,000 汉字（约 7,500 tokens，合计 ~45,000 > 32,000）
+  const cjkBody = "这是一段用于测试中文聚合预算密度的长文本内容。\n".repeat(420);
+  const makePrepared = (idx: number, raw: string) => {
+    const budget = applyToolResultBudget({
+      rawOutputText: raw,
+      toolName: "Read",
+      artifactStore,
+      workspaceRoot: tmpDir,
+      sessionId: "s_cjk"
+    });
+    return {
+      status: "success" as const,
+      execution: {
+        plan: {
+          toolName: "Read" as const,
+          input: { file_path: `/tmp/cjk_${idx}.md` },
+          inputJson: `{"file_path":"/tmp/cjk_${idx}.md"}`,
+          inputSummary: `/tmp/cjk_${idx}.md`,
+          stepTitle: `Read ${idx}`
+        },
+        toolCallId: `cjk_${idx}`,
+        assistantText: null,
+        trace: null
+      },
+      result: {
+        rawOutputText: raw,
+        preview: raw.slice(0, 200),
+        mimeType: "text/plain",
+        llmContent: {}
+      } as any,
+      budget,
+      persisted: budget.persistedArtifact,
+      durationMs: 10
+    };
+  };
+
+  const results = [1, 2, 3, 4, 5, 6].map((idx) => makePrepared(idx, cjkBody));
+  const tightened = applyTurnAggregateBudget({
+    results,
+    artifactStore,
+    workspaceRoot: tmpDir,
+    sessionId: "s_cjk",
+    maxAggregateTokens: 24_000
+  });
+
+  assert.equal(tightened.every((r) => r.status === "success" && r.budget.isBudgetTruncated), true);
+  // 截断后每个中文结果的实际字符数必须明显小于原文（约 ~4,500 字符以内，而非英文密度下的 14,000 字符）
+  for (const item of tightened) {
+    assert.equal(item.status, "success");
+    if (item.status === "success") {
+      assert.ok(item.budget.outputText.length < cjkBody.length * 0.65);
+    }
+  }
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

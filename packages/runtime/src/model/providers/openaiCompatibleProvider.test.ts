@@ -676,3 +676,33 @@ test("provider preserves multiple parallel tool calls in a single streamed turn 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("toOpenAIMessages converts trailing dynamic system reminders without emitting post-history system roles", () => {
+  const afterUser = toOpenAIMessages([
+    { role: "system", content: "Static base system prompt" },
+    { role: "system", content: "Static memory manifest" },
+    { role: "user", content: "Hello world" },
+    { role: "system", content: "<system-reminder>\nTask status: running\n</system-reminder>" }
+  ]);
+  assert.equal(afterUser.length, 3);
+  assert.equal(afterUser[0]?.role, "system");
+  assert.equal(afterUser[1]?.role, "system");
+  assert.equal(afterUser[2]?.role, "user");
+  assert.match(String(afterUser[2]?.content), /Hello world/);
+  assert.match(String(afterUser[2]?.content), /<system-reminder>/);
+
+  const afterTool = toOpenAIMessages([
+    { role: "system", content: "Static base system prompt" },
+    { role: "user", content: "Check files" },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "Glob", arguments: "{}" } }]
+    },
+    { role: "tool", tool_call_id: "c1", content: "a.ts" },
+    { role: "system", content: "<system-reminder>\nGuard note\n</system-reminder>" }
+  ]);
+  assert.equal(afterTool.length, 5);
+  assert.equal(afterTool[4]?.role, "user");
+  assert.equal(afterTool[4]?.content, "<system-reminder>\nGuard note\n</system-reminder>");
+});

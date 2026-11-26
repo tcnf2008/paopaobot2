@@ -355,8 +355,68 @@ export function shouldRewriteBrowserOpenToWebFetch(
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
   static readonly COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
+  static readonly COLLAPSE_STEP_SIZE = 6;
+  static readonly MAX_CONCURRENT_READ_ONLY_TOOLS = 6;
 
   static readonly MAX_COMPACTED_SUMMARY_TOKENS = 2_000;
+
+  private static dedupeTail(items: string[], limit = 12): string[] {
+    const seen = new Set<string>();
+    const dedupedReversed: string[] = [];
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const value = items[i]?.trim();
+      if (!value || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      dedupedReversed.push(value);
+      if (dedupedReversed.length >= limit) {
+        break;
+      }
+    }
+    return dedupedReversed.reverse();
+  }
+
+  private static async runWithConcurrencyLimit<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    const limit = Math.max(1, Math.min(concurrency, items.length));
+    let cursor = 0;
+
+    const runWorker = async () => {
+      while (true) {
+        const currentIndex = cursor;
+        cursor += 1;
+        if (currentIndex >= items.length) {
+          return;
+        }
+        results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
+      }
+    };
+
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
+    return results;
+  }
+
+  private static buildNormalizedToolFailureTarget(execution: QueryLoopToolExecution): string {
+    const input = execution.plan.input ?? {};
+    const targetCandidate =
+      typeof input.file_path === "string"
+        ? input.file_path
+        : typeof input.path === "string"
+          ? input.path
+          : typeof input.url === "string"
+            ? input.url
+            : typeof input.command === "string"
+              ? input.command.trim().slice(0, 120)
+              : typeof input.pattern === "string"
+                ? input.pattern.trim().slice(0, 120)
+                : execution.plan.inputSummary.trim().slice(0, 120);
+    return `${execution.plan.toolName}::${targetCandidate}`;
+  }
 
   static enforceCompactionSummaryTokenLimit(
     summaryText: string,
@@ -443,6 +503,8 @@ export class QueryLoop {
 
   private static readonly DOOM_LOOP_ABORT_THRESHOLD = 5;
 
+  private static readonly DOOM_LOOP_WINDOW_SIZE = 10;
+
   private readonly toolPipeline: ToolExecutionPipeline;
 
   private readonly customInstructionsManager: CustomInstructionsManager;
@@ -505,11 +567,19 @@ export class QueryLoop {
     let lastObservedInputTokens: number | null = null;
     let lastFailedToolSignature: string | null = null;
     let consecutiveSameToolFailureCount = 0;
+    const recentFailureTargetWindow: Array<string | null> = [];
     let doomLoopGuardNotes: string[] = [];
     let substantiveWorkVersion = 0;
     let lastTaskUpdateVersion = 0;
     let taskClosureRepairCount = 0;
     let taskClosureRepairNotes: string[] = [];
+    const runUsageMetrics = {
+      modelCalls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0
+    };
 
     try {
       const initialSession = this.getRequiredSession(input.workspace.id, input.sessionId);
@@ -587,7 +657,8 @@ export class QueryLoop {
           normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
             issues: visibleRepair.issues,
             collapseContext: true,
-            collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS
+            collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
+            collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
           });
         }
 
@@ -714,9 +785,41 @@ export class QueryLoop {
           modelRetryCount = 0;
           reactiveCompactionCount = 0;
           didFullBudgetCompactThisTurn = false;
-          const observedInput = decision?.usage?.inputTokens;
+          const turnUsage = decision?.usage ?? null;
+          const observedInput = turnUsage?.inputTokens;
           if (typeof observedInput === "number" && Number.isFinite(observedInput) && observedInput > 0) {
             lastObservedInputTokens = observedInput;
+            const cacheReadTokens = turnUsage?.cacheReadInputTokens ?? 0;
+            const cacheCreationTokens = turnUsage?.cacheCreationInputTokens ?? 0;
+            const outputTokens = turnUsage?.outputTokens ?? 0;
+            runUsageMetrics.modelCalls += 1;
+            runUsageMetrics.inputTokens += observedInput;
+            runUsageMetrics.outputTokens += outputTokens;
+            runUsageMetrics.cacheReadInputTokens += cacheReadTokens;
+            runUsageMetrics.cacheCreationInputTokens += cacheCreationTokens;
+            // Anthropic usage.inputTokens 已包含 cacheRead + cacheCreation，取 max 避免重复累加分母
+            const totalPromptTokens = Math.max(
+              observedInput,
+              cacheReadTokens + cacheCreationTokens
+            );
+            const cacheHitRate =
+              totalPromptTokens > 0
+                ? Number(((cacheReadTokens / totalPromptTokens) * 100).toFixed(1))
+                : 0;
+            this.options.logger.info(
+              {
+                sessionId: input.sessionId,
+                iterationNo: iteration,
+                inputTokens: observedInput,
+                outputTokens,
+                cacheReadInputTokens: cacheReadTokens,
+                cacheCreationInputTokens: cacheCreationTokens,
+                cacheHitRatePct: cacheHitRate,
+                cumulativeInputTokens: runUsageMetrics.inputTokens,
+                cumulativeCacheReadTokens: runUsageMetrics.cacheReadInputTokens
+              },
+              "Model turn usage recorded"
+            );
             const limitTokens = contextBudget.contextWindowTokens;
             this.updateSession(input.workspace, refreshedSession.id, {
               contextUsage: {
@@ -862,13 +965,51 @@ export class QueryLoop {
           if (toolExecutionResult.outcome === "requires_action") {
             return;
           }
+          // 维护最近 N 轮的失败目标滑动窗口，捕获“Edit 失败 -> Read 成功 -> 同样的 Edit 失败”等 A-B 振荡死循环
+          const failedTarget = toolExecutionResult.failedToolTarget;
+          recentFailureTargetWindow.push(failedTarget);
+          if (recentFailureTargetWindow.length > QueryLoop.DOOM_LOOP_WINDOW_SIZE) {
+            recentFailureTargetWindow.shift();
+          }
+
           if (
             toolExecutionResult.outcome === "success" ||
             toolExecutionResult.hadSuccessfulExecution
           ) {
             lastFailedToolSignature = null;
             consecutiveSameToolFailureCount = 0;
-            doomLoopGuardNotes = [];
+            // 若存在滑动窗口内高频重复失败的目标，即使中间夹杂了其他成功调用（如 Read），仍保留警告/熔断能力
+            if (failedTarget) {
+              const windowSameTargetCount = recentFailureTargetWindow.filter(
+                (entry) => entry === failedTarget
+              ).length;
+              if (windowSameTargetCount >= QueryLoop.DOOM_LOOP_ABORT_THRESHOLD) {
+                const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
+                  role: "assistant",
+                  kind: "error",
+                  contentText:
+                    `Stopped after repeating failing calls to ${failedTarget} ${windowSameTargetCount} times within the recent ${QueryLoop.DOOM_LOOP_WINDOW_SIZE} turns.`,
+                  isSidechain: refreshedSession.kind === "sidechain",
+                  taskId: refreshedSession.taskId,
+                  promptId: input.promptId
+                });
+                this.finishSession(input.workspace, refreshedSession, abortedMessage.createdAt, "error");
+                return;
+              }
+              if (windowSameTargetCount >= QueryLoop.DOOM_LOOP_WARN_THRESHOLD) {
+                doomLoopGuardNotes = [
+                  [
+                    "# Repeated Tool Failure Guard",
+                    `你在最近 ${QueryLoop.DOOM_LOOP_WINDOW_SIZE} 轮中已针对同一目标（${failedTarget}）反复失败 ${windowSameTargetCount} 次。`,
+                    "- 请立即停止重复相同的失败路径，重新审视根因或切换执行策略；若确受环境/权限阻断，请直接向用户说明。"
+                  ].join("\n")
+                ];
+              } else {
+                doomLoopGuardNotes = [];
+              }
+            } else {
+              doomLoopGuardNotes = [];
+            }
           } else if (
             toolExecutionResult.outcome === "error" &&
             toolExecutionResult.failedToolSignature
@@ -881,12 +1022,20 @@ export class QueryLoop {
               doomLoopGuardNotes = [];
             }
 
-            if (consecutiveSameToolFailureCount >= QueryLoop.DOOM_LOOP_ABORT_THRESHOLD) {
+            const windowSameTargetCount = failedTarget
+              ? recentFailureTargetWindow.filter((entry) => entry === failedTarget).length
+              : 0;
+            const effectiveFailureCount = Math.max(
+              consecutiveSameToolFailureCount,
+              windowSameTargetCount
+            );
+
+            if (effectiveFailureCount >= QueryLoop.DOOM_LOOP_ABORT_THRESHOLD) {
               const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
                 role: "assistant",
                 kind: "error",
                 contentText:
-                  `Stopped after repeating the same failing tool call ${consecutiveSameToolFailureCount} times consecutively.`,
+                  `Stopped after repeating the same failing tool call ${effectiveFailureCount} times consecutively.`,
                 isSidechain: refreshedSession.kind === "sidechain",
                 taskId: refreshedSession.taskId,
                 promptId: input.promptId
@@ -895,11 +1044,11 @@ export class QueryLoop {
               return;
             }
 
-            if (consecutiveSameToolFailureCount >= QueryLoop.DOOM_LOOP_WARN_THRESHOLD) {
+            if (effectiveFailureCount >= QueryLoop.DOOM_LOOP_WARN_THRESHOLD) {
               doomLoopGuardNotes = [
                 [
                   "# Repeated Tool Failure Guard",
-                  `你已经连续 ${consecutiveSameToolFailureCount} 次以完全相同的参数调用同一工具并持续失败。`,
+                  `你已经累计 ${effectiveFailureCount} 次调用同一失败目标并持续报错。`,
                   "- 禁止再次重复完全相同的失败调用。",
                   "- 请先重新检查报错信息、重新读取目标文件或更换排查/执行方案；如果确实受阻，请向用户说明原因。"
                 ].join("\n")
@@ -1119,7 +1268,8 @@ export class QueryLoop {
     const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
       issues: visibleRepair.issues,
       collapseContext: true,
-      collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS
+      collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
+      collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
     });
     // This repair+normalize is exactly what run() needs to build the turn
     // prompt. Hand it back when we do not compact so the caller can reuse it
@@ -1199,32 +1349,35 @@ export class QueryLoop {
       summaryVersion: 3,
       structuredSummary: existingStructuredSummary
         ? {
-          facts: [...existingStructuredSummary.facts, ...structuredSummary.facts].slice(-12),
-          completedActions: [
-            ...existingStructuredSummary.completedActions,
-            ...structuredSummary.completedActions
-          ].slice(-12),
-          openQuestions: [
-            ...existingStructuredSummary.openQuestions,
-            ...structuredSummary.openQuestions
-          ].slice(-12),
-          filesTouched: [
-            ...existingStructuredSummary.filesTouched,
-            ...structuredSummary.filesTouched
-          ].slice(-12),
-          taskState: [...existingStructuredSummary.taskState, ...structuredSummary.taskState].slice(-12),
-          skillsUsed: [
-            ...existingStructuredSummary.skillsUsed,
-            ...structuredSummary.skillsUsed
-          ].slice(-12),
-          skillConstraints: [
-            ...existingStructuredSummary.skillConstraints,
-            ...structuredSummary.skillConstraints
-          ].slice(-12),
-          skillResourcesLoaded: [
-            ...existingStructuredSummary.skillResourcesLoaded,
-            ...structuredSummary.skillResourcesLoaded
-          ].slice(-12)
+          facts: QueryLoop.dedupeTail([...existingStructuredSummary.facts, ...structuredSummary.facts], 12),
+          completedActions: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.completedActions, ...structuredSummary.completedActions],
+            12
+          ),
+          openQuestions: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.openQuestions, ...structuredSummary.openQuestions],
+            12
+          ),
+          filesTouched: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.filesTouched, ...structuredSummary.filesTouched],
+            12
+          ),
+          taskState: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.taskState, ...structuredSummary.taskState],
+            12
+          ),
+          skillsUsed: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.skillsUsed, ...structuredSummary.skillsUsed],
+            12
+          ),
+          skillConstraints: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.skillConstraints, ...structuredSummary.skillConstraints],
+            12
+          ),
+          skillResourcesLoaded: QueryLoop.dedupeTail(
+            [...existingStructuredSummary.skillResourcesLoaded, ...structuredSummary.skillResourcesLoaded],
+            12
+          )
         }
         : structuredSummary,
       createdAt: new Date().toISOString()
@@ -1344,17 +1497,16 @@ export class QueryLoop {
 
         const incrementalMessages = messages.filter((m) => m.sequenceNo > existingMemory.upToSequenceNo);
         let incrementalToolCalls = 0;
-        let incrementalChars = 0;
+        let estimatedTokens = 0;
         for (const msg of incrementalMessages) {
           if (msg.kind === "tool_use") {
             incrementalToolCalls += 1;
           }
           const text = getTranscriptMessageText(msg);
           if (text) {
-            incrementalChars += text.length;
+            estimatedTokens += estimateTextTokens(text);
           }
         }
-        const estimatedTokens = Math.ceil(incrementalChars / 4);
         const isHighMessageDelta = incrementalMessages.length >= QueryLoop.SESSION_MEMORY_UPDATE_MAX_MESSAGES;
         if (
           !isHighMessageDelta &&
@@ -1505,26 +1657,33 @@ export class QueryLoop {
 
     const taskClosureRepair = this.buildTaskClosureRepairNote(input);
     if (taskClosureRepair) {
-      if (input.taskClosureRepairCount >= QueryLoop.TASK_CLOSURE_REPAIR_MAX_ATTEMPTS) {
+      if (input.taskClosureRepairCount < QueryLoop.TASK_CLOSURE_REPAIR_MAX_ATTEMPTS) {
         return {
-          transition: "error",
-          errorText: `Active task ${input.activeTask?.id ?? "(unknown)"} was not updated before the assistant tried to finish the turn.`,
+          transition: "repair_task_closure",
+          repairNote: taskClosureRepair,
           trace
         };
       }
-      return {
-        transition: "repair_task_closure",
-        repairNote: taskClosureRepair,
-        trace
-      };
+      // 达到最大修复尝试次数后，不再丢弃模型已经生成的最终回复，而是记录警告并降级放行
+      this.options.logger.warn(
+        {
+          sessionId: input.session.id,
+          taskId: input.activeTask?.id ?? null,
+          taskClosureRepairCount: input.taskClosureRepairCount
+        },
+        "Task closure repair limit reached; allowing assistant response through without discarding reply"
+      );
     }
 
     const looksBlocked =
       assistantText.length <= 400 &&
       !/```/.test(assistantText) &&
-      /(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
+      (/(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
         assistantText
-      );
+      ) ||
+        /(?:请提供|请确认|请告知|需要你提供|需要您提供|无法继续|请问你是|请问您|哪一个文件|哪个文件|哪一个目录|请补充)/u.test(
+          assistantText
+        ));
     const thinkingBlocks = this.extractTranscriptThinkingBlocks(input.decision);
     const thought = input.decision?.thought ?? null;
 
@@ -1859,14 +2018,26 @@ export class QueryLoop {
     outcome: "success" | "requires_action" | "error";
     executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]>;
     failedToolSignature: string | null;
+    failedToolTarget: string | null;
     hadSuccessfulExecution: boolean;
   }> {
     const pendingExecutions: QueryLoopToolExecution[] = [];
+    const pendingRecoveries: Array<{
+      recovery: Extract<QueryLoopTurnOperation, { type: "tool_recovery" }>["recovery"];
+      recoveredToolCallId: string;
+    }> = [];
+    const committedToolCallIds = new Set<string>();
     let blockedReason: "requires_action" | "error" | null = null;
     let recoveredFailureSignature: string | null = null;
+    let recoveredFailureTarget: string | null = null;
     let hadSuccessfulExecution = false;
+    let lastErrorSignature: string | null = null;
+    let lastErrorTarget: string | null = null;
     const executedToolNames: Array<QueryLoopToolExecution["plan"]["toolName"]> = [];
 
+    // 阶段 1：按模型原始 blocks 顺序落盘所有 assistant 侧消息（assistant_text 与全部 tool_use），
+    // 将 tool_recovery 的 error(tool_result) 延迟到阶段 2 统一落盘，既保留原始 block 展示顺序，
+    // 又杜绝混合 recovery/execution 导致的 tool_result 提前插入破坏配对 400 错误。
     for (const operation of operations) {
       if (operation.type === "assistant_text") {
         const message = this.appendMessage(workspace, session.id, {
@@ -1898,27 +2069,22 @@ export class QueryLoop {
       }
 
       if (operation.type === "tool_recovery") {
-        this.toolPipeline.recordRecoveredToolCallFailure(workspace, session, {
+        const { recoveredToolCallId } = this.toolPipeline.appendRecoveredToolUse(workspace, session, {
           recovery: operation.recovery,
           thinkingBlocks: operation.thinkingBlocks,
           trace: operation.trace,
           promptId
         });
+        pendingRecoveries.push({
+          recovery: operation.recovery,
+          recoveredToolCallId
+        });
         blockedReason = "error";
         recoveredFailureSignature =
           recoveredFailureSignature ??
           `${operation.recovery.toolName}:${operation.recovery.errorCode}:${operation.recovery.argumentsJson}`;
-        continue;
-      }
-
-      if (blockedReason) {
-        this.toolPipeline.skipPreparedExecution(
-          workspace,
-          session,
-          operation.execution,
-          promptId,
-          blockedReason
-        );
+        recoveredFailureTarget =
+          recoveredFailureTarget ?? `${operation.recovery.toolName}::${operation.recovery.errorCode}`;
         continue;
       }
 
@@ -1926,88 +2092,227 @@ export class QueryLoop {
       pendingExecutions.push(operation.execution);
     }
 
-    for (let index = 0; index < pendingExecutions.length;) {
-      const execution = pendingExecutions[index];
-      if (!execution) {
-        break;
+    // 阶段 2：若本轮存在 tool_recovery，先写入所有 recovery error 结果，并跳过全部 pendingExecutions（不再重复写 tool_use）
+    if (pendingRecoveries.length > 0) {
+      for (const item of pendingRecoveries) {
+        this.toolPipeline.recordRecoveredToolCallError(workspace, session, {
+          recovery: item.recovery,
+          recoveredToolCallId: item.recoveredToolCallId,
+          promptId
+        });
       }
+      for (const skippedExecution of pendingExecutions) {
+        this.toolPipeline.skipPreparedExecution(
+          workspace,
+          session,
+          skippedExecution,
+          promptId,
+          "error",
+          { appendToolUse: false }
+        );
+        committedToolCallIds.add(skippedExecution.toolCallId);
+      }
+      return {
+        outcome: "error",
+        executedToolNames,
+        failedToolSignature: recoveredFailureSignature,
+        failedToolTarget: recoveredFailureTarget,
+        hadSuccessfulExecution
+      };
+    }
 
-      const batch = this.collectConcurrentReadOnlyBatch(pendingExecutions, index);
-      if (batch.length > 1) {
-        executedToolNames.push(...batch.map((item) => item.plan.toolName));
-        const outcomes = await Promise.all(
-          batch.map((item) =>
-            this.toolPipeline.executePrepared(
+    try {
+      for (let index = 0; index < pendingExecutions.length;) {
+        const execution = pendingExecutions[index];
+        if (!execution) {
+          break;
+        }
+
+        const batch = this.collectConcurrentReadOnlyBatch(pendingExecutions, index);
+        if (batch.length > 1) {
+          executedToolNames.push(...batch.map((item) => item.plan.toolName));
+          const rawResults = await QueryLoop.runWithConcurrencyLimit(
+            batch,
+            QueryLoop.MAX_CONCURRENT_READ_ONLY_TOOLS,
+            (item) =>
+              this.toolPipeline.runPreparedExecution(
+                workspace,
+                session,
+                item,
+                promptId,
+                signal
+              )
+          );
+          const budgetedResults = this.toolPipeline.applyTurnAggregateBudget(
+            workspace,
+            session,
+            rawResults
+          );
+
+          let batchRequiresAction = false;
+          let batchHadSuccess = false;
+          for (let offset = 0; offset < budgetedResults.length; offset += 1) {
+            const prepared = budgetedResults[offset]!;
+            const outcome = this.toolPipeline.commitPreparedExecutionResult(
               workspace,
               session,
-              item,
               promptId,
-              signal
-            )
-          )
-        );
-        if (outcomes.some((outcome) => outcome === "success")) {
-          hadSuccessfulExecution = true;
+              prepared
+            );
+            committedToolCallIds.add(prepared.execution.toolCallId);
+            if (outcome === "success") {
+              hadSuccessfulExecution = true;
+              batchHadSuccess = true;
+            } else if (outcome === "requires_action") {
+              batchRequiresAction = true;
+            } else if (outcome === "error") {
+              lastErrorSignature = `${prepared.execution.plan.toolName}:${prepared.execution.plan.inputJson}`;
+              lastErrorTarget = QueryLoop.buildNormalizedToolFailureTarget(prepared.execution);
+            }
+          }
+
+          if (batchRequiresAction) {
+            // 确保会话状态收敛为 requires_action，避免被同批次晚提交的成功工具覆盖回 retrying
+            this.updateSession(workspace, session.id, { status: "requires_action" });
+            for (const skippedExecution of pendingExecutions.slice(index + batch.length)) {
+              this.toolPipeline.skipPreparedExecution(
+                workspace,
+                session,
+                skippedExecution,
+                promptId,
+                "requires_action",
+                { appendToolUse: false }
+              );
+              committedToolCallIds.add(skippedExecution.toolCallId);
+            }
+            return {
+              outcome: "requires_action",
+              executedToolNames,
+              failedToolSignature: null,
+              failedToolTarget: null,
+              hadSuccessfulExecution
+            };
+          }
+
+          // 只读批次中的个别失败（如某个文件不存在）不阻断后续独立只读批次，
+          // 仅当下一批是有副作用的写操作且当前只读批次全部失败时才短路跳过。
+          const nextExecution = pendingExecutions[index + batch.length];
+          if (
+            lastErrorSignature &&
+            !batchHadSuccess &&
+            nextExecution &&
+            !isConcurrentReadOnlyTool(nextExecution.plan.toolName)
+          ) {
+            for (const skippedExecution of pendingExecutions.slice(index + batch.length)) {
+              this.toolPipeline.skipPreparedExecution(
+                workspace,
+                session,
+                skippedExecution,
+                promptId,
+                "error",
+                { appendToolUse: false }
+              );
+              committedToolCallIds.add(skippedExecution.toolCallId);
+            }
+            return {
+              outcome: "error",
+              executedToolNames,
+              failedToolSignature: lastErrorSignature,
+              failedToolTarget: lastErrorTarget,
+              hadSuccessfulExecution
+            };
+          }
+
+          index += batch.length;
+          continue;
         }
-        const failedBatchOffset = outcomes.findIndex((outcome) => outcome !== "success");
-        if (failedBatchOffset !== -1) {
-          const outcome = outcomes[failedBatchOffset] as "requires_action" | "error";
-          const failedExecution = batch[failedBatchOffset];
-          for (const skippedExecution of pendingExecutions.slice(index + batch.length)) {
+
+        executedToolNames.push(execution.plan.toolName);
+        const prepared = await this.toolPipeline.runPreparedExecution(
+          workspace,
+          session,
+          execution,
+          promptId,
+          signal
+        );
+        const outcome = this.toolPipeline.commitPreparedExecutionResult(
+          workspace,
+          session,
+          promptId,
+          prepared
+        );
+        committedToolCallIds.add(execution.toolCallId);
+
+        if (outcome === "requires_action") {
+          for (const skippedExecution of pendingExecutions.slice(index + 1)) {
             this.toolPipeline.skipPreparedExecution(
               workspace,
               session,
               skippedExecution,
               promptId,
-              outcome,
+              "requires_action",
               { appendToolUse: false }
             );
+            committedToolCallIds.add(skippedExecution.toolCallId);
           }
           return {
-            outcome,
+            outcome: "requires_action",
             executedToolNames,
-            failedToolSignature:
-              outcome === "error" && failedExecution
-                ? `${failedExecution.plan.toolName}:${failedExecution.plan.inputJson}`
-                : null,
+            failedToolSignature: null,
+            failedToolTarget: null,
             hadSuccessfulExecution
           };
         }
 
-        index += batch.length;
-        continue;
-      }
-
-      executedToolNames.push(execution.plan.toolName);
-      const outcome = await this.toolPipeline.executePrepared(
-        workspace,
-        session,
-        execution,
-        promptId,
-        signal
-      );
-      if (outcome !== "success") {
-        for (const skippedExecution of pendingExecutions.slice(index + 1)) {
-          this.toolPipeline.skipPreparedExecution(
-            workspace,
-            session,
-            skippedExecution,
-            promptId,
-            outcome,
-            { appendToolUse: false }
-          );
+        if (outcome === "error") {
+          lastErrorSignature = `${execution.plan.toolName}:${execution.plan.inputJson}`;
+          lastErrorTarget = QueryLoop.buildNormalizedToolFailureTarget(execution);
+          const isReadOnly = isConcurrentReadOnlyTool(execution.plan.toolName);
+          const nextExecution = pendingExecutions[index + 1];
+          // 非只读（有副作用）工具出错，或只读工具出错后紧跟有副作用工具时，短路跳过后续未执行工具
+          if (!isReadOnly || (nextExecution && !isConcurrentReadOnlyTool(nextExecution.plan.toolName))) {
+            for (const skippedExecution of pendingExecutions.slice(index + 1)) {
+              this.toolPipeline.skipPreparedExecution(
+                workspace,
+                session,
+                skippedExecution,
+                promptId,
+                "error",
+                { appendToolUse: false }
+              );
+              committedToolCallIds.add(skippedExecution.toolCallId);
+            }
+            return {
+              outcome: "error",
+              executedToolNames,
+              failedToolSignature: lastErrorSignature,
+              failedToolTarget: lastErrorTarget,
+              hadSuccessfulExecution
+            };
+          }
+          index += 1;
+          continue;
         }
-        return {
-          outcome,
-          executedToolNames,
-          failedToolSignature:
-            outcome === "error" ? `${execution.plan.toolName}:${execution.plan.inputJson}` : null,
-          hadSuccessfulExecution
-        };
-      }
 
-      hadSuccessfulExecution = true;
-      index += 1;
+        hadSuccessfulExecution = true;
+        index += 1;
+      }
+    } catch (error) {
+      if (signal?.aborted) {
+        // 用户主动取消时，立即为所有已落盘 tool_use 但未提交 tool_result 的调用补写 cancelled 结果，实时闭合 Transcript
+        for (const pending of pendingExecutions) {
+          if (!committedToolCallIds.has(pending.toolCallId)) {
+            this.toolPipeline.recordCancelledExecution(
+              workspace,
+              session,
+              pending,
+              promptId
+            );
+            committedToolCallIds.add(pending.toolCallId);
+          }
+        }
+      }
+      throw error;
     }
 
     if (blockedReason) {
@@ -2015,6 +2320,17 @@ export class QueryLoop {
         outcome: blockedReason,
         executedToolNames,
         failedToolSignature: recoveredFailureSignature,
+        failedToolTarget: recoveredFailureTarget,
+        hadSuccessfulExecution
+      };
+    }
+
+    if (lastErrorSignature) {
+      return {
+        outcome: "error",
+        executedToolNames,
+        failedToolSignature: lastErrorSignature,
+        failedToolTarget: lastErrorTarget,
         hadSuccessfulExecution
       };
     }
@@ -2023,6 +2339,7 @@ export class QueryLoop {
       outcome: "success",
       executedToolNames,
       failedToolSignature: null,
+      failedToolTarget: null,
       hadSuccessfulExecution
     };
   }

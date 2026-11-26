@@ -152,10 +152,14 @@ export type OpenAIChatMessage =
     };
 
 export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMessage[] {
-  return messages.map((message) => {
+  const result: OpenAIChatMessage[] = [];
+  let seenNonSystem = false;
+
+  for (const message of messages) {
     if (message.role === "user") {
+      seenNonSystem = true;
       if (Array.isArray(message.content)) {
-        return {
+        result.push({
           role: "user",
           content: message.content.map((part) => {
             if (part.type === "image") {
@@ -171,35 +175,67 @@ export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMe
               text: part.text
             };
           })
-        };
+        });
+      } else {
+        result.push({
+          role: "user",
+          content: message.content
+        });
       }
-      return {
-        role: "user",
-        content: message.content
-      };
+      continue;
     }
 
     if (message.role === "assistant") {
-      return {
+      seenNonSystem = true;
+      result.push({
         role: "assistant",
         content: message.content,
         tool_calls: message.tool_calls
-      };
+      });
+      continue;
     }
 
     if (message.role === "tool") {
-      return {
+      seenNonSystem = true;
+      result.push({
         role: "tool",
         tool_call_id: message.tool_call_id,
         content: message.content
-      };
+      });
+      continue;
     }
 
-    return {
+    // 对话历史之后追加的尾部 system 提醒（如 <system-reminder>）：
+    // 许多 OpenAI 兼容网关（DeepSeek/Qwen/vLLM 等）禁止在 user/tool 之后出现 role="system"，
+    // 因此将其合并到末条 user 消息末尾，或作为尾部 user 消息发送，兼顾协议兼容性与前缀缓存命中。
+    if (seenNonSystem) {
+      const text = message.content.trim();
+      if (!text) {
+        continue;
+      }
+      const prev = result[result.length - 1];
+      if (prev && prev.role === "user") {
+        if (typeof prev.content === "string") {
+          prev.content = prev.content ? `${prev.content}\n\n${text}` : text;
+        } else {
+          prev.content.push({ type: "text", text });
+        }
+      } else {
+        result.push({
+          role: "user",
+          content: text
+        });
+      }
+      continue;
+    }
+
+    result.push({
       role: "system",
       content: message.content
-    };
-  });
+    });
+  }
+
+  return result;
 }
 
 type ChatCompletionRequestPayload = {

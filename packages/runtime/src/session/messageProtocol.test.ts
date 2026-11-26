@@ -646,3 +646,55 @@ test("normalizeTranscriptForModel merges consecutive assistant tool_use messages
     }
   ]);
 });
+
+test("normalizeTranscriptForModel advances collapse boundary in cache-friendly steps when collapseStepSize > 1", () => {
+  const buildToolPairs = (count: number): TranscriptMessageSnapshot[] => {
+    const list: TranscriptMessageSnapshot[] = [];
+    for (let i = 1; i <= count; i += 1) {
+      list.push(
+        makeMessage({
+          id: `use_${i}`,
+          sequenceNo: i * 2 - 1,
+          role: "assistant",
+          kind: "tool_use",
+          contentText: "",
+          contentJson: {
+            toolCallId: `call_${i}`,
+            toolName: "Read",
+            input: { file_path: `/tmp/file_${i}.ts` }
+          }
+        }),
+        makeMessage({
+          id: `res_${i}`,
+          sequenceNo: i * 2,
+          role: "tool",
+          kind: "tool_result",
+          contentText: `result body ${i}`,
+          contentJson: { toolCallId: `call_${i}`, toolName: "Read" }
+        })
+      );
+    }
+    return list;
+  };
+
+  // threshold=12, step=6: 13..17 个工具调用期间折叠数稳定保持为 0；达到 18 时一次性推进到 6
+  const at15 = normalizeTranscriptForModel(buildToolPairs(15), {
+    collapseContext: true,
+    collapseThresholdToolCalls: 12,
+    collapseStepSize: 6
+  });
+  const at17 = normalizeTranscriptForModel(buildToolPairs(17), {
+    collapseContext: true,
+    collapseThresholdToolCalls: 12,
+    collapseStepSize: 6
+  });
+  const at18 = normalizeTranscriptForModel(buildToolPairs(18), {
+    collapseContext: true,
+    collapseThresholdToolCalls: 12,
+    collapseStepSize: 6
+  });
+
+  assert.equal(at15.collapsedToolCalls, 0);
+  assert.equal(at17.collapsedToolCalls, 0);
+  assert.equal(at18.collapsedToolCalls, 6);
+});
