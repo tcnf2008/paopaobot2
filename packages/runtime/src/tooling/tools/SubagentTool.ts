@@ -58,6 +58,19 @@ function normalizeStringArray(value: unknown, fieldName: string): string[] | und
   return normalized.length > 0 ? normalized : undefined;
 }
 
+function buildDelegatedTaskPrompt(input: SubagentToolInput): string {
+  const sections = [
+    input.prompt,
+    input.reason ? ["委派原因", input.reason].join("\n") : null,
+    input.expected_output ? ["期望交付", input.expected_output].join("\n") : null,
+    input.acceptance_criteria?.length
+      ? ["验收标准", ...input.acceptance_criteria.map((item) => `- ${item}`)].join("\n")
+      : null
+  ].filter(Boolean);
+
+  return sections.join("\n\n");
+}
+
 export const SubagentTool = buildTool({
   name: "Subagent",
   description: `创建一个 sidechain session 来处理边界清晰的子任务。
@@ -161,7 +174,67 @@ export const SubagentTool = buildTool({
   getStepTitle(input): string {
     return input.title ? `Spawn subagent ${input.title}` : "Spawn subagent";
   },
-  async execute() {
-    throw new Error("Subagent execution must go through the tool execution pipeline.");
+  async execute(input, context) {
+    if (!context.spawnSubagent || !context.workspace || !context.session) {
+      throw new Error("Subagent execution is not available in this runtime.");
+    }
+
+    const agentType = getAgentDefinition(input.agent_type).agentType;
+    const taskPrompt = buildDelegatedTaskPrompt(input);
+    const sidechain = await context.spawnSubagent({
+      workspace: context.workspace,
+      parentSession: context.session,
+      delegationPrompt: input.prompt,
+      taskPrompt,
+      title: input.title,
+      agentType,
+      contextMode: input.context_mode,
+      executionMode: input.execution_mode,
+      reason: input.reason,
+      expectedOutput: input.expected_output,
+      acceptanceCriteria: input.acceptance_criteria
+    });
+
+    const task = context.taskStore?.getTask(context.workspace.id, sidechain.taskId);
+    if (task && context.onTaskUpdated) {
+      context.onTaskUpdated(context.workspace.id, task);
+    }
+
+    if (sidechain.status === "running") {
+      const preview = `Started ${agentType} background task ${sidechain.taskId}. Use TaskRead to check status.`;
+      return {
+        rawOutputText: preview,
+        preview,
+        mimeType: "application/json",
+        artifactKind: "task" as const,
+        contextModifier: {
+          latestSummary: preview
+        },
+        llmContent: {
+          status: sidechain.status,
+          child_session_id: sidechain.childSessionId,
+          agent_type: agentType,
+          task_id: sidechain.taskId,
+          summary: sidechain.summary
+        }
+      };
+    }
+
+    return {
+      rawOutputText: sidechain.summary,
+      preview: sidechain.summary,
+      mimeType: "text/plain",
+      artifactKind: "task" as const,
+      contextModifier: {
+        latestSummary: sidechain.summary
+      },
+      llmContent: {
+        child_session_id: sidechain.childSessionId,
+        agent_type: agentType,
+        task_id: sidechain.taskId,
+        summary: sidechain.summary,
+        handoff: sidechain.handoff ?? null
+      }
+    };
   }
 });

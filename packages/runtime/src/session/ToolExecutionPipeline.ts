@@ -26,8 +26,7 @@ import type {
 import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
 import {
   ToolExecutionError,
-  type SessionWorkingDirectories,
-  type ToolExecutionOutput
+  type SessionWorkingDirectories
 } from "../tooling/types.ts";
 import type { QueryLoopToolExecution } from "./types.ts";
 import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
@@ -154,37 +153,6 @@ export function applyToolResultBudget(input: {
     estimatedTokens,
     originalChars
   };
-}
-
-function getOptionalInputString(input: Record<string, unknown>, key: string): string | undefined {
-  const value = input[key];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-function getOptionalInputStringArray(input: Record<string, unknown>, key: string): string[] | undefined {
-  const value = input[key];
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
-    return undefined;
-  }
-  const normalized = value.map((item) => item.trim()).filter(Boolean);
-  return normalized.length > 0 ? normalized : undefined;
-}
-
-function buildDelegatedTaskPrompt(input: Record<string, unknown>): string {
-  const prompt = getOptionalInputString(input, "prompt") ?? "";
-  const reason = getOptionalInputString(input, "reason");
-  const expectedOutput = getOptionalInputString(input, "expected_output");
-  const acceptanceCriteria = getOptionalInputStringArray(input, "acceptance_criteria");
-  const sections = [
-    prompt,
-    reason ? ["委派原因", reason].join("\n") : null,
-    expectedOutput ? ["期望交付", expectedOutput].join("\n") : null,
-    acceptanceCriteria?.length
-      ? ["验收标准", ...acceptanceCriteria.map((item) => `- ${item}`)].join("\n")
-      : null
-  ].filter(Boolean);
-
-  return sections.join("\n\n");
 }
 
 type ErrorCauseDetails = {
@@ -727,6 +695,10 @@ export class ToolExecutionPipeline {
         listTasks: this.options.listTasks,
         updateTask: this.options.updateTask,
         attachFile: this.options.attachFile,
+        workspace,
+        session,
+        onTaskUpdated: this.options.onTaskUpdated,
+        spawnSubagent: this.options.spawnSubagent,
         get transcriptMessages(): TranscriptMessageSnapshot[] | undefined {
           if (!transcriptMessagesCache) {
             transcriptMessagesCache = transcriptStore.listMessages(
@@ -758,10 +730,7 @@ export class ToolExecutionPipeline {
         },
         "Tool execution started"
       );
-      const result =
-        execution.plan.toolName === "Subagent"
-          ? await this.executeSubagentPlan(workspace, session, execution)
-          : await executeToolPlan(execution.plan, executionContext);
+      const result = await executeToolPlan(execution.plan, executionContext);
       signal?.throwIfAborted();
       let persisted = this.persistToolResultIfNeeded(
         workspace,
@@ -1050,88 +1019,6 @@ export class ToolExecutionPipeline {
     });
 
     return skippedMessage;
-  }
-
-  private async executeSubagentPlan(
-    workspace: WorkspaceSnapshot,
-    session: SessionSnapshot,
-    execution: QueryLoopToolExecution
-  ): Promise<ToolExecutionOutput> {
-    const prompt = buildDelegatedTaskPrompt(execution.plan.input);
-    const delegationPrompt = getOptionalInputString(execution.plan.input, "prompt") ?? "";
-    const title =
-      typeof execution.plan.input.title === "string" ? execution.plan.input.title : undefined;
-    const agentType = getAgentDefinition(
-      typeof execution.plan.input.agent_type === "string"
-        ? execution.plan.input.agent_type
-        : null
-    ).agentType;
-    const contextMode = typeof execution.plan.input.context_mode === "string"
-      ? execution.plan.input.context_mode as SubagentContextMode
-      : "summary";
-    const executionMode = typeof execution.plan.input.execution_mode === "string"
-      ? execution.plan.input.execution_mode as SubagentExecutionMode
-      : "sync";
-    const reason = getOptionalInputString(execution.plan.input, "reason");
-    const expectedOutput = getOptionalInputString(execution.plan.input, "expected_output");
-    const acceptanceCriteria = getOptionalInputStringArray(
-      execution.plan.input,
-      "acceptance_criteria"
-    );
-    const sidechain = await this.options.spawnSubagent({
-      workspace,
-      parentSession: session,
-      delegationPrompt,
-      taskPrompt: prompt,
-      title,
-      agentType,
-      contextMode,
-      executionMode,
-      reason,
-      expectedOutput,
-      acceptanceCriteria
-    });
-    const task = this.options.taskStore.getTask(workspace.id, sidechain.taskId);
-    if (task) {
-      this.options.onTaskUpdated(workspace.id, task);
-    }
-
-    if (sidechain.status === "running") {
-      const preview = `Started ${agentType} background task ${sidechain.taskId}. Use TaskRead to check status.`;
-      return {
-        rawOutputText: preview,
-        preview,
-        mimeType: "application/json",
-        artifactKind: "task" as const,
-        contextModifier: {
-          latestSummary: preview
-        },
-        llmContent: {
-          status: sidechain.status,
-          child_session_id: sidechain.childSessionId,
-          agent_type: agentType,
-          task_id: sidechain.taskId,
-          summary: sidechain.summary
-        }
-      };
-    }
-
-    return {
-      rawOutputText: sidechain.summary,
-      preview: sidechain.summary,
-      mimeType: "text/plain",
-      artifactKind: "task" as const,
-      contextModifier: {
-        latestSummary: sidechain.summary
-      },
-      llmContent: {
-        child_session_id: sidechain.childSessionId,
-        agent_type: agentType,
-        task_id: sidechain.taskId,
-        summary: sidechain.summary,
-        handoff: sidechain.handoff ?? null
-      }
-    };
   }
 
   private resolveSidechainContext(

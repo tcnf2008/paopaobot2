@@ -87,6 +87,44 @@ const SUPPORTED_IMAGE_MIMES = new Set([
 ]);
 
 const MAX_IMAGE_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_CACHED_IMAGE_BASE64_ENTRIES = 16;
+const MAX_CACHED_IMAGE_BASE64_BYTES = 32 * 1024 * 1024; // 32 MB
+
+// 按 (storagePath, mtimeMs, size) 缓存已编码的图片 Base64，带条目数与总字节数双上限 LRU 驱逐
+const imageBase64Cache = new Map<string, string>();
+let imageBase64CacheTotalBytes = 0;
+
+function readCachedImageBase64(storagePath: string, stats: fs.Stats): string {
+  const cacheKey = `${storagePath}:${stats.mtimeMs}:${stats.size}`;
+  const cached = imageBase64Cache.get(cacheKey);
+  if (cached !== undefined) {
+    // LRU touch
+    imageBase64Cache.delete(cacheKey);
+    imageBase64Cache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const encoded = fs.readFileSync(storagePath).toString("base64");
+  if (encoded.length <= MAX_CACHED_IMAGE_BASE64_BYTES) {
+    imageBase64Cache.set(cacheKey, encoded);
+    imageBase64CacheTotalBytes += encoded.length;
+    while (
+      imageBase64Cache.size > MAX_CACHED_IMAGE_BASE64_ENTRIES ||
+      imageBase64CacheTotalBytes > MAX_CACHED_IMAGE_BASE64_BYTES
+    ) {
+      const oldestKey = imageBase64Cache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      const oldestValue = imageBase64Cache.get(oldestKey);
+      imageBase64Cache.delete(oldestKey);
+      if (oldestValue) {
+        imageBase64CacheTotalBytes -= oldestValue.length;
+      }
+    }
+  }
+  return encoded;
+}
 
 function normalizeImageMimeType(rawMime?: string | null, fileName?: string): string | null {
   let mime = rawMime?.split(";")[0]?.trim().toLowerCase();
@@ -170,11 +208,11 @@ function processUserMessageContent(
           continue;
         }
 
-        const buffer = fs.readFileSync(img.storagePath);
+        const dataBase64 = readCachedImageBase64(img.storagePath, stats);
         imageParts.push({
           type: "image",
           mimeType: normalizedMime,
-          dataBase64: buffer.toString("base64"),
+          dataBase64,
           name: img.name
         });
       } else {

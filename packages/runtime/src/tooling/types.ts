@@ -4,14 +4,21 @@ import type {
   ActiveSkillSnapshot,
   AppAccessPermission,
   ArtifactKind,
+  SessionSnapshot,
   SkillContentLoadRequest,
   TaskResolutionSnapshot,
   SkillContentSnapshot,
   SkillListFilterInput,
   SkillSnapshot,
   ToolName,
-  TranscriptDisplayPayload
+  TranscriptDisplayPayload,
+  WorkspaceSnapshot
 } from "@paopao/shared";
+import type {
+  SubagentContextMode,
+  SubagentExecutionMode,
+  SubagentHandoff
+} from "../agents/SubagentTypes.ts";
 import type { MemoryStore } from "../persistence/MemoryStore.ts";
 import type { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { TaskStore } from "../persistence/TaskStore.ts";
@@ -200,6 +207,36 @@ export type ToolExecutionContext = {
     filePath: string;
     source: import("@paopao/shared").AttachmentSource;
   }) => import("@paopao/shared").AttachmentAssetSnapshot;
+  workspace?: WorkspaceSnapshot;
+  session?: SessionSnapshot;
+  onTaskUpdated?: (workspaceId: string, task: TaskSnapshot) => void;
+  spawnSubagent?: (input: {
+    workspace: WorkspaceSnapshot;
+    parentSession: SessionSnapshot;
+    delegationPrompt: string;
+    taskPrompt: string;
+    title?: string;
+    agentType: string;
+    contextMode: SubagentContextMode;
+    executionMode: SubagentExecutionMode;
+    reason?: string;
+    expectedOutput?: string;
+    acceptanceCriteria?: string[];
+    metadata?: {
+      memoryExtraction?: {
+        sourceSessionId: string;
+        location: import("../memory/types.ts").MemoryLocation;
+        latestSequenceNo: number;
+        memoryRoot: string;
+      };
+    };
+  }) => Promise<{
+    childSessionId: string;
+    taskId: string;
+    summary: string;
+    status: "running" | "completed" | "failed" | "cancelled";
+    handoff?: SubagentHandoff;
+  }>;
 } & ToolPathScope;
 
 export type ToolValidationResult =

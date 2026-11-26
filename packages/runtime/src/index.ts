@@ -247,6 +247,10 @@ export class PaopaoRuntime {
 
   private readonly cancelledSessions = new Map<string, string>();
 
+  private readonly ensuredSessionDirs = new Map<string, number>();
+
+  private static readonly ENSURED_SESSION_DIR_TTL_MS = 60_000;
+
   private readonly automationTicker: NodeJS.Timeout;
 
   constructor(options: RuntimeOptions = {}) {
@@ -1039,6 +1043,11 @@ export class PaopaoRuntime {
 
     this.taskStore.deleteTasksForSession(input.workspaceId, input.sessionId);
     this.sessionStore.deleteSession(input.workspaceId, input.sessionId);
+    for (const key of this.ensuredSessionDirs.keys()) {
+      if (key.includes(input.sessionId)) {
+        this.ensuredSessionDirs.delete(key);
+      }
+    }
     this.workspaceRegistryStore.removeSessionReferences(input.workspaceId, input.sessionId);
     this.removeCachedSession(input.workspaceId, input.sessionId);
 
@@ -2342,8 +2351,14 @@ export class PaopaoRuntime {
     const sessionScratchDir = path.resolve(
       this.storageLayout.getSessionScratchDir(input.workspaceRoot, input.sessionId)
     );
-    for (const dirPath of [sessionDataDir, sessionOutputDir, sessionScratchDir]) {
-      fs.mkdirSync(dirPath, { recursive: true });
+    const dirKey = `${sessionDataDir}|${sessionOutputDir}|${sessionScratchDir}`;
+    const now = Date.now();
+    const lastEnsuredAt = this.ensuredSessionDirs.get(dirKey);
+    if (lastEnsuredAt === undefined || now - lastEnsuredAt > PaopaoRuntime.ENSURED_SESSION_DIR_TTL_MS) {
+      for (const dirPath of [sessionDataDir, sessionOutputDir, sessionScratchDir]) {
+        fs.mkdirSync(dirPath, { recursive: true });
+      }
+      this.ensuredSessionDirs.set(dirKey, now);
     }
 
     return {
