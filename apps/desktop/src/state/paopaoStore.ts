@@ -277,6 +277,18 @@ class PaopaoStore {
 
   private sessionSwitchRequestSeq = 0;
 
+  private pendingStreamDeltas: RuntimeStreamDelta[] = [];
+
+  private streamRafId: number | null = null;
+
+  private cancelPendingStreamFrame(): void {
+    this.pendingStreamDeltas = [];
+    if (this.streamRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.streamRafId);
+    }
+    this.streamRafId = null;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
@@ -304,6 +316,7 @@ class PaopaoStore {
   }
 
   private resetStreamingState(nextState?: PaopaoState): PaopaoState {
+    this.cancelPendingStreamFrame();
     const streamingState: StreamingPreviewState = {
       isStreaming: false,
       text: "",
@@ -349,17 +362,40 @@ class PaopaoStore {
     }));
   }
 
-  private applyStreamDelta(delta: RuntimeStreamDelta): void {
-    const nextStreamingState = applyStreamDeltaToState(this.streamingPreview, delta);
-    this.streamingPreview = nextStreamingState;
-    this.setState((current) => ({
-      ...current,
-      streamingText: nextStreamingState.text,
-      streamingThought: nextStreamingState.thought,
-      streamingToolName: nextStreamingState.toolName,
-      streamingToolArguments: nextStreamingState.toolArguments,
-      isStreaming: nextStreamingState.isStreaming
-    }));
+  private queueStreamDelta(delta: RuntimeStreamDelta): void {
+    this.pendingStreamDeltas.push(delta);
+    if (this.streamRafId !== null) {
+      return;
+    }
+
+    const flush = () => {
+      this.streamRafId = null;
+      if (this.pendingStreamDeltas.length === 0) {
+        return;
+      }
+      const batch = this.pendingStreamDeltas;
+      this.pendingStreamDeltas = [];
+      let nextStreamingState = this.streamingPreview;
+      for (const item of batch) {
+        nextStreamingState = applyStreamDeltaToState(nextStreamingState, item);
+      }
+      this.streamingPreview = nextStreamingState;
+      this.setState((current) => ({
+        ...current,
+        streamingText: nextStreamingState.text,
+        streamingThought: nextStreamingState.thought,
+        streamingToolName: nextStreamingState.toolName,
+        streamingToolArguments: nextStreamingState.toolArguments,
+        isStreaming: nextStreamingState.isStreaming
+      }));
+    };
+
+    if (typeof requestAnimationFrame === "function") {
+      this.streamRafId = requestAnimationFrame(flush);
+    } else {
+      this.streamRafId = 1;
+      queueMicrotask(flush);
+    }
   }
 
   private handleRuntimeEvent = (event: RuntimeEvent): void => {
@@ -554,7 +590,7 @@ class PaopaoStore {
     });
 
     if (event.eventType === "session.stream.delta" && event.payload.sessionId === this.state.session?.id) {
-      this.applyStreamDelta(event.payload.delta);
+      this.queueStreamDelta(event.payload.delta);
     }
   };
 

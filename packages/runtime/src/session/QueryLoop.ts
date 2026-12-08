@@ -197,6 +197,15 @@ type QueryLoopOptions = {
     loadedSections?: import("@paopao/shared").SkillSectionName[];
     loadedResourcePaths?: string[];
   }) => ActiveSkillSnapshot | null;
+  searchDynamicTools?: (
+    workspaceRoot: string,
+    query: string,
+    maxResults?: number
+  ) => Promise<import("../mcp/types.ts").McpToolDescriptor[]>;
+  activateDynamicTools?: (sessionId: string, toolNames: string[]) => void;
+  getActivatedDynamicTools?: (sessionId: string) => ReadonlySet<string>;
+  isDynamicToolActivated?: (sessionId: string, toolName: string) => boolean;
+  isDynamicToolAutoApproved?: (toolName: string) => boolean;
   runSkillScript: (input: {
     workspaceRoot: string;
     sessionId: string;
@@ -575,7 +584,8 @@ export class QueryLoop {
       loadSkill: options.loadSkill,
       listActiveSkills: options.listActiveSkills,
       activateSkill: options.activateSkill,
-      recordSkillLoad: options.recordSkillLoad
+      recordSkillLoad: options.recordSkillLoad,
+      getActivatedDynamicTools: options.getActivatedDynamicTools
     });
     this.toolPipeline = new ToolExecutionPipeline({
       logger: options.logger.child({ component: "tool-pipeline" }),
@@ -599,6 +609,10 @@ export class QueryLoop {
       activateSkill: options.activateSkill,
       recordSkillLoad: options.recordSkillLoad,
       runSkillScript: options.runSkillScript,
+      searchDynamicTools: options.searchDynamicTools,
+      activateDynamicTools: options.activateDynamicTools,
+      isDynamicToolActivated: options.isDynamicToolActivated,
+      isDynamicToolAutoApproved: options.isDynamicToolAutoApproved,
       getSessionWorkingDirectories: options.getSessionWorkingDirectories,
       getBrowserSession: options.getBrowserSession,
       openBrowserPage: options.openBrowserPage,

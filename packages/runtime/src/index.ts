@@ -106,6 +106,7 @@ import {
 } from "./skills/index.ts";
 import { BrowserSessionManager } from "./browser/index.ts";
 import { LifecycleHookRegistry } from "./hooks/LifecycleHookRegistry.ts";
+import { McpClientHost } from "./mcp/McpClientHost.ts";
 import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
 import type { SessionWorkingDirectories } from "./tooling/types.ts";
@@ -235,6 +236,10 @@ export class PaopaoRuntime {
 
   private readonly browserSessionManager: BrowserSessionManager;
 
+  readonly mcpClientHost: McpClientHost;
+
+  private readonly sessionActivatedDynamicTools = new Map<string, Set<string>>();
+
   readonly hookRegistry = new LifecycleHookRegistry();
 
   private readonly pendingToolApprovals = new Map<
@@ -323,6 +328,10 @@ export class PaopaoRuntime {
     this.browserSessionManager = new BrowserSessionManager({
       storageLayout,
       nowIso
+    });
+    this.mcpClientHost = new McpClientHost({
+      dataRoot: this.dataRoot,
+      logger: this.logger.child({ component: "mcp-host" })
     });
     this.skillCatalogService = new SkillCatalogService({
       builtinRoots: builtinSkillsRoot && fs.existsSync(builtinSkillsRoot) ? [builtinSkillsRoot] : [],
@@ -591,6 +600,23 @@ export class PaopaoRuntime {
         return activeSkill;
       },
       runSkillScript: (input) => this.runSkillScript(input),
+      searchDynamicTools: async (workspaceRoot, query, maxResults) => {
+        await this.mcpClientHost.ensureLoaded(workspaceRoot);
+        return this.mcpClientHost.searchDescriptors(query, maxResults);
+      },
+      activateDynamicTools: (sessionId, toolNames) => {
+        const set = this.sessionActivatedDynamicTools.get(sessionId) ?? new Set<string>();
+        for (const name of toolNames) {
+          set.add(name);
+        }
+        this.sessionActivatedDynamicTools.set(sessionId, set);
+      },
+      getActivatedDynamicTools: (sessionId) =>
+        this.sessionActivatedDynamicTools.get(sessionId) ?? new Set<string>(),
+      isDynamicToolActivated: (sessionId, toolName) =>
+        this.sessionActivatedDynamicTools.get(sessionId)?.has(toolName) ?? false,
+      isDynamicToolAutoApproved: (toolName) =>
+        Boolean(this.mcpClientHost.getDescriptor(toolName)?.autoApprove),
       getSessionWorkingDirectories: (input) => this.getSessionWorkingDirectories(input),
       getBrowserSession: (workspaceRoot, workspaceId, sessionId) =>
         this.browserSessionManager.readSession(workspaceId || workspaceRoot, workspaceId, sessionId),
@@ -1462,6 +1488,7 @@ export class PaopaoRuntime {
       );
     }
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
+    void this.mcpClientHost.ensureLoaded(normalizedRootPath);
     const workspaceCache = this.ensureWorkspaceCache(normalizedRootPath);
     const currentSession =
       workspaceCache.sessions.find((session) => session.id === workspaceCache.currentSessionId) ??
@@ -3339,7 +3366,10 @@ export class PaopaoRuntime {
       this.automationTicker = null;
     }
     bashProcessManager.killAll();
-    await this.browserSessionManager.dispose();
+    await Promise.all([
+      this.browserSessionManager.dispose(),
+      this.mcpClientHost.disposeAll()
+    ]);
   }
 }
 

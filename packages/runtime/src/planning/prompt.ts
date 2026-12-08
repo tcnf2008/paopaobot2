@@ -637,12 +637,13 @@ export function buildQueryTurnPrompt(input: {
   dynamicContextNotes?: string[];
   agentDefinition?: AgentDefinition | null;
   customInstructions?: string | null;
+  activatedDynamicToolNames?: ReadonlySet<string>;
 }): QueryTurnPrompt {
   const allowedToolNames =
     input.session.kind === "sidechain" && input.agentDefinition
       ? new Set(input.agentDefinition.tools)
       : undefined;
-  const tools = getModelToolDefinitions(allowedToolNames);
+  const tools = getModelToolDefinitions(allowedToolNames, input.activatedDynamicToolNames);
   const availableToolNames = tools.map((tool) => tool.name);
   const systemPrompt = buildQuerySystemPrompt(
     availableToolNames,

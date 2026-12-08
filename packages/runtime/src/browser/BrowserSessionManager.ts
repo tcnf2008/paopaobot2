@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Browser, Page } from "puppeteer";
+import type { Browser, BrowserContext, Page } from "puppeteer";
 import type {
   BrowserInteractableElementSnapshot,
   BrowserNetworkRequestSnapshot,
@@ -15,9 +15,12 @@ type BrowserSessionManagerOptions = {
 
 type LiveBrowserSession = {
   workspaceId: string;
+  browserContext: BrowserContext;
   page: Page;
   snapshot: BrowserSessionSnapshot;
   networkRequests: BrowserNetworkRequestSnapshot[];
+  refToSelectorMap: Map<string, string>;
+  lastDialogMessage: string | null;
 };
 
 type BrowserActionInput = {
@@ -101,6 +104,8 @@ export class BrowserSessionManager {
   private readonly nowIso: () => string;
 
   private readonly liveSessions = new Map<string, LiveBrowserSession>();
+
+  private readonly inFlightPageCreation = new Map<string, Promise<LiveBrowserSession>>();
 
   private puppeteerModulePromise: Promise<typeof import("puppeteer")> | null = null;
 
@@ -318,15 +323,78 @@ export class BrowserSessionManager {
           textPreview = rawText.length > maxCharacters ? `${rawText.slice(0, maxCharacters - 3)}...` : rawText;
         }
 
-        const interactables = Array.from(
-          document.querySelectorAll("a, button, input, textarea, select, [role='button'], [role='link']")
-        )
-          .slice(0, 40)
-          .map((element) => {
+        // 避免在 page.evaluate 内使用命名函数赋值（esbuild keepNames 会注入浏览器中不存在的 __name）
+        const interactableSelector =
+          "a, button, input, textarea, select, [role='button'], [role='link'], [role='checkbox'], [role='switch'], [role='menuitem'], [role='tab'], [contenteditable='true']";
+        const rootsToScan: Array<Document | ShadowRoot> = [document];
+        const rawCandidates: Element[] = [];
+        for (let rIdx = 0; rIdx < rootsToScan.length; rIdx += 1) {
+          const root = rootsToScan[rIdx];
+          rawCandidates.push(...Array.from(root.querySelectorAll(interactableSelector)));
+          const allNodes = root.querySelectorAll("*");
+          for (const node of Array.from(allNodes)) {
+            if (node.shadowRoot) {
+              rootsToScan.push(node.shadowRoot);
+            }
+            if (node.tagName === "IFRAME") {
+              try {
+                const doc = (node as HTMLIFrameElement).contentDocument;
+                if (doc) {
+                  rootsToScan.push(doc);
+                }
+              } catch {
+                // 跨域 iframe 跳过
+              }
+            }
+          }
+        }
+
+        const uniqueCandidates = Array.from(new Set(rawCandidates));
+        const visibleCandidates = uniqueCandidates.filter((element) => {
+          const htmlElement = element as HTMLElement;
+          const style = window.getComputedStyle(htmlElement);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+            return false;
+          }
+          const rect = htmlElement.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+
+        const viewportHeight = window.innerHeight || 960;
+        const viewportWidth = window.innerWidth || 1440;
+
+        visibleCandidates.sort((a, b) => {
+          const ar = a.getBoundingClientRect();
+          const br = b.getBoundingClientRect();
+          const aIn = ar.bottom > 0 && ar.right > 0 && ar.top < viewportHeight && ar.left < viewportWidth ? 0 : 1;
+          const bIn = br.bottom > 0 && br.right > 0 && br.top < viewportHeight && br.left < viewportWidth ? 0 : 1;
+          return aIn - bIn;
+        });
+
+        for (const stale of Array.from(document.querySelectorAll("[data-paopao-ref]"))) {
+          stale.removeAttribute("data-paopao-ref");
+        }
+
+        const paopaoRefs = new Map<string, Element>();
+        (window as unknown as { __paopaoRefs?: Map<string, Element> }).__paopaoRefs = paopaoRefs;
+
+        const interactables = visibleCandidates
+          .slice(0, 60)
+          .map((element, idx) => {
             const htmlElement = element as HTMLElement;
+            const refKey = `e${idx + 1}`;
+            const ref = `@${refKey}`;
+            paopaoRefs.set(refKey, element);
+            const inMainDocument = element.ownerDocument === document;
+            if (inMainDocument) {
+              htmlElement.setAttribute("data-paopao-ref", refKey);
+            }
             const selector = (() => {
               if (htmlElement.id) {
                 return `#${CSS.escape(htmlElement.id)}`;
+              }
+              if (inMainDocument) {
+                return `[data-paopao-ref="${refKey}"]`;
               }
 
               const segments: string[] = [];
@@ -350,7 +418,28 @@ export class BrowserSessionManager {
               return segments.join(" > ");
             })();
 
+            const placeholder =
+              element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+                ? element.placeholder || null
+                : htmlElement.getAttribute("placeholder");
+            const value =
+              element instanceof HTMLInputElement ||
+              element instanceof HTMLTextAreaElement ||
+              element instanceof HTMLSelectElement
+                ? element.type === "password"
+                  ? "***"
+                  : element.value || null
+                : null;
+            const checked =
+              element instanceof HTMLInputElement &&
+              (element.type === "checkbox" || element.type === "radio")
+                ? element.checked
+                : htmlElement.hasAttribute("aria-checked")
+                  ? htmlElement.getAttribute("aria-checked") === "true"
+                  : null;
+
             return {
+              ref,
               selector,
               tagName: element.tagName.toLowerCase(),
               role: htmlElement.getAttribute("role"),
@@ -360,7 +449,24 @@ export class BrowserSessionManager {
                 element instanceof HTMLSelectElement
                   ? (element.getAttribute("type") ?? null)
                   : null,
-              text: (htmlElement.innerText || htmlElement.getAttribute("aria-label") || "").trim(),
+              text: (
+                htmlElement.innerText ||
+                htmlElement.getAttribute("aria-label") ||
+                htmlElement.getAttribute("title") ||
+                ""
+              ).trim(),
+              placeholder,
+              value,
+              checked,
+              inViewport: (() => {
+                const rect = element.getBoundingClientRect();
+                return (
+                  rect.bottom > 0 &&
+                  rect.right > 0 &&
+                  rect.top < viewportHeight &&
+                  rect.left < viewportWidth
+                );
+              })(),
               href: element instanceof HTMLAnchorElement ? element.href : null,
               disabled:
                 element instanceof HTMLButtonElement ||
@@ -428,30 +534,128 @@ export class BrowserSessionManager {
       return existing;
     }
 
-    const browser = await this.getBrowser();
-    const page = await browser.newPage();
-    const persisted = this.readSession(input.rootPath, input.workspaceId, input.sessionId);
-    const base = persisted ?? createEmptySnapshot({
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId
-    });
+    const inFlight = this.inFlightPageCreation.get(sessionKey);
+    if (inFlight) {
+      return inFlight;
+    }
 
-    const liveSession: LiveBrowserSession = {
-      workspaceId: input.workspaceId,
-      page,
-      snapshot: {
-        ...base,
+    const createTask = (async () => {
+      let browserContext: BrowserContext;
+      let page: Page;
+      if (existing) {
+        try {
+          browserContext = existing.browserContext;
+          page = await browserContext.newPage();
+        } catch {
+          await existing.browserContext.close().catch(() => {});
+          const browser = await this.getBrowser();
+          browserContext = await browser.createBrowserContext();
+          page = await browserContext.newPage();
+        }
+      } else {
+        const browser = await this.getBrowser();
+        browserContext = await browser.createBrowserContext();
+        page = await browserContext.newPage();
+      }
+
+      const persisted = this.readSession(input.rootPath, input.workspaceId, input.sessionId);
+      const base = persisted ?? createEmptySnapshot({
         workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        status: "open",
-        live: true,
-        openedAt: base.openedAt ?? this.nowIso()
-      },
-      networkRequests: base.networkRequests ? [...base.networkRequests] : []
-    };
-    this.setupNetworkTracking(liveSession, page);
-    this.liveSessions.set(sessionKey, liveSession);
-    return liveSession;
+        sessionId: input.sessionId
+      });
+
+      const liveSession: LiveBrowserSession = {
+        workspaceId: input.workspaceId,
+        browserContext,
+        page,
+        snapshot: {
+          ...base,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          status: "open",
+          live: true,
+          openedAt: base.openedAt ?? this.nowIso()
+        },
+        networkRequests: base.networkRequests ? [...base.networkRequests] : [],
+        refToSelectorMap: new Map(),
+        lastDialogMessage: null
+      };
+
+      const bindPageListeners = (targetPage: Page) => {
+        this.setupNetworkTracking(liveSession, targetPage);
+        targetPage.on("dialog", async (dialog) => {
+          liveSession.lastDialogMessage = `[Dialog ${dialog.type()}]: ${dialog.message()}`;
+          try {
+            await dialog.dismiss();
+          } catch {
+            // ignore
+          }
+        });
+      };
+      bindPageListeners(page);
+
+      if (!existing) {
+        browserContext.on("targetcreated", async (target) => {
+          if (target.type() !== "page") {
+            return;
+          }
+          try {
+            const newPage = await target.page();
+            if (newPage && newPage !== liveSession.page) {
+              liveSession.page = newPage;
+              bindPageListeners(newPage);
+            }
+          } catch {
+            // ignore
+          }
+        });
+      }
+
+      this.liveSessions.set(sessionKey, liveSession);
+      return liveSession;
+    })();
+
+    this.inFlightPageCreation.set(sessionKey, createTask);
+    try {
+      return await createTask;
+    } finally {
+      this.inFlightPageCreation.delete(sessionKey);
+    }
+  }
+
+  private ensureNavigatedPage(liveSession: LiveBrowserSession): void {
+    if (liveSession.snapshot.url === null) {
+      throw new Error("No live browser page is open for this session. Call BrowserOpen first.");
+    }
+    if (liveSession.page.url() === "about:blank" && liveSession.snapshot.url !== "about:blank") {
+      throw new Error(
+        `Browser session was restored on an empty tab (previous URL: ${liveSession.snapshot.url}). Call BrowserOpen to reopen the URL.`
+      );
+    }
+  }
+
+  private syncRefMap(liveSession: LiveBrowserSession, snapshot: BrowserSessionSnapshot): void {
+    liveSession.refToSelectorMap.clear();
+    for (const item of snapshot.interactables) {
+      if (item.ref && item.selector) {
+        liveSession.refToSelectorMap.set(item.ref.toLowerCase(), item.selector);
+      }
+    }
+  }
+
+  private resolveTargetSelector(liveSession: LiveBrowserSession, selector: string): string {
+    const trimmed = selector.trim();
+    if (/^@?e\d+$/i.test(trimmed)) {
+      const key = trimmed.startsWith("@") ? trimmed.toLowerCase() : `@${trimmed.toLowerCase()}`;
+      const mapped = liveSession.refToSelectorMap.get(key);
+      if (!mapped) {
+        throw new Error(
+          `Unknown element ref "${selector}". Run BrowserInspect first to get current @eN element refs.`
+        );
+      }
+      return mapped;
+    }
+    return trimmed;
   }
 
   async open(input: {
@@ -474,6 +678,7 @@ export class BrowserSessionManager {
       action: `open ${input.url}`,
       networkRequests: liveSession.networkRequests
     });
+    this.syncRefMap(liveSession, liveSession.snapshot);
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
 
@@ -485,40 +690,89 @@ export class BrowserSessionManager {
     maxChars?: number;
   }): Promise<BrowserSessionSnapshot> {
     const liveSession = await this.getOrCreatePage(input);
-    if (liveSession.snapshot.url === null) {
-      throw new Error("No live browser page is open for this session. Call BrowserOpen first.");
-    }
+    this.ensureNavigatedPage(liveSession);
+    const resolvedSelector = input.selector
+      ? this.resolveTargetSelector(liveSession, input.selector)
+      : undefined;
     liveSession.snapshot = await this.collectPageSnapshot({
       page: liveSession.page,
       base: liveSession.snapshot,
       action: input.selector ? `inspect ${input.selector}` : "inspect",
-      selector: input.selector,
+      selector: resolvedSelector,
       maxChars: input.maxChars,
       networkRequests: liveSession.networkRequests
     });
+    this.syncRefMap(liveSession, liveSession.snapshot);
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
 
   async act(input: BrowserActionInput): Promise<BrowserSessionSnapshot> {
     const liveSession = await this.getOrCreatePage(input);
-    if (liveSession.snapshot.url === null) {
-      throw new Error("No live browser page is open for this session. Call BrowserOpen first.");
-    }
+    this.ensureNavigatedPage(liveSession);
+
+    const resolveRequiredRefOrSelector = async () => {
+      if (!input.selector) {
+        throw new Error(`selector (or @ref) is required for ${input.action}.`);
+      }
+      const trimmed = input.selector.trim();
+      if (/^@?e\d+$/i.test(trimmed)) {
+        const refKey = trimmed.startsWith("@") ? trimmed.slice(1).toLowerCase() : trimmed.toLowerCase();
+        const handle = await liveSession.page.evaluateHandle((key) => {
+          const map = (window as unknown as { __paopaoRefs?: Map<string, Element> }).__paopaoRefs;
+          return map?.get(key) ?? null;
+        }, refKey);
+        const elementHandle = handle.asElement() as import("puppeteer").ElementHandle<Element> | null;
+        if (elementHandle) {
+          return { elementHandle, selector: null as string | null };
+        }
+        await handle.dispose();
+      }
+      return {
+        elementHandle: null as import("puppeteer").ElementHandle<Element> | null,
+        selector: this.resolveTargetSelector(liveSession, trimmed)
+      };
+    };
 
     switch (input.action) {
-      case "click":
-        if (!input.selector) {
-          throw new Error("selector is required for click.");
+      case "click": {
+        const target = await resolveRequiredRefOrSelector();
+        try {
+          await Promise.all([
+            liveSession.page
+              .waitForNavigation({ waitUntil: "domcontentloaded", timeout: 1_200 })
+              .catch(() => {}),
+            target.elementHandle
+              ? target.elementHandle.click()
+              : liveSession.page.click(target.selector!)
+          ]);
+        } finally {
+          await target.elementHandle?.dispose();
         }
-        await liveSession.page.click(input.selector);
         break;
-      case "type":
-        if (!input.selector) {
-          throw new Error("selector is required for type.");
+      }
+      case "type": {
+        const target = await resolveRequiredRefOrSelector();
+        try {
+          if (target.elementHandle) {
+            await target.elementHandle.click();
+          } else {
+            await liveSession.page.click(target.selector!);
+          }
+          const modifier = process.platform === "darwin" ? "Meta" : "Control";
+          await liveSession.page.keyboard.down(modifier);
+          await liveSession.page.keyboard.press("KeyA");
+          await liveSession.page.keyboard.up(modifier);
+          await liveSession.page.keyboard.press("Backspace");
+          if (target.elementHandle) {
+            await target.elementHandle.type(input.value ?? "");
+          } else {
+            await liveSession.page.type(target.selector!, input.value ?? "");
+          }
+        } finally {
+          await target.elementHandle?.dispose();
         }
-        await liveSession.page.click(input.selector, { clickCount: 3 });
-        await liveSession.page.type(input.selector, input.value ?? "");
         break;
+      }
       case "press":
         await liveSession.page.keyboard.press((input.key ?? "Enter") as Parameters<Page["keyboard"]["press"]>[0]);
         break;
@@ -530,23 +784,35 @@ export class BrowserSessionManager {
           });
         }, input.direction ?? "down", input.amount ?? 640);
         break;
-      case "select":
-        if (!input.selector) {
-          throw new Error("selector is required for select.");
+      case "select": {
+        const target = await resolveRequiredRefOrSelector();
+        try {
+          if (input.value === undefined) {
+            throw new Error("value is required for select.");
+          }
+          if (target.elementHandle) {
+            await target.elementHandle.select(input.value);
+          } else {
+            await liveSession.page.select(target.selector!, input.value);
+          }
+        } finally {
+          await target.elementHandle?.dispose();
         }
-        if (input.value === undefined) {
-          throw new Error("value is required for select.");
-        }
-        await liveSession.page.select(input.selector, input.value);
         break;
-      case "wait_for":
-        if (!input.selector) {
-          throw new Error("selector is required for wait_for.");
+      }
+      case "wait_for": {
+        const target = await resolveRequiredRefOrSelector();
+        try {
+          if (target.selector) {
+            await liveSession.page.waitForSelector(target.selector, {
+              timeout: 10_000
+            });
+          }
+        } finally {
+          await target.elementHandle?.dispose();
         }
-        await liveSession.page.waitForSelector(input.selector, {
-          timeout: 10_000
-        });
         break;
+      }
       default:
         throw new Error(`Unsupported browser action: ${input.action}`);
     }
@@ -554,9 +820,11 @@ export class BrowserSessionManager {
     liveSession.snapshot = await this.collectPageSnapshot({
       page: liveSession.page,
       base: liveSession.snapshot,
-      action: `${input.action}${input.selector ? ` ${input.selector}` : ""}`,
+      action: `${input.action}${input.selector ? ` ${input.selector}` : ""}${liveSession.lastDialogMessage ? ` (${liveSession.lastDialogMessage})` : ""}`,
       networkRequests: liveSession.networkRequests
     });
+    liveSession.lastDialogMessage = null;
+    this.syncRefMap(liveSession, liveSession.snapshot);
     return this.persistSnapshot(input.rootPath, liveSession.snapshot);
   }
 
@@ -566,9 +834,7 @@ export class BrowserSessionManager {
     sessionId: string;
   }): Promise<BrowserSessionSnapshot> {
     const liveSession = await this.getOrCreatePage(input);
-    if (liveSession.snapshot.url === null) {
-      throw new Error("No live browser page is open for this session. Call BrowserOpen first.");
-    }
+    this.ensureNavigatedPage(liveSession);
 
     const screenshotDir = this.options.storageLayout.getSessionBrowserScreenshotsDir(
       input.rootPath,
@@ -616,6 +882,7 @@ export class BrowserSessionManager {
       if (!existing.page.isClosed()) {
         await existing.page.close();
       }
+      await existing.browserContext.close();
     } finally {
       this.liveSessions.delete(sessionKey);
     }
@@ -636,6 +903,7 @@ export class BrowserSessionManager {
         if (!liveSession.page.isClosed()) {
           await liveSession.page.close();
         }
+        await liveSession.browserContext.close();
       } catch {
         // 静默保护
       }

@@ -23,7 +23,7 @@ import type {
   SubagentExecutionMode,
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
-import { executeToolPlan, getToolByName, shouldPersistToolResult } from "../tooling/registry.ts";
+import { executeToolPlan, getToolByName, isDynamicTool, shouldPersistToolResult } from "../tooling/registry.ts";
 import {
   ToolExecutionError,
   type SessionWorkingDirectories
@@ -431,6 +431,8 @@ type ToolExecutionPipelineOptions = {
     skillId: string;
     scriptPath: string;
     args?: string[];
+    timeoutMs?: number;
+    signal?: AbortSignal;
   }) => Promise<{
     stdout: string;
     stderr: string;
@@ -438,6 +440,14 @@ type ToolExecutionPipelineOptions = {
     command: string;
     cwd: string;
   }>;
+  searchDynamicTools?: (
+    workspaceRoot: string,
+    query: string,
+    maxResults?: number
+  ) => Promise<import("../mcp/types.ts").McpToolDescriptor[]>;
+  activateDynamicTools?: (sessionId: string, toolNames: string[]) => void;
+  isDynamicToolActivated?: (sessionId: string, toolName: string) => boolean;
+  isDynamicToolAutoApproved?: (toolName: string) => boolean;
   getSessionWorkingDirectories: (input: {
     workspaceRoot: string;
     sessionId: string;
@@ -911,6 +921,8 @@ export class ToolExecutionPipeline {
         activateSkill: this.options.activateSkill,
         recordSkillLoad: this.options.recordSkillLoad,
         runSkillScript: this.options.runSkillScript,
+        searchDynamicTools: this.options.searchDynamicTools,
+        activateDynamicTools: this.options.activateDynamicTools,
         getBrowserSession: (workspaceRoot: string, workspaceId: string, sessionId: string) =>
           this.options.getBrowserSession(workspaceRoot, workspaceId, sessionId),
         openBrowserPage: this.options.openBrowserPage,
@@ -937,6 +949,17 @@ export class ToolExecutionPipeline {
         }
       };
       const tool = getToolByName(execution.plan.toolName);
+      if (
+        isDynamicTool(execution.plan.toolName) &&
+        this.options.isDynamicToolActivated &&
+        !this.options.isDynamicToolActivated(session.id, execution.plan.toolName)
+      ) {
+        throw new ToolExecutionError(
+          `Dynamic MCP tool "${execution.plan.toolName}" is not activated in this session. Call ToolSearch first to activate it.`,
+          { code: "dynamic_tool_not_activated" }
+        );
+      }
+
       const validation = await tool.validateInput?.(execution.plan.input, executionContext);
       if (validation && validation.result === false) {
         throw new ToolExecutionError(validation.message, {
@@ -945,7 +968,7 @@ export class ToolExecutionPipeline {
         });
       }
 
-      const preHookDecision = await this.hookRegistry.runPreToolUse({
+      let preHookDecision = await this.hookRegistry.runPreToolUse({
         toolName: execution.plan.toolName,
         input: execution.plan.input,
         workspace,
@@ -953,6 +976,19 @@ export class ToolExecutionPipeline {
         accessPermission: executionContext.accessPermission,
         executionContext
       });
+      if (
+        preHookDecision.decision === "allow" &&
+        isDynamicTool(execution.plan.toolName) &&
+        (!tool.isReadOnly || tool.isDestructive) &&
+        !this.options.isDynamicToolAutoApproved?.(execution.plan.toolName)
+      ) {
+        preHookDecision = {
+          decision: "require_approval",
+          reason: `External MCP tool "${execution.plan.toolName}" may modify external state and is not marked autoApprove.`,
+          riskLevel: tool.isDestructive ? "high" : "medium",
+          category: "external_access"
+        };
+      }
       if (preHookDecision.decision === "deny") {
         throw new ToolExecutionError(preHookDecision.reason, {
           code: preHookDecision.code ?? "tool_blocked_by_policy"

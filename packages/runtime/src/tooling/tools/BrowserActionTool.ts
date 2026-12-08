@@ -36,7 +36,7 @@ export const BrowserActionTool = buildTool({
       },
       selector: {
         type: "string",
-        description: "CSS selector，某些动作必填。"
+        description: "目标元素 Ref ID（如 '@e1'）或 CSS selector，click/type/select/wait_for 必填。"
       },
       value: {
         type: "string",

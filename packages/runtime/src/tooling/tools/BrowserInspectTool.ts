@@ -10,8 +10,23 @@ function formatSummary(
   snapshot: Awaited<ReturnType<NonNullable<import("../types.ts").ToolExecutionContext["inspectBrowserPage"]>>>
 ): string {
   const interactables = snapshot.interactables
-    .slice(0, 12)
-    .map((item) => `- ${item.selector} (${item.tagName}) ${item.text}`.trim())
+    .slice(0, 30)
+    .map((item) => {
+      const attrs = [
+        item.type ? `type=${item.type}` : null,
+        item.role ? `role=${item.role}` : null,
+        item.placeholder ? `placeholder="${item.placeholder}"` : null,
+        item.value ? `value="${item.value}"` : null,
+        typeof item.checked === "boolean" ? `checked=${item.checked}` : null,
+        item.inViewport ? "in_viewport" : null,
+        item.disabled ? "disabled" : null
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const prefix = item.ref ? `${item.ref} ` : "";
+      const label = item.text ? `"${item.text}"` : "";
+      return `- ${prefix}<${item.tagName}> ${label} ${attrs ? `(${attrs})` : ""} [${item.selector}]`.trim();
+    })
     .join("\n");
 
   const networkList = (snapshot.networkRequests ?? [])

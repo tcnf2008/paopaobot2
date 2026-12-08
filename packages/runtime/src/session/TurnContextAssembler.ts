@@ -78,6 +78,7 @@ export type TurnContextAssemblerOptions = {
     loadedSections?: SkillSectionName[];
     loadedResourcePaths?: string[];
   }) => ActiveSkillSnapshot | null;
+  getActivatedDynamicTools?: (sessionId: string) => ReadonlySet<string>;
 };
 
 export type AssembleTurnPromptInput = {
@@ -211,6 +212,7 @@ export class TurnContextAssembler {
       compaction,
       agentDefinition: input.agentDefinition,
       customInstructions,
+      activatedDynamicToolNames: this.options.getActivatedDynamicTools?.(session.id),
       contextNotes: staticNotes,
       dynamicContextNotes: [
         ...dynamicNotes,

@@ -128,6 +128,12 @@ export type ToolExecutionContext = {
     command: string;
     cwd: string;
   }>;
+  searchDynamicTools?: (
+    workspaceRoot: string,
+    query: string,
+    maxResults?: number
+  ) => Promise<import("../mcp/types.ts").McpToolDescriptor[]>;
+  activateDynamicTools?: (sessionId: string, toolNames: string[]) => void;
   getBrowserSession?: (workspaceRoot: string, workspaceId: string, sessionId: string) => BrowserSessionSnapshot | null;
   openBrowserPage?: (input: {
     workspaceRoot: string;

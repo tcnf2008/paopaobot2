@@ -27,6 +27,7 @@ import { BrowserScreenshotTool } from "./tools/BrowserScreenshotTool.ts";
 import { AttachFileTool } from "./tools/AttachFileTool.ts";
 import { WebFetchTool } from "./tools/WebFetchTool.ts";
 import { WebSearchTool } from "./tools/WebSearchTool.ts";
+import { ToolSearchTool } from "./tools/ToolSearchTool.ts";
 import { WriteTool } from "./tools/WriteTool.ts";
 import type {
   ModelToolDefinition,
@@ -64,33 +65,66 @@ const runtimeTools = [
   BrowserInspectTool,
   BrowserActionTool,
   BrowserScreenshotTool,
-  AttachFileTool
+  AttachFileTool,
+  ToolSearchTool
 ] satisfies RuntimeToolAny[];
 
 const toolByName = new Map<ToolName, RuntimeToolAny>(
   runtimeTools.map((tool) => [tool.name, tool])
 );
 
+const dynamicToolByName = new Map<string, RuntimeToolAny>();
+
 const toolByCommand = new Map<string, RuntimeToolAny>(
   runtimeTools.flatMap((tool) => [tool.name, ...tool.aliases].map((name) => [name.toLowerCase(), tool] as const))
 );
 
-export function getRuntimeTools(): RuntimeToolAny[] {
-  return runtimeTools;
+export function registerDynamicTools(tools: readonly RuntimeToolAny[]): void {
+  for (const tool of tools) {
+    dynamicToolByName.set(tool.name, tool);
+  }
 }
 
-export function getModelToolDefinitions(allowedToolNames?: ReadonlySet<ToolName>): ModelToolDefinition[] {
-  return runtimeTools
+export function clearDynamicTools(): void {
+  dynamicToolByName.clear();
+}
+
+export function getRuntimeTools(): RuntimeToolAny[] {
+  return [...runtimeTools, ...dynamicToolByName.values()];
+}
+
+export function getModelToolDefinitions(
+  allowedToolNames?: ReadonlySet<ToolName>,
+  activatedDynamicToolNames?: ReadonlySet<string>
+): ModelToolDefinition[] {
+  const builtin = runtimeTools
     .filter((tool) => !allowedToolNames || allowedToolNames.has(tool.name))
     .map((tool) => ({
       name: tool.name,
       description: tool.description,
       input_schema: tool.inputSchema
     }));
+  if (!activatedDynamicToolNames || activatedDynamicToolNames.size === 0) {
+    return builtin;
+  }
+  const dynamic = [...activatedDynamicToolNames]
+    .map((name) => dynamicToolByName.get(name))
+    .filter((tool): tool is RuntimeToolAny => Boolean(tool))
+    .filter((tool) => !allowedToolNames || allowedToolNames.has(tool.name))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.inputSchema
+    }));
+  return [...builtin, ...dynamic];
+}
+
+export function isDynamicTool(toolName: ToolName): boolean {
+  return !toolByName.has(toolName) && dynamicToolByName.has(toolName);
 }
 
 export function getToolByName(toolName: ToolName): RuntimeToolAny {
-  const tool = toolByName.get(toolName);
+  const tool = toolByName.get(toolName) ?? dynamicToolByName.get(toolName);
   if (!tool) {
     throw new Error(`Unsupported tool: ${toolName}`);
   }

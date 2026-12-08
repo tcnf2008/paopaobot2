@@ -1,11 +1,16 @@
 export type BrowserSessionStatus = "idle" | "open" | "closed" | "error";
 
 export type BrowserInteractableElementSnapshot = {
+  ref?: string;
   selector: string;
   tagName: string;
   role: string | null;
   type: string | null;
   text: string;
+  placeholder?: string | null;
+  value?: string | null;
+  checked?: boolean | null;
+  inViewport?: boolean;
   href: string | null;
   disabled: boolean;
 };

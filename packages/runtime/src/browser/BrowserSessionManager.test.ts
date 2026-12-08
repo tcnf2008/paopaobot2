@@ -84,7 +84,9 @@ test("BrowserSessionManager opens, inspects, acts, and screenshots a live page",
 
       assert.equal(opened.title, "Browser Test");
       assert.ok(opened.url?.startsWith("http://127.0.0.1"));
-      assert.ok(opened.interactables.some((item) => item.selector.includes("#primary-button")));
+      const primaryButton = opened.interactables.find((item) => item.selector.includes("#primary-button"));
+      assert.ok(primaryButton, "Should find primary button");
+      assert.ok(primaryButton.ref?.startsWith("@e"), "Should assign @eN ref to interactable element");
 
       const typed = await manager.act({
         rootPath: workspaceRoot,
@@ -101,9 +103,9 @@ test("BrowserSessionManager opens, inspects, acts, and screenshots a live page",
         workspaceId: "ws_test",
         sessionId: "session_browser",
         action: "click",
-        selector: "#primary-button"
+        selector: primaryButton.ref!
       });
-      assert.equal(clicked.lastAction, "click #primary-button");
+      assert.equal(clicked.lastAction, `click ${primaryButton.ref}`);
 
       // 等待微任务与网络响应在浏览器中落地
       await new Promise((resolve) => setTimeout(resolve, 80));

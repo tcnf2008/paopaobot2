@@ -6,7 +6,7 @@ import type {
 } from "./skills.ts";
 import type { BrowserSessionSnapshot } from "./browser.ts";
 
-export type ToolName =
+export type BuiltinToolName =
   | "Read"
   | "Edit"
   | "Write"
@@ -31,8 +31,11 @@ export type ToolName =
   | "BrowserAction"
   | "BrowserScreenshot"
   | "AttachFile"
+  | "ToolSearch"
   | "WebFetch"
   | "WebSearch";
+
+export type ToolName = BuiltinToolName | (string & {});
 
 export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Read",
@@ -59,6 +62,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "BrowserAction",
   "BrowserScreenshot",
   "AttachFile",
+  "ToolSearch",
   "WebFetch",
   "WebSearch"
 ];
