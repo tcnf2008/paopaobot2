@@ -389,12 +389,36 @@ test("workspace memory v2 dream prompt keeps MEMORY.md as a thin index", () => {
   assert.match(prompt, /Do not preserve code facts that are obvious from the current repository state\./);
 });
 
-test("workspace memory v2 recall section requires ignore-memory and stale-memory handling", () => {
+test("workspace memory v2 recall section requires ignore-memory, stale-memory, and quiet write restraint", () => {
   const section = buildWorkspaceMemoryV2RecallSection();
 
   assert.match(section, /If the user says to ignore or not use memory, proceed as if workspace memory were empty\./);
   assert.match(section, /A memory may be stale\./);
-  assert.match(section, /trust the current evidence and update or remove the stale memory/i);
+  assert.match(section, /trust the current evidence and update or remove the stale memory only when the correction is durable/i);
+  assert.match(section, /Do not opportunistically call MemoryWrite during routine lookups/i);
+  assert.match(section, /move on silently without mentioning or explaining the failed memory write/i);
+});
+
+test("buildQueryTurnPrompt aligns MemoryWrite tool description with durability and restraint rules", () => {
+  const prompt = buildQueryTurnPrompt({
+    workspaceRoot: "/tmp/workspace",
+    accessPermission: "workspace_only",
+    iterationNo: 1,
+    session: {
+      kind: "primary",
+      title: "MemoryWrite tool guidance"
+    },
+    activeTask: null,
+    transcriptMessages: createTranscriptMessages(),
+    compaction: null,
+    contextNotes: []
+  });
+
+  const memoryWriteTool = prompt.tools.find((tool) => tool.name === "MemoryWrite");
+  assert.ok(memoryWriteTool, "MemoryWrite tool should be present");
+  assert.match(memoryWriteTool.description, /不要在普通问答、网页浏览或一次性查询任务中顺手调用 MemoryWrite/);
+  assert.match(memoryWriteTool.description, /时效性外部状态/);
+  assert.match(memoryWriteTool.description, /不要在给用户的回复里汇报写入失败/);
 });
 
 test("workspace project consolidation prompt uses v2 thin-index semantics", () => {

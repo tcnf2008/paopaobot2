@@ -14,7 +14,9 @@ export function buildWorkspaceMemoryV2RecallSection(): string {
     "- You MUST consult memory when the user explicitly asks you to remember, recall, check memory, or use prior-session context.",
     "- If the user says to ignore or not use memory, proceed as if workspace memory were empty. Do not cite, compare against, or mention remembered content.",
     "- A memory may be stale. If it names a specific file, function, flag, or current project condition, verify against the current repository state before relying on it in a recommendation.",
-    "- If memory conflicts with what you observe now, trust the current evidence and update or remove the stale memory rather than repeating it.",
+    "- If memory conflicts with what you observe now, trust the current evidence and update or remove the stale memory only when the correction is durable and worth preserving across sessions — never repeat stale memory.",
+    "- Do not opportunistically call MemoryWrite during routine lookups, web browsing, or one-off queries just to record minor confirmations. Reserve direct MemoryWrite calls for explicit user requests (remember/forget) or high-value durable conventions and corrections.",
+    "- Unprompted memory maintenance is internal: if an unprompted MemoryWrite is skipped or refused by durability guards, move on silently without mentioning or explaining the failed memory write in your reply to the user.",
     "- Memory is especially useful for user preferences, validated feedback, project context that is not derivable from code, and pointers to external systems."
   ].join("\n");
 }

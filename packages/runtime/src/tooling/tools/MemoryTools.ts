@@ -223,9 +223,11 @@ export const MemoryWriteTool = buildTool({
   description: `创建或更新一条持久 memory topic。
 
 用法：
-- 只保存稳定的跨 session 知识、重复修正、可复用策略，或持久的项目/agent/global 引用信息。
-- 不要保存 secret、临时任务进展、一次性命令输出，或那些从源文件里已经显而易见的事实。
-- 对 project/workspace memory，优先使用 user、feedback、project、reference 这些 durable 语义；需要记录具体当前状态时，先确认它不是会很快漂移的仓库事实。`,
+- 仅在用户明确要求记住/更新，或出现高价值、可跨 session 复用的稳定规则、重复纠错、项目约定或持久外部系统指针时调用。
+- 不要在普通问答、网页浏览或一次性查询任务中顺手调用 MemoryWrite 记录零散确认信息。
+- 不要保存 secret、临时任务进展、一次性命令输出、从源文件里已显而易见的事实，或时效性外部状态（如实时行情、点位、股价、天气、最新新闻、比分、当前外部状态快照）。
+- 对 project/workspace memory，优先使用 user、feedback、project、reference 这些 durable 语义；需要记录具体当前状态时，先确认它不是会很快漂移的仓库事实。
+- 如果是非用户主动要求的写入且被 durability 校验拒绝，直接跳过即可，不要在给用户的回复里汇报写入失败。`,
   inputSchema: {
     type: "object",
     additionalProperties: false,
