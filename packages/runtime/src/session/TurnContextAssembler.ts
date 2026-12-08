@@ -168,7 +168,13 @@ export class TurnContextAssembler {
       effectiveMemoryQuery,
       input.agentType
     );
-    const customInstructions = this.options.customInstructionsManager.loadInstructions();
+    const globalInstructions = this.options.customInstructionsManager.loadInstructions();
+    const workspaceRoots = workspace.folders?.length
+      ? workspace.folders.map((folder) => folder.path)
+      : [workspace.rootPath];
+    const projectInstructions =
+      this.options.customInstructionsManager.loadProjectInstructions?.(workspaceRoots) ?? null;
+    const customInstructions = [globalInstructions, projectInstructions].filter(Boolean).join("\n\n") || null;
 
     const { staticNotes, dynamicNotes } = this.buildContextNotes(
       session,
@@ -182,7 +188,11 @@ export class TurnContextAssembler {
         skillSelection.candidates,
         finalizedActiveSkills
       ),
-      this.buildActiveSkillContentNotes(workspace.rootPath, finalizedActiveSkills),
+      this.buildActiveSkillContentNotes(
+        workspace.rootPath,
+        finalizedActiveSkills,
+        normalizedTranscript.messages
+      ),
       finalizedActiveSkills,
       browserSession
     );
@@ -235,8 +245,16 @@ export class TurnContextAssembler {
   ): { staticNotes: string[]; dynamicNotes: string[] } {
     // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定
     const staticNotes: string[] = [...manifestNotes];
+    // 已稳定激活（full 级）的 Skill 内容放入静态前缀，避免每轮在缓存断点后全价重发
+    if (activeSkillContentNotes.length > 0) {
+      staticNotes.push(...activeSkillContentNotes);
+    }
     // 每轮可能动态变化的运行时状态放入尾部 dynamicContextNotes
     const dynamicNotes: string[] = [];
+
+    if (session.title) {
+      dynamicNotes.push(`Session title: ${session.title}.`);
+    }
 
     if (session.kind === "sidechain" && session.parentSessionId) {
       staticNotes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
@@ -279,10 +297,6 @@ export class TurnContextAssembler {
 
     if (skillDiscoveryNotes.length > 0) {
       dynamicNotes.push(...skillDiscoveryNotes);
-    }
-
-    if (activeSkillContentNotes.length > 0) {
-      dynamicNotes.push(...activeSkillContentNotes);
     }
 
     if (activeSkills.length > 0) {
@@ -546,14 +560,39 @@ export class TurnContextAssembler {
     ].join("\n\n")];
   }
 
+  private collectRecentlyLoadedSkillIds(messages: QueryProtocolMessage[]): Set<string> {
+    const loaded = new Set<string>();
+    // 检查最近 8 条工具结果（未被折叠成 <collapsed_tool_call> 的 SkillLoad 返回）
+    const recentMessages = messages.slice(-16);
+    for (const message of recentMessages) {
+      if (message.role !== "tool" || typeof message.content !== "string") {
+        continue;
+      }
+      if (message.content.includes("<collapsed_tool_call")) {
+        continue;
+      }
+      const match = message.content.match(/"skill_id"\s*:\s*"([^"]+)"/);
+      if (match?.[1] && message.content.includes("skill_md_content")) {
+        loaded.add(match[1]);
+      }
+    }
+    return loaded;
+  }
+
   private buildActiveSkillContentNotes(
     workspaceRoot: string,
-    activeSkills: ActiveSkillSnapshot[]
+    activeSkills: ActiveSkillSnapshot[],
+    normalizedMessages: QueryProtocolMessage[] = []
   ): string[] {
     const notes: string[] = [];
+    const recentlyLoadedInToolResult = this.collectRecentlyLoadedSkillIds(normalizedMessages);
 
     for (const skill of activeSkills) {
       if (skill.loadLevel !== "overview" && skill.loadLevel !== "full") {
+        continue;
+      }
+      if (skill.loadLevel === "full" && recentlyLoadedInToolResult.has(skill.skillId)) {
+        // SkillLoad 工具结果仍在最近活跃上下文中，跳过重复全量注入
         continue;
       }
       const content = this.options.loadSkill(workspaceRoot, {

@@ -17,6 +17,7 @@ type SubagentToolInput = {
   expected_output?: string;
   acceptance_criteria?: string[];
   reason?: string;
+  resume_session_id?: string;
 };
 
 const CONTEXT_MODES: SubagentContextMode[] = ["none", "summary", "recent", "fork"];
@@ -126,6 +127,10 @@ export const SubagentTool = buildTool({
       reason: {
         type: "string",
         description: "可选。为什么要委派这个子任务，而不是在主 session 里直接完成。"
+      },
+      resume_session_id: {
+        type: "string",
+        description: "可选。复用已存在的 sidechain session ID 继续追问或返工，而不是重新冷启动。"
       }
     },
     required: ["prompt"]
@@ -154,7 +159,8 @@ export const SubagentTool = buildTool({
       ),
       expected_output: coerceOptionalString(input.expected_output, "expected_output"),
       acceptance_criteria: normalizeStringArray(input.acceptance_criteria, "acceptance_criteria"),
-      reason: coerceOptionalString(input.reason, "reason")
+      reason: coerceOptionalString(input.reason, "reason"),
+      resume_session_id: coerceOptionalString(input.resume_session_id, "resume_session_id")
     };
   },
   getInputSummary(input): string {
@@ -192,7 +198,9 @@ export const SubagentTool = buildTool({
       executionMode: input.execution_mode,
       reason: input.reason,
       expectedOutput: input.expected_output,
-      acceptanceCriteria: input.acceptance_criteria
+      acceptanceCriteria: input.acceptance_criteria,
+      resumeSessionId: input.resume_session_id,
+      signal: context.signal
     });
 
     const task = context.taskStore?.getTask(context.workspace.id, sidechain.taskId);

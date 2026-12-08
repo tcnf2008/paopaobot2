@@ -56,6 +56,10 @@ type OpenAICompatibleChatCompletionResponse = {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+    };
+    prompt_cache_hit_tokens?: number;
   };
   error?: {
     message?: string;
@@ -84,6 +88,10 @@ type OpenAICompatibleChatCompletionChunk = {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+    };
+    prompt_cache_hit_tokens?: number;
   };
   error?: {
     message?: string;
@@ -136,6 +144,7 @@ export type OpenAIChatMessage =
   | {
       role: "assistant";
       content: string | null;
+      reasoning_content?: string;
       tool_calls?: Array<{
         id: string;
         type: "function";
@@ -154,8 +163,31 @@ export type OpenAIChatMessage =
 export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMessage[] {
   const result: OpenAIChatMessage[] = [];
   let seenNonSystem = false;
+  let pendingToolImages: Array<{ mimeType: string; dataBase64: string }> = [];
+
+  const flushPendingToolImages = () => {
+    if (pendingToolImages.length === 0) {
+      return;
+    }
+    result.push({
+      role: "user",
+      content: [
+        { type: "text", text: "[Attached tool screenshot/image for visual inspection]" },
+        ...pendingToolImages.map((image) => ({
+          type: "image_url" as const,
+          image_url: {
+            url: `data:${image.mimeType};base64,${image.dataBase64}`
+          }
+        }))
+      ]
+    });
+    pendingToolImages = [];
+  };
 
   for (const message of messages) {
+    if (message.role !== "tool") {
+      flushPendingToolImages();
+    }
     if (message.role === "user") {
       seenNonSystem = true;
       if (Array.isArray(message.content)) {
@@ -187,9 +219,16 @@ export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMe
 
     if (message.role === "assistant") {
       seenNonSystem = true;
+      const reasoningContent = message.thinking_blocks?.length
+        ? message.thinking_blocks
+            .map((block) => (block.type === "thinking" ? block.thinking : ""))
+            .filter(Boolean)
+            .join("\n")
+        : "";
       result.push({
         role: "assistant",
         content: message.content,
+        ...(reasoningContent && message.tool_calls?.length ? { reasoning_content: reasoningContent } : {}),
         tool_calls: message.tool_calls
       });
       continue;
@@ -202,6 +241,9 @@ export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMe
         tool_call_id: message.tool_call_id,
         content: message.content
       });
+      if (message.images && message.images.length > 0) {
+        pendingToolImages.push(...message.images);
+      }
       continue;
     }
 
@@ -235,6 +277,7 @@ export function toOpenAIMessages(messages: QueryProtocolMessage[]): OpenAIChatMe
     });
   }
 
+  flushPendingToolImages();
   return result;
 }
 
@@ -773,9 +816,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   ): QueryTurnStreamEvent[] {
     const events: QueryTurnStreamEvent[] = [];
     if (chunk.usage && typeof chunk.usage.prompt_tokens === "number") {
+      const cachedTokens =
+        chunk.usage.prompt_tokens_details?.cached_tokens ??
+        chunk.usage.prompt_cache_hit_tokens;
       aggregation.usage = {
         inputTokens: chunk.usage.prompt_tokens,
-        outputTokens: chunk.usage.completion_tokens
+        outputTokens: chunk.usage.completion_tokens,
+        ...(typeof cachedTokens === "number" ? { cacheReadInputTokens: cachedTokens } : {})
       };
     }
     const choice = chunk.choices?.[0];
@@ -851,8 +898,12 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         toolCall.type = toolCallDelta.type;
       }
       if (toolCallDelta.function?.name) {
-        toolCall.function.name += toolCallDelta.function.name;
-        toolCallBlock.toolName += toolCallDelta.function.name;
+        const nameChunk = toolCallDelta.function.name;
+        // 部分兼容网关会在后续 chunk 重复下发完整函数名，防止拼成 ReadRead
+        if (toolCall.function.name !== nameChunk) {
+          toolCall.function.name += nameChunk;
+          toolCallBlock.toolName += nameChunk;
+        }
       }
       if (toolCallDelta.function?.arguments) {
         toolCall.function.arguments += toolCallDelta.function.arguments;
@@ -879,59 +930,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     return events;
   }
 
-  private isToolCallBlockComplete(
-    block: Extract<QueryTurnBlock, { type: "tool_call" }>
-  ): boolean {
-    if (!block.toolName.trim() || !block.argumentsJson.trim()) {
-      return false;
-    }
-
-    try {
-      JSON.parse(block.argumentsJson);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private getLatestReadyToolCallIndex(aggregation: StreamAggregation): number | null {
-    const lastBlock = aggregation.blocks.at(-1);
-    if (!lastBlock || lastBlock.type !== "tool_call") {
-      return null;
-    }
-
-    return this.isToolCallBlockComplete(lastBlock) ? lastBlock.toolCallIndex : null;
-  }
-
-  private detectToolCallCompletionBoundary(
-    aggregation: StreamAggregation,
-    chunk: OpenAICompatibleChatCompletionChunk
-  ): number | null {
-    const readyToolCallIndex = this.getLatestReadyToolCallIndex(aggregation);
-    if (readyToolCallIndex === null) {
-      return null;
-    }
-
-    const choice = chunk.choices?.[0];
-    if (!choice) {
-      return null;
-    }
-
-    if (choice.finish_reason) {
-      return readyToolCallIndex;
-    }
-
-    const delta = choice.delta;
-    if (!delta) {
-      return null;
-    }
-
-    if (delta.content) {
-      return readyToolCallIndex;
-    }
-
-    return null;
-  }
+  private static readonly endpointsWithoutStreamOptions = new Set<string>();
 
   private async *streamChatCompletion(
     payload: ChatCompletionRequestPayload,
@@ -943,11 +942,15 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     const signal = logContext.signal
       ? AbortSignal.any([idleTimeout.signal, logContext.signal])
       : idleTimeout.signal;
-    const requestBodyJson = JSON.stringify({
-      ...payload,
-      stream: true
-    });
     const requestUrl = buildChatCompletionsUrl(this.config.baseUrl);
+    const includeStreamOptions = !OpenAICompatibleAgentTurnProvider.endpointsWithoutStreamOptions.has(requestUrl);
+    const buildBody = (withStreamOptions: boolean) =>
+      JSON.stringify({
+        ...payload,
+        stream: true,
+        ...(withStreamOptions ? { stream_options: { include_usage: true } } : {})
+      });
+    let requestBodyJson = buildBody(includeStreamOptions);
     aggregation.transportRequestBodyJson = requestBodyJson;
     this.logTransportRequest({
       requestId,
@@ -968,6 +971,37 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         body: requestBodyJson,
         signal
       });
+      if (!response.ok && response.status === 400 && includeStreamOptions) {
+        const errorText = await response.text();
+        if (/stream_options|include_usage|unknown|unrecognized/i.test(errorText)) {
+          OpenAICompatibleAgentTurnProvider.endpointsWithoutStreamOptions.add(requestUrl);
+          requestBodyJson = buildBody(false);
+          aggregation.transportRequestBodyJson = requestBodyJson;
+          response = await fetch(requestUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${this.config.apiKey}`
+            },
+            body: requestBodyJson,
+            signal
+          });
+        } else {
+          aggregation.transportResponseStatus = response.status;
+          aggregation.transportResponseBodyText = errorText;
+          let parsed: OpenAICompatibleChatCompletionResponse | null = null;
+          try {
+            parsed = JSON.parse(errorText) as OpenAICompatibleChatCompletionResponse;
+          } catch {
+            parsed = null;
+          }
+          throw createModelRequestError({
+            statusCode: response.status,
+            errorCode: parsed?.error?.code ?? parsed?.error?.type ?? null,
+            message: parsed?.error?.message || `Model request failed with status ${response.status}.`
+          });
+        }
+      }
     } catch (error) {
       idleTimeout.dispose();
       this.rethrowStreamAbortReason(signal, error);
@@ -1109,20 +1143,27 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       if (trailing.startsWith("data:")) {
         const data = trailing.slice(5).trim();
         if (data && data !== "[DONE]") {
-          const parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
-          if (parsedChunk.error?.message) {
-            throw createModelRequestError({
-              errorCode: parsedChunk.error.code ?? parsedChunk.error.type ?? null,
-              message: parsedChunk.error.message
-            });
+          let parsedChunk: OpenAICompatibleChatCompletionChunk | null = null;
+          try {
+            parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
+          } catch (error) {
+            this.logger?.warn({ err: error, data }, "Failed to parse trailing SSE chunk");
           }
-          const events = this.collectChunkEvents(aggregation, parsedChunk);
-          if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
-            aggregation.interruptedForSimulatedToolCallText = true;
-            return aggregation;
-          }
-          for (const event of events) {
-            yield event;
+          if (parsedChunk) {
+            if (parsedChunk.error?.message) {
+              throw createModelRequestError({
+                errorCode: parsedChunk.error.code ?? parsedChunk.error.type ?? null,
+                message: parsedChunk.error.message
+              });
+            }
+            const events = this.collectChunkEvents(aggregation, parsedChunk);
+            if (this.shouldInterruptForSimulatedToolCallText(aggregation)) {
+              aggregation.interruptedForSimulatedToolCallText = true;
+              return aggregation;
+            }
+            for (const event of events) {
+              yield event;
+            }
           }
         }
       }
@@ -1184,9 +1225,13 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     aggregation.assistantText = firstChoice?.message?.content ?? "";
     aggregation.finishReason = firstChoice?.finish_reason ?? null;
     if (completion.parsed.usage && typeof completion.parsed.usage.prompt_tokens === "number") {
+      const cachedTokens =
+        completion.parsed.usage.prompt_tokens_details?.cached_tokens ??
+        completion.parsed.usage.prompt_cache_hit_tokens;
       aggregation.usage = {
         inputTokens: completion.parsed.usage.prompt_tokens,
-        outputTokens: completion.parsed.usage.completion_tokens
+        outputTokens: completion.parsed.usage.completion_tokens,
+        ...(typeof cachedTokens === "number" ? { cacheReadInputTokens: cachedTokens } : {})
       };
     }
     if (aggregation.thoughtText) {

@@ -4,6 +4,7 @@ import fsSync from "node:fs";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
+import { getSyncedEnvironment } from "../shellEnvironment.ts";
 import {
   coerceOptionalBoolean,
   coerceOptionalInteger,
@@ -76,6 +77,25 @@ async function grepWithFallback(
   const outputLines: string[] = [];
 
   for (const filePath of candidateFiles) {
+    try {
+      const stat = await fs.stat(filePath);
+      if (stat.size > 2 * 1024 * 1024) {
+        continue;
+      }
+      const fd = await fs.open(filePath, "r");
+      try {
+        const sample = Buffer.alloc(Math.min(1024, stat.size));
+        const { bytesRead } = await fd.read(sample, 0, sample.length, 0);
+        if (sample.subarray(0, bytesRead).includes(0)) {
+          continue;
+        }
+      } finally {
+        await fd.close();
+      }
+    } catch {
+      continue;
+    }
+
     const text = await fs.readFile(filePath, "utf8");
 
     if (input.multiline) {
@@ -485,13 +505,15 @@ export const GrepTool = buildTool({
     if (input.multiline) {
       args.push("--multiline");
     }
-    args.push(input.pattern, ...searchTargets);
+    args.push("--", input.pattern, ...searchTargets);
 
     let stdout = "";
 
     try {
       const result = await execFileAsync("rg", args, {
         cwd: primaryTarget,
+        env: getSyncedEnvironment(),
+        signal: context.signal,
         maxBuffer: 8 * 1024 * 1024
       });
       stdout = result.stdout;
@@ -523,7 +545,16 @@ export const GrepTool = buildTool({
     const outputText = slicedLines.join("\n");
     const filenames =
       outputMode === "content"
-        ? Array.from(new Set(slicedLines.map((line) => line.split(":")[0]).filter(Boolean)))
+        ? Array.from(
+            new Set(
+              slicedLines
+                .map((line) => {
+                  const match = line.match(/^(.+?):\d+(?::|-)/);
+                  return match?.[1] ?? line.split(":")[0];
+                })
+                .filter(Boolean)
+            )
+          )
         : slicedLines;
 
     return {

@@ -18,6 +18,7 @@ export type AgentDefinition = {
   systemPrompt: string;
   tools: ToolName[];
   memoryScope: "project" | "agent";
+  modelTier?: "primary" | "fast";
   maxTurns?: number;
   defaultContextMode?: SubagentContextMode;
   defaultExecutionMode?: SubagentExecutionMode;
@@ -47,7 +48,8 @@ const MEMORY_EXTRACTION_TOOLS: ToolName[] = [
   "Grep",
   "Glob",
   "Write",
-  "Edit"
+  "Edit",
+  "MemoryWrite"
 ];
 
 const EDITING_TOOLS: ToolName[] = [
@@ -121,6 +123,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
     ].join("\n"),
     tools: EDITING_TOOLS,
     memoryScope: "agent",
+    maxTurns: 40,
     defaultContextMode: "summary",
     defaultExecutionMode: "sync",
     handoffStyle: "summary",
@@ -133,6 +136,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
   },
   "memory-extractor": {
     agentType: "memory-extractor",
+    modelTier: "fast",
     whenToUse:
       "适合在会话结束后抽取 project / agent 级 durable memory。它只负责把可复用的长期信息写入 memory，不负责普通功能实现。",
     systemPrompt: [
@@ -141,8 +145,8 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
       "严格遵守用户 prompt 中给出的 memory taxonomy、anti-save rules、save format 和 index rules。对 project/workspace memory，用户 prompt 比这里更具体时，以用户 prompt 为准。",
       "只保存跨 session 仍然有价值的内容；不要保存临时进展、一次性命令输出、短期错误、secret 或显而易见的源码事实。",
       "优先检查现有 memory，再决定是 create、update、delete 还是不写。",
-      "使用 Read / Grep / Glob 先检查现有 memory，再使用 Write / Edit 写入 memory 目录里的 topic 文件和 MEMORY.md 索引。",
-      "不要调用 MemoryWrite 或 MemoryConsolidate。",
+      "使用 Read / Grep / Glob 先检查现有 memory，再优先使用 MemoryWrite（或 Write / Edit）写入 memory 目录里的 topic 文件和 MEMORY.md 索引。",
+      "不要调用 MemoryConsolidate。",
       "输出要简短，重点是确认你写了哪些 topic，或者明确说明 no-op。"
     ].join("\n"),
     tools: MEMORY_EXTRACTION_TOOLS,
@@ -160,6 +164,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
   },
   explorer: {
     agentType: "explorer",
+    modelTier: "fast",
     whenToUse:
       "适合只读调查、代码库探索、架构理解，以及需要广泛搜索文件、符号或配置模式的问题。",
     systemPrompt: [
@@ -174,6 +179,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
     defaultContextMode: "summary",
     defaultExecutionMode: "sync",
     readOnly: true,
+    maxTurns: 20,
     handoffStyle: "summary",
     outputContract: [
       "按主题分组的关键发现",
@@ -194,6 +200,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
     ].join("\n"),
     tools: EDITING_TOOLS,
     memoryScope: "agent",
+    maxTurns: 40,
     defaultContextMode: "recent",
     defaultExecutionMode: "sync",
     handoffStyle: "summary",
@@ -219,6 +226,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
     defaultContextMode: "summary",
     defaultExecutionMode: "sync",
     readOnly: true,
+    maxTurns: 15,
     handoffStyle: "plan",
     outputContract: [
       "推荐方案与取舍理由",
@@ -242,6 +250,7 @@ const AGENTS: Record<AgentType, AgentDefinition> = {
     defaultContextMode: "recent",
     defaultExecutionMode: "sync",
     readOnly: true,
+    maxTurns: 20,
     handoffStyle: "verification",
     outputContract: [
       "明确的验证结论：通过 / 失败 / 部分验证",

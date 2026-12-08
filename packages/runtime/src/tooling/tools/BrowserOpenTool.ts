@@ -1,5 +1,6 @@
 import { buildTool } from "../buildTool.ts";
 import { coerceRequiredString } from "../common.ts";
+import { assertSafePublicHttpUrl } from "../../security/PermissionPolicyEngine.ts";
 
 type BrowserOpenInput = {
   url: string;
@@ -39,8 +40,10 @@ export const BrowserOpenTool = buildTool({
     return null;
   },
   normalizeInput(input): BrowserOpenInput {
+    const rawUrl = coerceRequiredString(input.url, "url");
+    assertSafePublicHttpUrl(rawUrl, { allowLoopback: true });
     return {
-      url: coerceRequiredString(input.url, "url")
+      url: rawUrl
     };
   },
   getInputSummary(input) {

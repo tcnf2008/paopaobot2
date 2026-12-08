@@ -26,6 +26,7 @@ import {
   readContextBudgetSettings,
   type ContextBudgetSettings
 } from "../session/tokenBudget.ts";
+import { classifyModelError } from "./errors.ts";
 import type { Logger } from "pino";
 
 export type ModelGatewayOptions = {
@@ -37,6 +38,7 @@ export type ModelGatewayOptions = {
 
 export type ModelInvocationTarget = {
   modelId?: string | null;
+  modelTier?: "primary" | "fast";
   thinkingEffort?: ThinkingEffort | null;
   disableThinking?: boolean;
 };
@@ -137,6 +139,7 @@ export class ModelGateway {
   }): Promise<string | null> {
     const target: ModelInvocationTarget = {
       disableThinking: true,
+      modelTier: input.modelTarget?.modelTier ?? "fast",
       ...input.modelTarget
     };
     const provider = this.getTextProvider(target);
@@ -144,7 +147,34 @@ export class ModelGateway {
       return null;
     }
 
-    return provider.generateText(input);
+    const maxRetries = 2;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await provider.generateText(input);
+      } catch (error) {
+        if (input.signal?.aborted) {
+          throw error;
+        }
+        const classified = classifyModelError(error);
+        if (!classified.isRetryable || attempt >= maxRetries) {
+          throw error;
+        }
+        attempt += 1;
+        const baseMs = 1_200 * Math.pow(2, attempt - 1);
+        const jitterMs = Math.floor(Math.random() * 500);
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, baseMs + jitterMs);
+          if (input.signal) {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(input.signal?.reason ?? new Error("Aborted"));
+            };
+            input.signal.addEventListener("abort", onAbort, { once: true });
+          }
+        });
+      }
+    }
   }
 
   private resolveAppSettings(): AppSettings | null {
@@ -154,8 +184,13 @@ export class ModelGateway {
   private resolveInvocation(target?: ModelInvocationTarget): ResolvedInvocation {
     const appSettings = this.resolveAppSettings();
     if (appSettings) {
+      const effectiveModelId =
+        target?.modelId ??
+        (target?.modelTier === "fast" && appSettings.fastModelId
+          ? appSettings.fastModelId
+          : null);
       const resolved = resolveEffectiveModelForSession(appSettings, {
-        modelId: target?.modelId ?? null,
+        modelId: effectiveModelId,
         thinkingEffort: target?.thinkingEffort ?? null
       });
       if (resolved) {

@@ -216,19 +216,30 @@ export const ReadTool = buildTool({
 
     const ext = path.extname(input.file_path).toLowerCase();
 
-    // 图片文件保护：避免以纯文本读取二进制图片导致乱码
+    // 图片文件：返回图片元数据，并在体积 <= 5MB 时附带 image_attachment 供模型多模态视觉检查
     if (IMAGE_EXTENSIONS.has(ext)) {
       const sizeKb = (stat.size / 1024).toFixed(1);
-      const rawOutputText = `[Image file: ${input.file_path} (${sizeKb} KB, ${ext.slice(1).toUpperCase()})]\nNotice: Binary image file cannot be rendered as text code. Use Browser tools if you need to inspect page UI or browser renders, or AttachFile if you want to deliver this image to the user.`;
+      const mimeType = `image/${ext === ".jpg" ? "jpeg" : ext.slice(1)}`;
+      const canAttachForVision = stat.size > 0 && stat.size <= 5 * 1024 * 1024;
+      const rawOutputText = `[Image file: ${input.file_path} (${sizeKb} KB, ${ext.slice(1).toUpperCase()})]\n${canAttachForVision ? "Image attached for visual inspection." : "Image is too large (>5MB) for inline vision inspection."}`;
       return {
         rawOutputText,
         preview: truncatePreview(rawOutputText),
-        mimeType: `image/${ext === ".jpg" ? "jpeg" : ext.slice(1)}`,
+        mimeType,
         llmContent: {
           type: "image_info",
           file_path: input.file_path,
           size_bytes: stat.size,
-          format: ext.slice(1)
+          format: ext.slice(1),
+          ...(canAttachForVision
+            ? {
+                image_attachment: {
+                  mimeType,
+                  filePath: input.file_path,
+                  sizeBytes: stat.size
+                }
+              }
+            : {})
         }
       };
     }
@@ -286,6 +297,8 @@ export const ReadTool = buildTool({
       totalLineCount: allLines.length
     });
 
+    let returnedLineCount = formattedWithLineNumbers.split(/\r?\n/).length;
+
     if (formattedWithLineNumbers.length > MAX_READ_CHARS) {
       // The model cannot see past this many chars in one tool result, but the
       // read still logically covered the whole file (is_full_file stays true);
@@ -294,10 +307,10 @@ export const ReadTool = buildTool({
       isTruncated = true;
       const lastNewline = formattedWithLineNumbers.lastIndexOf("\n", MAX_READ_CHARS);
       const cutIndex = lastNewline > MAX_READ_CHARS * 0.8 ? lastNewline : MAX_READ_CHARS;
-      rawOutputText = formattedWithLineNumbers.slice(0, cutIndex) + `\n\n[WARNING: Content truncated at ${cutIndex.toLocaleString()} characters. The file is larger than 50,000 characters. To view subsequent content, you can use search (Grep) tools or run shell/bash scripts/commands to sample or read specific parts of the file.]`;
+      const slicedContent = formattedWithLineNumbers.slice(0, cutIndex);
+      returnedLineCount = slicedContent.split(/\r?\n/).length;
+      rawOutputText = slicedContent + `\n\n[WARNING: Content truncated at ${cutIndex.toLocaleString()} characters. The file is larger than 50,000 characters. To view subsequent content, you can use search (Grep) tools or run shell/bash scripts/commands to sample or read specific parts of the file.]`;
     }
-
-    const returnedLines = rawOutputText.split(/\r?\n/);
 
     return {
       rawOutputText,
@@ -309,7 +322,7 @@ export const ReadTool = buildTool({
           file_path: input.file_path,
           content: rawOutputText,
           content_sha: contentSha,
-          num_lines: returnedLines.length,
+          num_lines: returnedLineCount,
           start_line: startLine,
           total_lines: allLines.length,
           read_mode: finalReadMode,

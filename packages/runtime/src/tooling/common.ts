@@ -142,6 +142,33 @@ export function splitLeadingCommand(prompt: string): { commandName: string; args
   };
 }
 
+function resolveCanonicalPath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync.native ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+  } catch {
+    // 目标文件尚未创建时，向上查找最近已存在的父目录做 realpath 解析
+    const missingSegments: string[] = [];
+    let current = resolved;
+    while (true) {
+      const parent = path.dirname(current);
+      missingSegments.unshift(path.basename(current));
+      if (parent === current) {
+        return resolved;
+      }
+      current = parent;
+      try {
+        const realParent = fs.realpathSync.native
+          ? fs.realpathSync.native(current)
+          : fs.realpathSync(current);
+        return path.join(realParent, ...missingSegments);
+      } catch {
+        // 继续向上查找
+      }
+    }
+  }
+}
+
 export function ensurePathInsideWorkspace(
   workspaceRoot: string,
   targetPath: string,
@@ -159,12 +186,13 @@ export function ensurePathInsideWorkspace(
     return resolved;
   }
 
+  const canonicalTarget = resolveCanonicalPath(resolved);
   const allowedRoots = [...new Set([
-    path.resolve(workspaceRoot),
-    ...(options.allowedRoots ?? []).map((root) => path.resolve(root))
+    resolveCanonicalPath(workspaceRoot),
+    ...(options.allowedRoots ?? []).map((root) => resolveCanonicalPath(root))
   ])];
   const isAllowed = allowedRoots.some((root) => {
-    const relative = path.relative(root, resolved);
+    const relative = path.relative(root, canonicalTarget);
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
   });
 
@@ -372,14 +400,42 @@ export function findLatestReadSnapshot(
 
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (
-      message.kind !== "tool_result" ||
-      getTranscriptToolName(message) !== "Read"
-    ) {
+    if (message.kind !== "tool_result") {
       continue;
     }
 
+    const toolName = getTranscriptToolName(message);
     const llmContent = getTranscriptMessageMetadata(message)?.llmContent;
+
+    // 同步识别 Edit / Write 写入后返回的最新 content_sha，避免连续两次 Edit 同一文件被误判过期
+    if ((toolName === "Edit" || toolName === "Write") && llmContent && typeof llmContent === "object") {
+      const writeRecord = llmContent as Record<string, unknown>;
+      if (writeRecord.file_path === filePath && typeof writeRecord.content_sha === "string") {
+        const syntheticPayload: ReadFilePayload = {
+          file_path: filePath,
+          content_sha: writeRecord.content_sha,
+          is_full_file: true,
+          read_mode: "full_file"
+        };
+        if (accept && !accept(syntheticPayload, { startLine: 0, numLines: 0, totalLines: 0, isFullFile: true })) {
+          continue;
+        }
+        return {
+          content: "",
+          contentSha: writeRecord.content_sha,
+          numLines: 0,
+          startLine: 0,
+          totalLines: 0,
+          readMode: "full_file",
+          readAt: message.createdAt
+        };
+      }
+      continue;
+    }
+
+    if (toolName !== "Read") {
+      continue;
+    }
     const readFile =
       llmContent && typeof llmContent === "object"
         ? (llmContent as Record<string, unknown>).file

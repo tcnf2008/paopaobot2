@@ -33,6 +33,8 @@ import { repairTranscriptForRuntime } from "./transcriptProtocol.ts";
 import type { ToolCallRecovery, QueryTurnTrace } from "../model/types.ts";
 import { truncatePreview } from "../tooling/common.ts";
 import { estimateTextTokens } from "./tokenBudget.ts";
+import { LifecycleHookRegistry } from "../hooks/LifecycleHookRegistry.ts";
+import { evaluateToolPermissionPolicy } from "../security/PermissionPolicyEngine.ts";
 
 export const DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS = 3_000;
 export const DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS = 12_000;
@@ -190,7 +192,7 @@ export function applyToolResultBudget(input: {
   const totalLines = input.rawOutputText.split("\n").length;
   const head = headChars > 0 ? sliceLineBoundaryHead(input.rawOutputText, headChars) : "";
   const tail = tailChars > 0 ? sliceLineBoundaryTail(input.rawOutputText, tailChars) : "";
-  const notice = `\n\n... [工具输出超出即时预算（共 ${totalLines} 行 / 约 ${estimatedTokens} tokens / ${originalChars} 字符），已自动截断。完整输出已保存至：${persisted.storageUri}。若需查阅中间具体日志，可使用 Read 工具指定 offset（起始行号，从 1 开始）和 limit（读取行数）读取该文件] ...\n\n`;
+  const notice = `\n\n... [工具输出超出即时预算（共 ${totalLines} 行 / 约 ${estimatedTokens} tokens / ${originalChars} 字符），已自动截断。完整输出已保存至：${persisted.storageUri}。若需查阅中间具体日志，优先用 Grep 定位关键行，或使用 Read 工具指定 offset（0-based 起始行号，如 0）和 limit（读取行数）分段读取] ...\n\n`;
   const outputText = `${head}${notice}${tail}`;
 
   return {
@@ -378,6 +380,18 @@ function buildToolErrorLlmContent(error: unknown): Record<string, unknown> | nul
 type ToolExecutionPipelineOptions = {
   logger: Logger;
   getAppSettings: () => AppSettings;
+  hookRegistry?: LifecycleHookRegistry;
+  requestToolApproval?: (input: {
+    workspaceId: string;
+    sessionId: string;
+    toolCallId: string;
+    toolName: string;
+    reason: string;
+    riskLevel: "medium" | "high";
+    category: string;
+    inputSummary: string;
+    signal?: AbortSignal;
+  }) => Promise<"approve_once" | "approve_session" | "deny">;
   sessionStore: SessionStore;
   transcriptStore: TranscriptStore;
   taskStore: TaskStore;
@@ -505,6 +519,8 @@ type ToolExecutionPipelineOptions = {
     reason?: string;
     expectedOutput?: string;
     acceptanceCriteria?: string[];
+    resumeSessionId?: string;
+    signal?: AbortSignal;
     metadata?: {
       memoryExtraction?: {
         sourceSessionId: string;
@@ -524,9 +540,15 @@ type ToolExecutionPipelineOptions = {
 
 export class ToolExecutionPipeline {
   private readonly options: ToolExecutionPipelineOptions;
+  private readonly hookRegistry: LifecycleHookRegistry;
+  private readonly sessionApprovedCategories = new Map<string, Set<string>>();
 
   constructor(options: ToolExecutionPipelineOptions) {
     this.options = options;
+    this.hookRegistry = options.hookRegistry ?? new LifecycleHookRegistry();
+    this.hookRegistry.registerPreToolUse(({ toolName, input }) =>
+      evaluateToolPermissionPolicy({ toolName, toolInput: input })
+    );
   }
 
   private buildRecoveryInputSummary(recovery: ToolCallRecovery): string {
@@ -690,11 +712,13 @@ export class ToolExecutionPipeline {
 
   private getToolUseNarration(execution: QueryLoopToolExecution): string {
     const assistantText = execution.assistantText?.trim() ?? "";
-    if (!assistantText || assistantText.length > 400) {
+    if (!assistantText) {
       return "";
     }
 
-    return sanitizeAssistantTextForDisplay(assistantText, true) ?? "";
+    const boundedText =
+      assistantText.length > 1_000 ? `${assistantText.slice(0, 997).trimEnd()}...` : assistantText;
+    return sanitizeAssistantTextForDisplay(boundedText, true) ?? "";
   }
 
   repairTranscript(workspace: WorkspaceSnapshot, sessionId: string) {
@@ -821,22 +845,7 @@ export class ToolExecutionPipeline {
         : getDefaultToolTimeoutMs(execution.plan.toolName);
     const timeoutController = new AbortController();
     let timedOut = false;
-    const timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      timeoutController.abort(
-        new ToolExecutionError(
-          `Tool ${execution.plan.toolName} timed out after ${timeoutMs}ms.`,
-          {
-            code: "tool_timeout",
-            llmContent: {
-              timeout_ms: timeoutMs,
-              tool_name: execution.plan.toolName
-            }
-          }
-        )
-      );
-    }, timeoutMs);
-    timeoutTimer.unref?.();
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
     const effectiveSignal = signal
       ? AbortSignal.any([signal, timeoutController.signal])
@@ -936,6 +945,76 @@ export class ToolExecutionPipeline {
         });
       }
 
+      const preHookDecision = await this.hookRegistry.runPreToolUse({
+        toolName: execution.plan.toolName,
+        input: execution.plan.input,
+        workspace,
+        session,
+        accessPermission: executionContext.accessPermission,
+        executionContext
+      });
+      if (preHookDecision.decision === "deny") {
+        throw new ToolExecutionError(preHookDecision.reason, {
+          code: preHookDecision.code ?? "tool_blocked_by_policy"
+        });
+      }
+      if (preHookDecision.decision === "allow" && preHookDecision.updatedInput) {
+        execution.plan.input = preHookDecision.updatedInput;
+      }
+      if (preHookDecision.decision === "require_approval") {
+        const sessionApproved = this.sessionApprovedCategories.get(session.id);
+        const alreadyApprovedForSession = sessionApproved?.has(preHookDecision.category) ?? false;
+        if (!alreadyApprovedForSession) {
+          if (!this.options.requestToolApproval) {
+            throw new ToolExecutionError(
+              `Operation requires explicit user approval (${preHookDecision.reason}), but no interactive approval handler is attached.`,
+              { code: "tool_approval_required" }
+            );
+          }
+          const approval = await this.options.requestToolApproval({
+            workspaceId: workspace.id,
+            sessionId: session.id,
+            toolCallId: execution.toolCallId,
+            toolName: execution.plan.toolName,
+            reason: preHookDecision.reason,
+            riskLevel: preHookDecision.riskLevel,
+            category: preHookDecision.category,
+            inputSummary: execution.plan.inputSummary,
+            signal
+          });
+          signal?.throwIfAborted();
+          if (approval === "deny") {
+            throw new ToolExecutionError(
+              `User denied tool execution: ${preHookDecision.reason}`,
+              { code: "tool_denied_by_user" }
+            );
+          }
+          if (approval === "approve_session") {
+            const set = sessionApproved ?? new Set<string>();
+            set.add(preHookDecision.category);
+            this.sessionApprovedCategories.set(session.id, set);
+          }
+        }
+      }
+
+      // 将工具执行超时计时器延后到审批完成之后再启动，避免等待用户确认消耗工具超时预算
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort(
+          new ToolExecutionError(
+            `Tool ${execution.plan.toolName} timed out after ${timeoutMs}ms.`,
+            {
+              code: "tool_timeout",
+              llmContent: {
+                timeout_ms: timeoutMs,
+                tool_name: execution.plan.toolName
+              }
+            }
+          )
+        );
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+
       this.options.logger.info(
         {
           sessionId: session.id,
@@ -984,6 +1063,15 @@ export class ToolExecutionPipeline {
         }
       }
       signal?.throwIfAborted();
+      const durationMs = Date.now() - startedAt;
+      await this.hookRegistry.runPostToolUse({
+        toolName: execution.plan.toolName,
+        input: execution.plan.input,
+        workspace,
+        session,
+        result,
+        durationMs
+      });
       let persisted = this.persistToolResultIfNeeded(
         workspace,
         session,
@@ -1038,7 +1126,9 @@ export class ToolExecutionPipeline {
         durationMs: Date.now() - startedAt
       };
     } finally {
-      clearTimeout(timeoutTimer);
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import path from "node:path";
 import { buildTool } from "../buildTool.ts";
+import { getSyncedEnvironment } from "../shellEnvironment.ts";
 import {
   coerceOptionalInteger,
   coerceOptionalString,
@@ -114,6 +115,8 @@ export const GlobTool = buildTool({
       try {
         const result = await execFileAsync("rg", args, {
           cwd: root,
+          env: getSyncedEnvironment(),
+          signal: context.signal,
           maxBuffer: 8 * 1024 * 1024
         });
 
@@ -145,6 +148,8 @@ export const GlobTool = buildTool({
       llmContent: {
         files: filePaths,
         count: filePaths.length,
+        total_count: allLines.length,
+        truncated: offset + filePaths.length < allLines.length,
         applied_limit: headLimit,
         applied_offset: offset
       }

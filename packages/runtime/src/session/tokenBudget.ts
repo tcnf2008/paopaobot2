@@ -108,9 +108,14 @@ export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage
     }
     case "tool":
       return estimateTextTokens(message.content) + estimateTextTokens(message.tool_call_id) + 12;
-    case "assistant":
+    case "assistant": {
+      const thinkingTokens = (message.thinking_blocks ?? []).reduce(
+        (sum, block) => sum + estimateTextTokens(block.type === "thinking" ? block.thinking : block.data) + 4,
+        0
+      );
       return (
         estimateTextTokens(message.content ?? "") +
+        thinkingTokens +
         (message.tool_calls ?? []).reduce(
           (sum, toolCall) =>
             sum +
@@ -122,6 +127,7 @@ export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage
         ) +
         8
       );
+    }
   }
 }
 

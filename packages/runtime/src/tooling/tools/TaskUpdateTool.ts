@@ -288,7 +288,7 @@ export const TaskUpdateTool = buildTool({
       resolution: normalizeResolution(input.resolution)
     };
   },
-  validateInput(input) {
+  validateInput(input, context) {
     if (
       input.title === undefined
       && input.status === undefined
@@ -301,6 +301,38 @@ export const TaskUpdateTool = buildTool({
         result: false,
         message: "TaskUpdate requires at least one field to update besides task_id."
       };
+    }
+
+    if (input.status === "completed") {
+      const existing = context.taskStore?.getTask(
+        context.workspaceId ?? context.workspaceRoot,
+        input.task_id
+      );
+      const effectivePlan = input.steps
+        ? input.steps.map((step) => ({ status: step.status }))
+        : existing?.plan ?? [];
+      const unfinishedStep = effectivePlan.find(
+        (step) => step.status === "pending" || step.status === "running" || step.status === "failed"
+      );
+      if (unfinishedStep) {
+        return {
+          result: false,
+          code: "task_completion_blocked_unfinished_steps",
+          message:
+            "Cannot mark task as completed while plan steps remain pending, in_progress, or failed. Update all steps to completed/skipped or mark the task as blocked/failed."
+        };
+      }
+
+      const effectiveVerification = input.resolution?.verification ?? existing?.resolution?.verification ?? [];
+      const failedVerification = effectiveVerification.find((item) => item.status === "failed");
+      if (failedVerification) {
+        return {
+          result: false,
+          code: "task_completion_blocked_failed_verification",
+          message:
+            `Cannot mark task as completed while verification "${failedVerification.label}" has status "failed". Fix the failure and re-verify first.`
+        };
+      }
     }
 
     return { result: true };

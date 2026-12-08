@@ -119,6 +119,8 @@ export type ToolExecutionContext = {
     skillId: string;
     scriptPath: string;
     args?: string[];
+    timeoutMs?: number;
+    signal?: AbortSignal;
   }) => Promise<{
     stdout: string;
     stderr: string;
@@ -222,6 +224,8 @@ export type ToolExecutionContext = {
     reason?: string;
     expectedOutput?: string;
     acceptanceCriteria?: string[];
+    resumeSessionId?: string;
+    signal?: AbortSignal;
     metadata?: {
       memoryExtraction?: {
         sourceSessionId: string;

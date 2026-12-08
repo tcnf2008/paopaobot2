@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
@@ -31,19 +32,13 @@ type ReadProgress = {
 function findLatestFullRead(
   messages: TranscriptMessageSnapshot[] | undefined,
   filePath: string
-): boolean {
-  // WriteTool's full-read check is intentionally looser than EditTool's: a
-  // read also counts as full when startLine/numLines/totalLines imply it, even
-  // if an explicit is_full_file/read_mode flag says otherwise. The predicate
-  // below preserves that behavior on top of the shared scan.
-  return (
-    findLatestReadSnapshot(messages, filePath, (_fileRecord, fields) =>
-      fields.isFullFile ||
-      (fields.startLine === 0 &&
-        Number.isFinite(fields.numLines) &&
-        Number.isFinite(fields.totalLines) &&
-        fields.numLines === fields.totalLines)
-    ) !== null
+) {
+  return findLatestReadSnapshot(messages, filePath, (_fileRecord, fields) =>
+    fields.isFullFile ||
+    (fields.startLine === 0 &&
+      Number.isFinite(fields.numLines) &&
+      Number.isFinite(fields.totalLines) &&
+      fields.numLines === fields.totalLines)
   );
 }
 
@@ -126,7 +121,23 @@ Usage:
       return { result: true };
     }
 
-    if (findLatestFullRead(context.transcriptMessages, input.file_path)) {
+    const latestFullRead = findLatestFullRead(context.transcriptMessages, input.file_path);
+    if (latestFullRead) {
+      if (latestFullRead.contentSha) {
+        const currentContent = fs.readFileSync(input.file_path, "utf8");
+        const currentSha = createHash("sha1").update(currentContent, "utf8").digest("hex");
+        if (currentSha !== latestFullRead.contentSha) {
+          return {
+            result: false,
+            message: "File has been modified on disk since it was last read. Read it again before overwriting with Write.",
+            code: "file_modified_since_read",
+            llmContent: {
+              file_path: input.file_path,
+              file_modified_since_read: true
+            }
+          };
+        }
+      }
       return { result: true };
     }
 
@@ -161,7 +172,10 @@ Usage:
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    fs.writeFileSync(input.file_path, input.content, "utf8");
+    const tmpPath = `${input.file_path}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmpPath, input.content, "utf8");
+    fs.renameSync(tmpPath, input.file_path);
+    const nextContentSha = createHash("sha1").update(input.content, "utf8").digest("hex");
     const display = buildFileChangeDisplay({
       workspaceRoot: context.workspaceRoot,
       filePath: input.file_path,
@@ -178,6 +192,7 @@ Usage:
       artifactKind: "diff" as const,
       llmContent: {
         file_path: input.file_path,
+        content_sha: nextContentSha,
         summary: formatFileChangeSummary(display),
         created: fileExists ? false : true,
         bytes_written: Buffer.byteLength(input.content, "utf8"),

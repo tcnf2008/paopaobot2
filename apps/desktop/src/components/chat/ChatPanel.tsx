@@ -1342,6 +1342,7 @@ export function ChatPanel({
   const streamingToolName = usePaopaoSelector((state) => state.streamingToolName);
   const streamingToolArguments = usePaopaoSelector((state) => state.streamingToolArguments);
   const isStreaming = usePaopaoSelector((state) => state.isStreaming);
+  const pendingToolApprovals = usePaopaoSelector((state) => state.pendingToolApprovals);
   const disabled = usePaopaoSelector(selectDisabled);
   const actions = usePaopaoActions();
   const messageListRef = useRef<HTMLDivElement | null>(null);
@@ -2051,6 +2052,81 @@ export function ChatPanel({
           </button>
         ) : null}
       </div>
+
+      {pendingToolApprovals
+        .filter((approval) => approval.sessionId === session?.id)
+        .map((approval) => (
+          <div
+            key={approval.approvalId}
+            className="tool-approval-banner"
+            style={{
+              margin: "0 16px 8px",
+              padding: "12px 14px",
+              borderRadius: "10px",
+              border: "1px solid rgba(245, 158, 11, 0.45)",
+              background: "rgba(245, 158, 11, 0.08)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px"
+            }}
+          >
+            <div style={{ fontSize: "13px", fontWeight: 600 }}>
+              需要安全确认：{approval.toolName}
+            </div>
+            <div style={{ fontSize: "12px", opacity: 0.9 }}>
+              {approval.reason}
+            </div>
+            {approval.inputSummary ? (
+              <code style={{ fontSize: "11px", opacity: 0.8, wordBreak: "break-all" }}>
+                {approval.inputSummary}
+              </code>
+            ) : null}
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() =>
+                  void actions.resolveToolApproval(
+                    approval.workspaceId,
+                    approval.sessionId,
+                    approval.approvalId,
+                    "approve_once"
+                  )
+                }
+              >
+                批准本次
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  void actions.resolveToolApproval(
+                    approval.workspaceId,
+                    approval.sessionId,
+                    approval.approvalId,
+                    "approve_session"
+                  )
+                }
+              >
+                本会话同类放行
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  void actions.resolveToolApproval(
+                    approval.workspaceId,
+                    approval.sessionId,
+                    approval.approvalId,
+                    "deny"
+                  )
+                }
+              >
+                拒绝
+              </button>
+            </div>
+          </div>
+        ))}
 
       <Composer
         workspaceId={workspaceId}

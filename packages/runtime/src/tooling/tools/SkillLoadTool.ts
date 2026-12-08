@@ -71,10 +71,12 @@ export const SkillLoadTool = buildTool({
       loadedSections: content.sections.map((section) => section.section)
     });
 
+    const resourcePaths = (content.resources ?? []).map((resource) => resource.relativePath);
     const rawOutputText = [
       `# ${input.skill_id}`,
       `skill_dir: ${skillDir}`,
       `skill_md_path: ${content.entryPath}`,
+      resourcePaths.length > 0 ? `resources: ${resourcePaths.join(", ")}` : null,
       "## SKILL.md",
       skillMarkdown
     ]
@@ -90,6 +92,7 @@ export const SkillLoadTool = buildTool({
         skill_id: input.skill_id,
         skill_dir: skillDir,
         skill_md_path: content.entryPath,
+        resources: resourcePaths,
         skill_md_content: skillMarkdown
       }
     };

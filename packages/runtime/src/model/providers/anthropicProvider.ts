@@ -62,7 +62,7 @@ type AnthropicToolUseBlock = {
 type AnthropicToolResultBlock = {
   type: "tool_result";
   tool_use_id: string;
-  content: string | AnthropicTextBlock[];
+  content: string | Array<AnthropicTextBlock | AnthropicImageBlock>;
   is_error?: boolean;
   cache_control?: AnthropicCacheControl;
 };
@@ -349,11 +349,30 @@ export function toAnthropicMessages(
     }
 
     if (message.role === "tool") {
-      pushContent("user", {
-        type: "tool_result",
-        tool_use_id: message.tool_call_id,
-        content: mapToolResultContent(message.content)
-      });
+      if (message.images && message.images.length > 0) {
+        const blocks: Array<AnthropicTextBlock | AnthropicImageBlock> = [
+          { type: "text", text: message.content || "[image attached]" },
+          ...message.images.map((image) => ({
+            type: "image" as const,
+            source: {
+              type: "base64" as const,
+              media_type: image.mimeType,
+              data: image.dataBase64
+            }
+          }))
+        ];
+        pushContent("user", {
+          type: "tool_result",
+          tool_use_id: message.tool_call_id,
+          content: blocks
+        });
+      } else {
+        pushContent("user", {
+          type: "tool_result",
+          tool_use_id: message.tool_call_id,
+          content: mapToolResultContent(message.content)
+        });
+      }
     }
   }
 
@@ -469,6 +488,11 @@ export function applyAnthropicThinkingPayload(
 
   const rawBudget = resolveThinkingBudgetTokens(config.thinkingConfig, effort) ?? 4_096;
   const clampedBudget = Math.max(1_024, Math.min(rawBudget, maxTokens - 1_024));
+  // 保证输出正文与 tool_use JSON 至少保留 4096 tokens，避免高思考预算挤压正文输出导致截断
+  const minOutputReserve = 4_096;
+  if (nextPayload.max_tokens < clampedBudget + minOutputReserve) {
+    nextPayload.max_tokens = Math.min(64_000, clampedBudget + minOutputReserve);
+  }
   nextPayload.thinking = {
     type: "enabled",
     budget_tokens: clampedBudget

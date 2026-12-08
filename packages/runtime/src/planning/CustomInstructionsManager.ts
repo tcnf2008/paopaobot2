@@ -41,10 +41,88 @@ export class CustomInstructionsManager {
   private cachedMtimeMs: number = -1;
   private cachedContent: string | null = null;
 
+  private readonly projectCache = new Map<string, { mtimeMs: number; content: string | null }>();
+
   constructor(options?: CustomInstructionsManagerOptions) {
     this.defaultDir = options?.defaultDir ?? path.join(os.homedir(), ".paopao");
     this.maxChars = options?.maxChars ?? MAX_CUSTOM_INSTRUCTIONS_CHARS;
     this.filePath = path.join(this.defaultDir, GLOBAL_AGENTS_FILENAME);
+  }
+
+  private readInstructionFileSafe(filePath: string, label: string, maxChars: number): string | null {
+    try {
+      if (!fs.existsSync(filePath)) {
+        return null;
+      }
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) {
+        return null;
+      }
+      const cached = this.projectCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs) {
+        return cached.content;
+      }
+      // 读取前限制最多 2MB 字符，使用按字符切片避免截断 UTF-8 多字节字符
+      let rawContent = "";
+      if (stat.size > MAX_PREVIEW_FILE_SIZE_BYTES) {
+        const streamBuffer = Buffer.alloc(Math.min(stat.size, maxChars * 4));
+        const fd = fs.openSync(filePath, "r");
+        try {
+          const bytesRead = fs.readSync(fd, streamBuffer, 0, streamBuffer.length, 0);
+          rawContent = new TextDecoder("utf-8", { fatal: false })
+            .decode(streamBuffer.subarray(0, bytesRead))
+            .slice(0, maxChars)
+            .trim();
+        } finally {
+          fs.closeSync(fd);
+        }
+        rawContent = `${rawContent}\n\n[提示：${label} 已超出最大字符限制 (${maxChars})，超出部分已截断]`;
+      } else {
+        rawContent = fs.readFileSync(filePath, "utf8").trim();
+      }
+      if (!rawContent || !hasSubstantiveInstructionsContent(rawContent)) {
+        this.projectCache.set(filePath, { mtimeMs: stat.mtimeMs, content: null });
+        return null;
+      }
+      if (rawContent.length > maxChars) {
+        rawContent = `${rawContent.slice(0, maxChars)}\n\n[提示：${label} 已超出最大字符限制 (${maxChars})，超出部分已截断]`;
+      }
+      this.projectCache.set(filePath, { mtimeMs: stat.mtimeMs, content: rawContent });
+      return rawContent;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 按工作区根目录分层加载项目级指令（AGENTS.md / CLAUDE.md / .paopao/AGENTS.md），支持多文件夹去重。
+   */
+  loadProjectInstructions(workspaceRoots: readonly string[]): string | null {
+    const candidateNames = ["AGENTS.md", "CLAUDE.md", path.join(".paopao", "AGENTS.md")];
+    const seenPaths = new Set<string>();
+    const sections: string[] = [];
+    let remainingBudget = 20_000;
+
+    for (const root of workspaceRoots) {
+      if (!root || remainingBudget <= 200) {
+        continue;
+      }
+      const resolvedRoot = path.resolve(root);
+      for (const relativeName of candidateNames) {
+        const fullPath = path.join(resolvedRoot, relativeName);
+        if (seenPaths.has(fullPath)) {
+          continue;
+        }
+        seenPaths.add(fullPath);
+        const content = this.readInstructionFileSafe(fullPath, fullPath, Math.min(12_000, remainingBudget));
+        if (content) {
+          sections.push(`## Project Instructions (${relativeName} @ ${path.basename(resolvedRoot)})\n${content}`);
+          remainingBudget -= content.length;
+        }
+      }
+    }
+
+    return sections.length > 0 ? sections.join("\n\n") : null;
   }
 
   /**
@@ -96,12 +174,15 @@ export class CustomInstructionsManager {
 
       let rawContent: string;
       if (stat.size > MAX_PREVIEW_FILE_SIZE_BYTES) {
-        // 大文件保护：超过 2MB 时，只读取前 maxChars 字节，避免大文件读入导致内存暴增
+        // 大文件保护：超过 2MB 时按字符预算流式读取，使用 TextDecoder 避免截断多字节 UTF-8 字符
         const fd = fs.openSync(this.filePath, "r");
         try {
-          const buffer = Buffer.alloc(this.maxChars);
-          const bytesRead = fs.readSync(fd, buffer, 0, this.maxChars, 0);
-          rawContent = buffer.toString("utf8", 0, bytesRead).trim();
+          const buffer = Buffer.alloc(this.maxChars * 4);
+          const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+          rawContent = new TextDecoder("utf-8", { fatal: false })
+            .decode(buffer.subarray(0, bytesRead))
+            .slice(0, this.maxChars)
+            .trim();
         } finally {
           fs.closeSync(fd);
         }

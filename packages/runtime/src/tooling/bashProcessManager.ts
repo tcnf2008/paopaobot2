@@ -83,22 +83,16 @@ class BashProcessManager {
       totalLines: 0
     };
 
-    let lineRemainder = "";
+    let stdoutRemainder = "";
+    let stderrRemainder = "";
 
-    const appendOutput = (data: Buffer | string) => {
-      lineRemainder += data.toString();
-      const lines = lineRemainder.split("\n");
-      lineRemainder = lines.pop() ?? "";
-      for (const line of lines) {
-        record.outputBuffer.push(line);
-        record.totalLines += 1;
-      }
-
-      // 控制缓冲区长度
+    const pushLine = (line: string) => {
+      record.outputBuffer.push(line);
+      record.totalLines += 1;
       if (record.outputBuffer.length > BashProcessManager.MAX_BUFFER_LINES) {
         record.outputBuffer = record.outputBuffer.slice(-BashProcessManager.MAX_BUFFER_LINES);
       }
-      let totalLength = record.outputBuffer.reduce((sum, line) => sum + line.length, 0);
+      let totalLength = record.outputBuffer.reduce((sum, item) => sum + item.length, 0);
       while (totalLength > BashProcessManager.MAX_BUFFER_CHARS && record.outputBuffer.length > 1) {
         const removed = record.outputBuffer.shift();
         if (removed) {
@@ -107,14 +101,31 @@ class BashProcessManager {
       }
     };
 
-    child.stdout?.on("data", appendOutput);
-    child.stderr?.on("data", appendOutput);
+    const appendStream = (stream: "stdout" | "stderr", data: Buffer | string) => {
+      const next = (stream === "stdout" ? stdoutRemainder : stderrRemainder) + data.toString();
+      const lines = next.split("\n");
+      const remainder = lines.pop() ?? "";
+      if (stream === "stdout") {
+        stdoutRemainder = remainder;
+      } else {
+        stderrRemainder = remainder;
+      }
+      for (const line of lines) {
+        pushLine(line);
+      }
+    };
+
+    child.stdout?.on("data", (data) => appendStream("stdout", data));
+    child.stderr?.on("data", (data) => appendStream("stderr", data));
 
     child.on("close", (code, signal) => {
-      if (lineRemainder) {
-        record.outputBuffer.push(lineRemainder);
-        record.totalLines += 1;
-        lineRemainder = "";
+      if (stdoutRemainder) {
+        pushLine(stdoutRemainder);
+        stdoutRemainder = "";
+      }
+      if (stderrRemainder) {
+        pushLine(stderrRemainder);
+        stderrRemainder = "";
       }
       record.endedAt = Date.now();
       record.exitCode = code;
@@ -253,6 +264,17 @@ class BashProcessManager {
       }
     }
     await Promise.all(kills);
+  }
+
+  /**
+   * 清理所有仍在运行的后台进程（用于应用退出兜底）
+   */
+  killAll(): void {
+    for (const [id, entry] of this.processes.entries()) {
+      if (entry.record.status === "running") {
+        void this.killProcess(id);
+      }
+    }
   }
 }
 

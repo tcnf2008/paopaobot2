@@ -1,4 +1,4 @@
-import { exec, execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import { promisify } from "node:util";
@@ -15,8 +15,116 @@ import {
   truncatePreview
 } from "../common.ts";
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+
+function runShellCommandWithProcessGroup(
+  command: string,
+  options: {
+    cwd: string;
+    timeout: number;
+    maxBuffer: number;
+    shell: string;
+    env: Record<string, string | undefined>;
+    signal?: AbortSignal;
+  }
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const useDetachedGroup = process.platform !== "win32";
+    const child = spawn(options.shell, process.platform === "win32" ? ["-Command", command] : ["-c", command], {
+      cwd: options.cwd,
+      env: options.env as NodeJS.ProcessEnv,
+      detached: useDetachedGroup,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+
+    const killProcessTree = () => {
+      if (child.pid === undefined) {
+        return;
+      }
+      if (useDetachedGroup) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // fallback
+        }
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree();
+    }, options.timeout);
+
+    const onAbort = () => {
+      killProcessTree();
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(options.signal?.reason ?? new Error("Command aborted."));
+      }
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < options.maxBuffer) {
+        stdout += chunk.toString();
+      }
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      if (stderr.length < options.maxBuffer) {
+        stderr += chunk.toString();
+      }
+    });
+
+    child.on("error", (err) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+
+      if (timedOut) {
+        reject(Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM", code: "ETIMEDOUT", stdout, stderr }));
+        return;
+      }
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(Object.assign(new Error(`Command exited with code ${code ?? "null"}`), { code, signal, stdout, stderr }));
+    });
+  });
+}
 
 let cachedWindowsShell: string | null | undefined;
 
@@ -417,11 +525,13 @@ export const BashTool = buildTool({
           runtime_duration_ms: proc.runtimeDurationMs,
           output: proc.recentOutput
         },
-        buildPersistedLlmContent: () => ({
+        buildPersistedLlmContent: (persisted) => ({
           action: "get_output",
           process_id: proc.record.id,
           status: proc.record.status,
-          runtime_duration_ms: proc.runtimeDurationMs
+          runtime_duration_ms: proc.runtimeDurationMs,
+          output_artifact_uri: persisted.storageUri,
+          output_preview: truncatePreview(proc.recentOutput, 1_500)
         })
       };
     }
@@ -578,7 +688,7 @@ export const BashTool = buildTool({
         stderr = result.stderr;
         exitCode = 0;
       } else {
-        const result = await execAsync(commandToRun, {
+        const result = await runShellCommandWithProcessGroup(commandToRun, {
           cwd: workingDirectory,
           timeout: timeoutMs,
           maxBuffer: 8 * 1024 * 1024,

@@ -219,6 +219,7 @@ export const createMockApi = (): DesktopApi => {
       exists: true,
       characterCount: 19
     }),
+    resolveToolApproval: async () => {},
     onRuntimeEvent: (listener) => {
       listeners.push(listener);
       return () => {

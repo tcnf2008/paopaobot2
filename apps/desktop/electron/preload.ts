@@ -64,6 +64,9 @@ const api: DesktopApi = {
   readCustomInstructionsPreview() {
     return ipcRenderer.invoke("paopao:instructions-preview-get");
   },
+  resolveToolApproval(input) {
+    return ipcRenderer.invoke("paopao:tool-approval-resolve", input);
+  },
   sendMessage(input: SendMessageInput) {
     return ipcRenderer.invoke("paopao:chat-send-message", input);
   },

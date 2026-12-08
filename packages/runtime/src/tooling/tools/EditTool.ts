@@ -199,9 +199,48 @@ function getActualMatchedString(source: string, oldString: string): string | nul
       const matchIndex = candidateMatches[0];
       return extractSourceSliceByLines(source, matchIndex, matchIndex + oldLineCount - 1, endsWithNewline);
     }
+    if (candidateMatches.length > 1) {
+      const firstMatchIndex = candidateMatches[0];
+      return extractSourceSliceByLines(
+        source,
+        firstMatchIndex,
+        firstMatchIndex + oldLineCount - 1,
+        endsWithNewline
+      );
+    }
   }
 
   return null;
+}
+
+function realignNewStringIndentation(
+  oldString: string,
+  actualMatchedString: string,
+  newString: string
+): string {
+  const oldFirstIndent = oldString.match(/^[ \t]*/)?.[0] ?? "";
+  const actualFirstIndent = actualMatchedString.match(/^[ \t]*/)?.[0] ?? "";
+  if (oldFirstIndent === actualFirstIndent) {
+    return newString;
+  }
+
+  const lineEnding = actualMatchedString.includes("\r\n") ? "\r\n" : "\n";
+  const lines = newString.split(/\r?\n/);
+  const adjusted = lines.map((line) => {
+    if (!line.trim()) {
+      return line;
+    }
+    if (actualFirstIndent.length > oldFirstIndent.length && actualFirstIndent.startsWith(oldFirstIndent)) {
+      const extraIndent = actualFirstIndent.slice(oldFirstIndent.length);
+      return `${extraIndent}${line}`;
+    }
+    if (oldFirstIndent.length > actualFirstIndent.length && oldFirstIndent.startsWith(actualFirstIndent)) {
+      const removeIndent = oldFirstIndent.slice(actualFirstIndent.length);
+      return line.startsWith(removeIndent) ? line.slice(removeIndent.length) : line;
+    }
+    return line;
+  });
+  return adjusted.join(lineEnding);
 }
 
 function replaceContent(source: string, oldString: string, newString: string, replaceAll: boolean): string {
@@ -396,10 +435,15 @@ export const EditTool = buildTool({
       );
     }
 
+    const alignedNewString = realignNewStringIndentation(
+      input.old_string,
+      actualMatchedString,
+      input.new_string
+    );
     const nextContent = replaceContent(
       currentContent,
       actualMatchedString,
-      input.new_string,
+      alignedNewString,
       Boolean(input.replace_all)
     );
     const display = buildFileChangeDisplay({
@@ -411,6 +455,7 @@ export const EditTool = buildTool({
     });
     const unifiedDiffText = buildUnifiedDiffText(display);
     fs.writeFileSync(input.file_path, nextContent, "utf8");
+    const nextContentSha = createHash("sha1").update(nextContent, "utf8").digest("hex");
 
     return {
       rawOutputText: unifiedDiffText,
@@ -420,12 +465,13 @@ export const EditTool = buildTool({
       artifactKind: "diff" as const,
       llmContent: {
         file_path: input.file_path,
+        content_sha: nextContentSha,
         summary: formatFileChangeSummary(display),
         actual_matched_string: truncatePreview(actualMatchedString, 500),
         match_count: matchCount,
         replace_all: Boolean(input.replace_all),
         old_string_preview: truncatePreview(input.old_string, 400),
-        new_string_preview: truncatePreview(input.new_string, 400)
+        new_string_preview: truncatePreview(alignedNewString, 400)
       }
     };
   }

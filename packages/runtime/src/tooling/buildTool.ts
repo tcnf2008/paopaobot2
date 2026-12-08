@@ -24,9 +24,9 @@ export function buildTool<Name extends ToolName, Input extends Record<string, un
   return {
     aliases: definition.aliases ?? [],
     maxResultSizeChars: definition.maxResultSizeChars ?? 20_000,
-    isReadOnly: definition.isReadOnly ?? true,
+    isReadOnly: definition.isReadOnly ?? false,
     isDestructive: definition.isDestructive ?? false,
-    isConcurrencySafe: definition.isConcurrencySafe ?? true,
+    isConcurrencySafe: definition.isConcurrencySafe ?? false,
     normalizeInput: definition.normalizeInput ?? ((input) => input as Input),
     ...definition
   };

@@ -32,6 +32,18 @@ type StreamingPreviewState = {
   toolArguments: string;
 };
 
+type PendingToolApproval = {
+  approvalId: string;
+  workspaceId: string;
+  sessionId: string;
+  toolCallId: string;
+  toolName: string;
+  reason: string;
+  riskLevel: "medium" | "high";
+  category: string;
+  inputSummary: string;
+};
+
 type PaopaoState = {
   appSettings: AppSettings;
   appSettingsLoaded: boolean;
@@ -51,6 +63,7 @@ type PaopaoState = {
   isStreaming: boolean;
   busyLabel: string | null;
   errorText: string | null;
+  pendingToolApprovals: PendingToolApproval[];
 };
 
 type StateUpdater = (current: PaopaoState) => PaopaoState;
@@ -92,7 +105,8 @@ const INITIAL_STATE: PaopaoState = {
   streamingToolArguments: "",
   isStreaming: false,
   busyLabel: null,
-  errorText: null
+  errorText: null,
+  pendingToolApprovals: []
 };
 
 function shouldExposeTask(task: TaskSnapshot): boolean {
@@ -514,6 +528,28 @@ class PaopaoStore {
         };
       }
 
+      if (event.eventType === "tool.approval.requested") {
+        return {
+          ...current,
+          pendingToolApprovals: [
+            ...current.pendingToolApprovals.filter((a) => a.approvalId !== event.payload.approvalId),
+            {
+              ...event.payload,
+              workspaceId: event.workspaceId
+            }
+          ]
+        };
+      }
+
+      if (event.eventType === "tool.approval.resolved") {
+        return {
+          ...current,
+          pendingToolApprovals: current.pendingToolApprovals.filter(
+            (a) => a.approvalId !== event.payload.approvalId
+          )
+        };
+      }
+
       return current;
     });
 
@@ -813,6 +849,19 @@ class PaopaoStore {
         this.setError(error instanceof Error ? error.message : "Failed to stop session.");
         throw error;
       }
+    },
+    resolveToolApproval: async (
+      workspaceId: string,
+      sessionId: string,
+      approvalId: string,
+      decision: "approve_once" | "approve_session" | "deny"
+    ): Promise<void> => {
+      await window.paopao.resolveToolApproval({
+        workspaceId,
+        sessionId,
+        approvalId,
+        decision
+      });
     },
     truncateSessionAndRetry: async (
       workspaceId: string,

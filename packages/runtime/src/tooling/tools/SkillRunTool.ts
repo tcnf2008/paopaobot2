@@ -78,7 +78,8 @@ export const SkillRunTool = buildTool({
       sessionId: context.sessionId,
       skillId: input.skill_id,
       scriptPath: input.script_path,
-      args: input.args
+      args: input.args,
+      signal: context.signal
     });
     context.activateSkill?.({
       rootPath: context.workspaceRoot,

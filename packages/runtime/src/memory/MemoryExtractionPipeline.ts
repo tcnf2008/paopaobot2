@@ -202,7 +202,7 @@ export class MemoryExtractionPipeline {
           reason: "Background durable memory extraction after the session finished.",
           expectedOutput: "Write or update only durable memory topic files and MEMORY.md, or no-op if nothing is durable.",
           acceptanceCriteria: [
-            "Use Read, Grep, Glob, Write, and Edit against the memory directory only.",
+            "Use Read, Grep, Glob, MemoryWrite, Write, and Edit against the memory directory only.",
             "Write durable memory as topic files and keep MEMORY.md as the index.",
             "Do not write temporary progress, one-off command output, or short-lived errors.",
             "Do not call MemoryConsolidate."

@@ -8,11 +8,46 @@ import type {
   SkillSelectorOptions
 } from "./types.ts";
 
+const segmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("zh", { granularity: "word" })
+    : null;
+
 function tokenize(value: string): string[] {
-  return value
-    .toLowerCase()
-    .split(/[^a-z0-9._-]+/i)
-    .filter((token) => token.length >= 3);
+  const normalized = value.toLowerCase();
+  const tokens = new Set<string>();
+
+  // 1. ASCII 标识符（至少 2 字符）
+  for (const match of normalized.matchAll(/[a-z0-9][a-z0-9._-]{1,}/g)) {
+    tokens.add(match[0]);
+  }
+
+  // 2. 中文/CJK 词元（优先 Intl.Segmenter，补充 2-gram 提升召回率）
+  if (segmenter) {
+    for (const seg of segmenter.segment(normalized)) {
+      if (!seg.isWordLike) {
+        continue;
+      }
+      const word = seg.segment.trim();
+      if (/[\u4e00-\u9fff]/.test(word)) {
+        if (word.length >= 2) {
+          tokens.add(word);
+        }
+      } else if (word.length >= 2) {
+        tokens.add(word);
+      }
+    }
+  }
+
+  for (const match of normalized.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const run = match[0];
+    tokens.add(run);
+    for (let i = 0; i < run.length - 1; i += 1) {
+      tokens.add(run.slice(i, i + 2));
+    }
+  }
+
+  return [...tokens];
 }
 
 function unique(items: string[]): string[] {
@@ -36,9 +71,10 @@ export class SkillSelector {
     context: SkillSelectionContext,
     skills: SkillSnapshot[]
   ): SkillSelectionResult {
-    const prompt = context.latestUserPrompt.toLowerCase();
-    const promptTokens = unique(tokenize(context.latestUserPrompt));
-    const candidates: SkillSelectionCandidateSnapshot[] = skills
+    const querySource = [context.latestUserPrompt, context.activeTaskText ?? ""].filter(Boolean).join(" ");
+    const prompt = querySource.toLowerCase();
+    const promptTokens = unique(tokenize(querySource));
+    const candidates: Array<{ candidate: SkillSelectionCandidateSnapshot; hasContentRelevance: boolean }> = skills
       .map((skill) => {
         let score = 0;
         const reasons: string[] = [];
@@ -56,9 +92,12 @@ export class SkillSelector {
           reasons.push(`Prompt explicitly mentions skill ${skill.name}.`);
         }
 
-        const matchingTags = skill.tags.filter((tag) => promptTokens.includes(tag.toLowerCase()));
+        const matchingTags = skill.tags.filter((tag) => {
+          const lowerTag = tag.toLowerCase();
+          return promptTokens.includes(lowerTag) || (lowerTag.length >= 2 && prompt.includes(lowerTag));
+        });
         if (matchingTags.length > 0) {
-          score += matchingTags.length;
+          score += matchingTags.length * 2;
           reasons.push(`Prompt matches tags: ${matchingTags.join(", ")}.`);
         }
 
@@ -69,6 +108,27 @@ export class SkillSelector {
           score += Math.min(matchingDescriptionTokens.length, 4);
           reasons.push(`Prompt overlaps description tokens: ${matchingDescriptionTokens.join(", ")}.`);
         }
+
+        const useWhenTokens = tokenize(skill.useWhen.join(" "));
+        const matchingUseWhenTokens = useWhenTokens.filter((token) => promptTokens.includes(token));
+        if (matchingUseWhenTokens.length > 0) {
+          score += Math.min(matchingUseWhenTokens.length, 3);
+          reasons.push(`Prompt matches use_when: ${matchingUseWhenTokens.slice(0, 3).join(", ")}.`);
+        }
+
+        const avoidWhenTokens = tokenize(skill.avoidWhen.join(" "));
+        const matchingAvoidWhenTokens = avoidWhenTokens.filter((token) => promptTokens.includes(token));
+        if (matchingAvoidWhenTokens.length >= 2) {
+          score -= 4;
+          reasons.push(`Prompt hits avoid_when guard (${matchingAvoidWhenTokens.slice(0, 3).join(", ")}).`);
+        }
+
+        const hasContentRelevance =
+          explicitMention ||
+          filePatternMatched ||
+          matchingTags.length > 0 ||
+          matchingDescriptionTokens.length > 0 ||
+          matchingUseWhenTokens.length > 0;
 
         if (alreadyActive) {
           score += this.recentUseBoost;
@@ -86,34 +146,41 @@ export class SkillSelector {
         }
 
         if (filePatternMatched) {
-          score += 1;
+          score += 2;
           reasons.push("Skill matches one or more active file paths.");
         }
 
         return {
-          skillId: skill.id,
-          score,
-          reasons,
-          suggestedLoadLevel: explicitMention || filePatternMatched ? "full" : score >= 6 ? "overview" : "metadata",
-          signals: {
-            explicitMention,
-            filePatternMatched,
-            alreadyActive,
-            recentlyUsed,
-            preferredAgentMatched
-          }
-        } satisfies SkillSelectionCandidateSnapshot;
+          hasContentRelevance,
+          candidate: {
+            skillId: skill.id,
+            score,
+            reasons,
+            suggestedLoadLevel: explicitMention || filePatternMatched ? "full" : score >= 6 && hasContentRelevance ? "overview" : "metadata",
+            signals: {
+              explicitMention,
+              filePatternMatched,
+              alreadyActive,
+              recentlyUsed,
+              preferredAgentMatched
+            }
+          } satisfies SkillSelectionCandidateSnapshot
+        };
       })
-      .filter((candidate) => candidate.score > 0)
-      .sort((left, right) => right.score - left.score || left.skillId.localeCompare(right.skillId))
+      .filter((entry) => entry.candidate.score > 0)
+      .sort(
+        (left, right) =>
+          right.candidate.score - left.candidate.score ||
+          left.candidate.skillId.localeCompare(right.candidate.skillId)
+      )
       .slice(0, context.maxCandidates || this.defaultMaxCandidates);
 
     return {
-      candidates,
+      candidates: candidates.map((entry) => entry.candidate),
       autoActivatedSkillIds: candidates
-        .filter((candidate) => candidate.score >= 6)
+        .filter((entry) => entry.hasContentRelevance && entry.candidate.score >= 6)
         .slice(0, 2)
-        .map((candidate) => candidate.skillId)
+        .map((entry) => entry.candidate.skillId)
     };
   }
 }

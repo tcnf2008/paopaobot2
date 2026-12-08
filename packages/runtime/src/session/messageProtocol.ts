@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import {
   getTranscriptMessageMetadata,
   getTranscriptMessageText,
@@ -373,10 +374,69 @@ function extractProtocolThinkingBlocks(
         thinking: block.thinking,
         signature: block.signature
       });
+    } else if (block.thinking.trim().length > 0) {
+      result.push({
+        type: "thinking",
+        thinking: block.thinking
+      });
     }
   }
 
   return result.length > 0 ? result : undefined;
+}
+
+function extractToolResultImages(
+  message: TranscriptMessageSnapshot
+): QueryProtocolImageContentPart[] | undefined {
+  const llmContent = getTranscriptMessageMetadata(message)?.llmContent;
+  if (!llmContent || typeof llmContent !== "object") {
+    return undefined;
+  }
+  const record = llmContent as Record<string, unknown>;
+  let filePath: string | null = null;
+  let mimeType: string | null = null;
+
+  if (typeof record.screenshot_path === "string" && record.screenshot_path) {
+    filePath = record.screenshot_path;
+    mimeType = "image/png";
+  } else if (record.image_attachment && typeof record.image_attachment === "object") {
+    const attachment = record.image_attachment as Record<string, unknown>;
+    if (typeof attachment.filePath === "string" && attachment.filePath) {
+      filePath = attachment.filePath;
+      mimeType = typeof attachment.mimeType === "string" ? attachment.mimeType : null;
+    }
+  }
+
+  if (!filePath) {
+    return undefined;
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0 || stat.size > 5 * 1024 * 1024) {
+      return undefined;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const resolvedMime =
+      mimeType ??
+      (ext === ".jpg" || ext === ".jpeg"
+        ? "image/jpeg"
+        : ext === ".webp"
+          ? "image/webp"
+          : ext === ".gif"
+            ? "image/gif"
+            : "image/png");
+    const dataBase64 = fs.readFileSync(filePath).toString("base64");
+    return [
+      {
+        type: "image",
+        mimeType: resolvedMime,
+        dataBase64,
+        name: path.basename(filePath)
+      }
+    ];
+  } catch {
+    return undefined;
+  }
 }
 
 export function normalizeTranscriptForModel(
@@ -554,10 +614,16 @@ export function normalizeTranscriptForModel(
         content = getTranscriptToolResultText(message);
       }
 
+      const toolImages =
+        options?.includeImages !== false && !isEligibleForCollapse && !shouldCompact
+          ? extractToolResultImages(message)
+          : undefined;
+
       normalized.push({
         role: "tool",
         tool_call_id: toolCallId,
-        content
+        content,
+        ...(toolImages ? { images: toolImages } : {})
       });
       continue;
     }

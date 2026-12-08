@@ -75,6 +75,17 @@ export type QueryLoopTurnEvaluation =
       trace: QueryTurnTrace | null;
     }
   | {
+      transition: "continue_length";
+      assistantText: string;
+      thought?: string | null;
+      thinkingBlocks?: TranscriptThinkingContentBlock[];
+      trace: QueryTurnTrace | null;
+    }
+  | {
+      transition: "retry_empty";
+      trace: QueryTurnTrace | null;
+    }
+  | {
       transition: "respond_to_user";
       assistantText: string;
       thought?: string | null;
@@ -107,5 +118,7 @@ export type EvaluateTurnInput = {
   substantiveWorkVersion: number;
   lastTaskUpdateVersion: number;
   taskClosureRepairCount: number;
+  lengthContinuationCount?: number;
+  emptyResponseRetryCount?: number;
   visibleMessages?: TranscriptMessageSnapshot[];
 };

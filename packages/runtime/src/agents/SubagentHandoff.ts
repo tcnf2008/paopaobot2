@@ -78,16 +78,45 @@ export function buildSubagentHandoff(input: {
       .map((message) => getStringInput(message, "slug"))
       .filter((value): value is string => Boolean(value))
   );
-  const verification = unique(
-    toolUseMessages
-      .filter((message) => getToolName(message) === "Bash")
-      .map((message) => getStringInput(message, "command"))
-      .filter((value): value is string => Boolean(value))
-      .filter((command) => /test|typecheck|lint|check|verify|tsc|vitest|tsx --test/i.test(command))
-  );
-  const errors = toolResultErrors
-    .map((message) => getTranscriptMessageText(message).trim())
-    .filter(Boolean);
+  const toolResultByCallId = new Map<string, TranscriptMessageSnapshot>();
+  for (const message of input.messages) {
+    if (message.kind === "tool_result" || message.kind === "error") {
+      const meta = message.metadata ?? message.contentJson ?? {};
+      const callId = typeof meta.toolCallId === "string" ? meta.toolCallId : null;
+      if (callId) {
+        toolResultByCallId.set(callId, message);
+      }
+    }
+  }
+
+  const verificationCommands: string[] = [];
+  const failedVerificationErrors: string[] = [];
+  for (const message of toolUseMessages) {
+    if (getToolName(message) !== "Bash") {
+      continue;
+    }
+    const command = getStringInput(message, "command");
+    if (!command || !/test|typecheck|lint|check|verify|tsc|vitest|tsx --test/i.test(command)) {
+      continue;
+    }
+    const meta = message.metadata ?? message.contentJson ?? {};
+    const callId = typeof meta.toolCallId === "string" ? meta.toolCallId : null;
+    const resultMsg = callId ? toolResultByCallId.get(callId) : undefined;
+    const resultMeta = resultMsg ? (resultMsg.metadata ?? resultMsg.contentJson ?? {}) : null;
+    const isError =
+      resultMsg?.kind === "error" ||
+      Boolean(resultMeta?.is_error);
+    if (isError) {
+      failedVerificationErrors.push(`Verification command failed: ${command}`);
+    } else {
+      verificationCommands.push(command);
+    }
+  }
+  const verification = unique(verificationCommands);
+  const errors = unique([
+    ...failedVerificationErrors,
+    ...toolResultErrors.map((message) => getTranscriptMessageText(message).trim()).filter(Boolean)
+  ]);
   const status: SubagentHandoff["status"] = input.failed
     ? "failed"
     : input.cancelled

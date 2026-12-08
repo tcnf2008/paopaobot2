@@ -40,6 +40,7 @@ import type {
   SaveAttachmentInput,
   RenameSessionInput,
   ReorderWorkspacesInput,
+  ResolveToolApprovalInput,
   RuntimeEvent,
   SelectSessionInput,
   SessionSnapshot,
@@ -104,6 +105,7 @@ import {
   SkillUsageStore
 } from "./skills/index.ts";
 import { BrowserSessionManager } from "./browser/index.ts";
+import { LifecycleHookRegistry } from "./hooks/LifecycleHookRegistry.ts";
 import { WebFetchService, type RuntimeCapabilityManifest } from "./capabilities/index.ts";
 import type { WebFetchServiceLike } from "./capabilities/webFetch/types.ts";
 import type { SessionWorkingDirectories } from "./tooling/types.ts";
@@ -233,6 +235,17 @@ export class PaopaoRuntime {
 
   private readonly browserSessionManager: BrowserSessionManager;
 
+  readonly hookRegistry = new LifecycleHookRegistry();
+
+  private readonly pendingToolApprovals = new Map<
+    string,
+    {
+      workspaceId: string;
+      sessionId: string;
+      resolve: (decision: "approve_once" | "approve_session" | "deny") => void;
+    }
+  >();
+
   private readonly storageLayout: StorageLayout;
 
   private readonly workspaceRoots = new Map<string, string>();
@@ -251,7 +264,7 @@ export class PaopaoRuntime {
 
   private static readonly ENSURED_SESSION_DIR_TTL_MS = 60_000;
 
-  private readonly automationTicker: NodeJS.Timeout;
+  private automationTicker: NodeJS.Timeout | null = null;
 
   constructor(options: RuntimeOptions = {}) {
     loadRuntimeEnv(options.repoRoot);
@@ -404,6 +417,62 @@ export class PaopaoRuntime {
       subagentStore: this.subagentStore,
       logger: this.logger.child({ component: "query-loop" }),
       getAppSettings: () => this.getAppSettings(),
+      hookRegistry: this.hookRegistry,
+      requestToolApproval: async (approvalInput) => {
+        const targetSession = this.sessionStore.getSession(approvalInput.workspaceId, approvalInput.sessionId);
+        // 后台自动化会话无法弹出交互式审批，默认拒绝高危操作
+        if (targetSession?.sessionOrigin === "automation") {
+          return "deny";
+        }
+        const approvalId = createId("appr");
+        this.emitEvent({
+          eventType: "tool.approval.requested",
+          workspaceId: approvalInput.workspaceId,
+          payload: {
+            approvalId,
+            sessionId: approvalInput.sessionId,
+            toolCallId: approvalInput.toolCallId,
+            toolName: approvalInput.toolName,
+            reason: approvalInput.reason,
+            riskLevel: approvalInput.riskLevel,
+            category: approvalInput.category,
+            inputSummary: approvalInput.inputSummary
+          }
+        });
+        return new Promise<"approve_once" | "approve_session" | "deny">((resolve) => {
+          const finishApproval = (decision: "approve_once" | "approve_session" | "deny") => {
+            if (!this.pendingToolApprovals.delete(approvalId)) {
+              return;
+            }
+            clearTimeout(timer);
+            approvalInput.signal?.removeEventListener("abort", onAbort);
+            this.emitEvent({
+              eventType: "tool.approval.resolved",
+              workspaceId: approvalInput.workspaceId,
+              payload: {
+                approvalId,
+                sessionId: approvalInput.sessionId,
+                decision
+              }
+            });
+            resolve(decision);
+          };
+          const onAbort = () => finishApproval("deny");
+          const timer = setTimeout(() => finishApproval("deny"), 300_000);
+          this.pendingToolApprovals.set(approvalId, {
+            workspaceId: approvalInput.workspaceId,
+            sessionId: approvalInput.sessionId,
+            resolve: finishApproval
+          });
+          if (approvalInput.signal) {
+            if (approvalInput.signal.aborted) {
+              finishApproval("deny");
+              return;
+            }
+            approvalInput.signal.addEventListener("abort", onAbort, { once: true });
+          }
+        });
+      },
       customInstructionsManager: this.customInstructionsManager,
       onSessionUpdated: (workspaceId, session) => {
         this.upsertCachedSession(workspaceId, session);
@@ -583,9 +652,78 @@ export class PaopaoRuntime {
         reason,
         expectedOutput,
         acceptanceCriteria,
+        resumeSessionId,
+        signal,
         metadata
       }) => {
         const agentDefinition = getAgentDefinition(agentType);
+        const resumedChildSession =
+          resumeSessionId
+            ? this.sessionStore.getSession(workspace.id, resumeSessionId)
+            : null;
+        if (
+          resumedChildSession &&
+          resumedChildSession.kind === "sidechain" &&
+          !this.runningSessions.has(resumedChildSession.id)
+        ) {
+          const promptId = createId("prompt");
+          const linkedTask = resumedChildSession.taskId
+            ? this.taskStore.getTask(workspace.id, resumedChildSession.taskId)
+            : null;
+          const resumeMessage = this.transcriptStore.appendMessage(workspace.id, resumedChildSession.id, {
+            role: "user",
+            kind: "text",
+            contentText: taskPrompt,
+            isSidechain: true,
+            taskId: resumedChildSession.taskId,
+            promptId
+          });
+          const nextCount = this.transcriptStore.listMessages(workspace.id, resumedChildSession.id).length;
+          const updatedChild = this.sessionStore.updateSession(workspace.id, resumedChildSession.id, {
+            status: "retrying",
+            lastMessageAt: resumeMessage.createdAt,
+            latestPromptId: promptId,
+            latestUserPrompt: taskPrompt,
+            messageCount: nextCount
+          });
+          this.upsertCachedSession(workspace.id, updatedChild);
+          this.emitEvent({
+            eventType: "session.updated",
+            workspaceId: workspace.id,
+            payload: { session: updatedChild }
+          });
+          const runResumed = async () => {
+            await this.runSession({
+              workspace,
+              sessionId: resumedChildSession.id,
+              initialUserPrompt: taskPrompt,
+              promptId,
+              resumeReason: "subagent_completion"
+            });
+            return this.finalizeSubagentRun({
+              workspace,
+              parentSessionId: parentSession.id,
+              childSessionId: resumedChildSession.id,
+              taskId: linkedTask?.id ?? resumedChildSession.taskId ?? "",
+              agentType: agentDefinition.agentType
+            });
+          };
+          if (executionMode === "background") {
+            void runResumed().catch((error) => {
+              this.logger.warn(
+                { err: error, childSessionId: resumedChildSession.id },
+                "Resumed background subagent failed"
+              );
+            });
+            return {
+              childSessionId: resumedChildSession.id,
+              taskId: linkedTask?.id ?? "",
+              summary: `Resumed ${agentDefinition.agentType} background session.`,
+              status: "running" as const
+            };
+          }
+          return await runResumed();
+        }
         const startedAt = nowIso();
         const promptId = createId("prompt");
         const task = this.taskStore.createTask(workspace.id, {
@@ -766,7 +904,29 @@ export class PaopaoRuntime {
           };
         }
 
-        return runToCompletion();
+        const onSyncAbort = () => {
+          try {
+            this.cancelTask({
+              workspaceRoot: workspace.id,
+              taskId: task.id,
+              reason: "Parent tool call timed out or was cancelled."
+            });
+          } catch {
+            // ignore if already finished
+          }
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onSyncAbort();
+          } else {
+            signal.addEventListener("abort", onSyncAbort, { once: true });
+          }
+        }
+        try {
+          return await runToCompletion();
+        } finally {
+          signal?.removeEventListener("abort", onSyncAbort);
+        }
       }
     });
 
@@ -1111,8 +1271,26 @@ export class PaopaoRuntime {
     }
 
     this.requestSessionCancellation(input.sessionId, reason);
+    this.denyPendingToolApprovalsForSession(input.sessionId);
     void bashProcessManager.killAllForSession(input.sessionId);
     return this.buildAppStateSnapshot();
+  }
+
+  private denyPendingToolApprovalsForSession(sessionId: string): void {
+    for (const [approvalId, pending] of [...this.pendingToolApprovals.entries()]) {
+      if (pending.sessionId === sessionId) {
+        pending.resolve("deny");
+        this.pendingToolApprovals.delete(approvalId);
+      }
+    }
+  }
+
+  resolveToolApprovalForApp(input: ResolveToolApprovalInput): void {
+    const pending = this.pendingToolApprovals.get(input.approvalId);
+    if (!pending) {
+      return;
+    }
+    pending.resolve(input.decision);
   }
 
   async truncateSessionAndRetry(input: {
@@ -1536,6 +1714,9 @@ export class PaopaoRuntime {
     const automation = this.automationStore.getAutomation(automationId);
     if (!automation) {
       throw new Error(`Automation not found: ${automationId}`);
+    }
+    if (this.runningAutomationIds.has(automation.id)) {
+      throw new Error(`Automation "${automation.name}" is already running.`);
     }
     return await this.executeAutomation(automation, "manual");
   }
@@ -2251,6 +2432,8 @@ export class PaopaoRuntime {
     skillId: string;
     scriptPath: string;
     args?: string[];
+    timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{
     stdout: string;
     stderr: string;
@@ -2298,11 +2481,36 @@ export class PaopaoRuntime {
       throw new Error(`Unsupported skill script type: ${extension || "(no extension)"}`);
     }
 
+    const allowedEnvKeys = [
+      "PATH",
+      "HOME",
+      "USERPROFILE",
+      "LANG",
+      "LC_ALL",
+      "TERM",
+      "TMPDIR",
+      "TEMP",
+      "TMP",
+      "USER",
+      "SHELL",
+      "ComSpec",
+      "SystemRoot"
+    ];
+    const sanitizedEnv: Record<string, string> = {};
+    for (const key of allowedEnvKeys) {
+      const value = process.env[key];
+      if (typeof value === "string" && value.length > 0) {
+        sanitizedEnv[key] = value;
+      }
+    }
+
     try {
       const { stdout, stderr } = await execFileAsync(command, commandArgs, {
         cwd,
+        timeout: input.timeoutMs ?? 60_000,
+        signal: input.signal,
         env: {
-          ...process.env,
+          ...sanitizedEnv,
           PAOPAO_WORKSPACE_ROOT: input.workspaceRoot,
           PAOPAO_SESSION_ID: input.sessionId,
           PAOPAO_SESSION_OUTPUT_DIR: sessionWorkingDirectories.sessionOutputDir,
@@ -2459,15 +2667,21 @@ export class PaopaoRuntime {
     if (!task) {
       throw new Error(`Task not found: ${input.taskId}`);
     }
-    if (task.kind !== "subagent") {
-      throw new Error("TaskCancel currently only supports subagent tasks.");
-    }
     if (task.status === "completed" || task.status === "failed" || task.status === "blocked") {
       return task;
     }
 
     const workspaceRef = task.workspaceId || input.workspaceRoot;
-    const reason = input.reason?.trim() || "Background subagent cancelled.";
+    const reason = input.reason?.trim() || (task.kind === "subagent" ? "Background subagent cancelled." : "Task cancelled.");
+    if (task.kind !== "subagent") {
+      const cancelledTask = this.taskStore.updateTask(workspaceRef, task.id, {
+        status: "blocked",
+        latestSummary: reason,
+        errorText: reason
+      });
+      this.emitTaskUpdated(task.workspaceId, cancelledTask);
+      return cancelledTask;
+    }
     if (task.childSessionId) {
       for (const childTask of this.listRunningSubagentTasksForParent(workspaceRef, task.childSessionId)) {
         this.cancelTask({
@@ -2479,6 +2693,8 @@ export class PaopaoRuntime {
       if (this.runningSessions.has(task.childSessionId)) {
         this.requestSessionCancellation(task.childSessionId, reason);
       }
+      this.denyPendingToolApprovalsForSession(task.childSessionId);
+      bashProcessManager.killAllForSession(task.childSessionId);
     }
 
     const cancelledTask = this.taskStore.updateTask(workspaceRef, task.id, {
@@ -2661,6 +2877,33 @@ export class PaopaoRuntime {
       parentNotificationMessageId: notificationMessage.id,
       parentNotifiedAt: notificationMessage.createdAt
     });
+
+    // 若父会话当前处于空闲等待态，自动反应式唤醒一轮以消费后台子代理交付的 handoff
+    if (
+      parentSession.status === "idle" &&
+      !this.runningSessions.has(parentSession.id) &&
+      !this.cancelledSessions.has(parentSession.id)
+    ) {
+      const wakePrompt = `Background subagent "${metadata.agentType}" (${input.taskId}) finished with status "${input.status}". Review the subagent update above and report or continue.`;
+      const wakePromptId = createId("prompt");
+      queueMicrotask(() => {
+        if (this.runningSessions.has(parentSession.id)) {
+          return;
+        }
+        void this.runSession({
+          workspace: input.workspace,
+          sessionId: parentSession.id,
+          initialUserPrompt: wakePrompt,
+          promptId: wakePromptId,
+          resumeReason: "subagent_completion"
+        }).catch((error) => {
+          this.logger.warn(
+            { err: error, parentSessionId: parentSession.id, childSessionId: input.childSessionId },
+            "Failed to reactively wake parent session after background subagent completion"
+          );
+        });
+      });
+    }
   }
 
   private finalizeSubagentRun(input: {
@@ -2735,17 +2978,32 @@ export class PaopaoRuntime {
       };
     }
 
+    const taskTerminalStatus: TaskStatus = failed
+      ? "failed"
+      : requiresAction
+        ? "blocked"
+        : "completed";
+    const subagentMetadataStatus = failed ? "failed" : "completed";
     this.subagentStore.updateMetadata(input.workspace.id, input.parentSessionId, input.childSessionId, {
-      status: failed ? "failed" : "completed",
+      status: subagentMetadataStatus,
       completedAt: nowIso(),
       summary,
       errorText: failed ? summary : undefined,
       handoff
     });
 
+    const nextPlan = task?.plan.map((step) => ({
+      ...step,
+      status: failed
+        ? ("failed" as const)
+        : requiresAction
+          ? ("blocked" as const)
+          : ("completed" as const)
+    }));
     const completedTask = this.taskStore.updateTask(input.workspace.id, input.taskId, {
       latestSummary: summary,
-      status: failed ? "failed" : "completed",
+      status: taskTerminalStatus,
+      ...(nextPlan ? { plan: nextPlan } : {}),
       errorText: failed ? summary : null
     });
     this.emitTaskUpdated(input.workspace.id, completedTask);
@@ -2765,6 +3023,14 @@ export class PaopaoRuntime {
         memoryExtraction.location,
         memoryExtraction.latestSequenceNo
       );
+      void this.autoDreamPipeline
+        .runLocation(input.workspace.id, memoryExtraction.location)
+        .catch((error) => {
+          this.logger.warn(
+            { err: error, workspaceId: input.workspace.id, location: memoryExtraction.location },
+            "Post-extraction AutoDream failed"
+          );
+        });
     }
     return {
       childSessionId: input.childSessionId,
@@ -2920,13 +3186,21 @@ export class PaopaoRuntime {
   }
 
   async runDueAutomations(referenceIso = nowIso()): Promise<AutomationRunSnapshot[]> {
-    const dueAutomations = this.automationStore.listDueAutomations(referenceIso);
+    const dueAutomations = this.automationStore
+      .listDueAutomations(referenceIso)
+      .filter((automation) => !this.runningAutomationIds.has(automation.id));
+    if (dueAutomations.length === 0) {
+      return [];
+    }
+
+    const concurrencyLimit = 3;
     const runs: AutomationRunSnapshot[] = [];
-    for (const automation of dueAutomations) {
-      if (this.runningAutomationIds.has(automation.id)) {
-        continue;
-      }
-      runs.push(await this.executeAutomation(automation, "scheduled", referenceIso));
+    for (let i = 0; i < dueAutomations.length; i += concurrencyLimit) {
+      const batch = dueAutomations.slice(i, i + concurrencyLimit);
+      const batchRuns = await Promise.all(
+        batch.map((automation) => this.executeAutomation(automation, "scheduled", referenceIso))
+      );
+      runs.push(...batchRuns);
     }
     return runs;
   }
@@ -2983,13 +3257,25 @@ export class PaopaoRuntime {
           ?.contentText ??
         sendResult.message.contentText;
 
+      const runStatus: AutomationRunSnapshot["status"] =
+        session.status === "error"
+          ? "failed"
+          : session.status === "requires_action" || session.status === "waiting_user"
+            ? "waiting_approval"
+            : "completed";
+
       run = this.automationStore.updateRun(automation.id, run.id, {
         sessionId: session.id,
         taskId: task?.id ?? null,
-        status: session.status === "error" ? "failed" : "completed",
+        status: runStatus,
         summary,
         errorText: session.status === "error" ? summary : null,
-        completedAt: nowIso()
+        completedAt: runStatus === "waiting_approval" ? null : nowIso()
+      });
+      this.emitEvent({
+        eventType: "automation.run.updated",
+        workspaceId: automation.workspaceId,
+        payload: { automationId: automation.id, run }
       });
       return run;
     } catch (error) {
@@ -2999,6 +3285,11 @@ export class PaopaoRuntime {
         errorText,
         summary: errorText,
         completedAt: nowIso()
+      });
+      this.emitEvent({
+        eventType: "automation.run.updated",
+        workspaceId: automation.workspaceId,
+        payload: { automationId: automation.id, run }
       });
       return run;
     } finally {
@@ -3040,6 +3331,15 @@ export class PaopaoRuntime {
     } as RuntimeEvent;
 
     this.events.emit("runtime-event", runtimeEvent);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.automationTicker) {
+      clearInterval(this.automationTicker);
+      this.automationTicker = null;
+    }
+    bashProcessManager.killAll();
+    await this.browserSessionManager.dispose();
   }
 }
 

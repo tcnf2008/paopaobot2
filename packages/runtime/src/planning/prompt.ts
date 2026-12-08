@@ -72,6 +72,7 @@ export type QueryProtocolMessage =
       role: "tool";
       tool_call_id: string;
       content: string;
+      images?: QueryProtocolImageContentPart[];
     };
 
 export function getQueryProtocolMessageText(message: QueryProtocolMessage): string {
@@ -128,7 +129,7 @@ function buildBaseSystemPrompt(): string {
     "- 最终回复保持简短、具体，直接对应已经完成的工作。",
 
     "# Agent 上下文",
-    "- Agent 日志路径：~/.paopao/logs/agent.log",
+    "- Agent 日志路径：~/.paopao/logs/app.log",
     "- Agent 数据目录：~/.paopao/",
     "- 用户安装和自定义 skills 目录：~/.paopao/skills/"
   ];
@@ -292,9 +293,6 @@ function buildFileEditingDisciplineOverlay(toolNames: string[]): string | null {
       : null,
     hasWrite
       ? "- 只有在创建新文件、整体重写，或局部编辑明显不合适时才使用 Write。"
-      : null,
-    hasWrite
-      ? "- 大文件或长文档不要默认一次性整块 Write；先写最小可用骨架，再分步补齐。"
       : null
   ]
     .filter(Boolean)
@@ -505,15 +503,13 @@ function buildSubagentDelegationOverlay(toolNames: string[]): string | null {
 
 function buildSessionTaskOverlay(
   session: Pick<SessionSnapshot, "kind" | "title">,
-  activeTask: TaskSnapshot | null,
+  _activeTask: TaskSnapshot | null,
   agentDefinition: AgentDefinition | null
 ): string {
   const sections = [
     "# Session 信息",
     `Session 类型：${session.kind}。`,
-    `Session 标题：${session.title}。`,
     agentDefinition ? `Agent 类型：${agentDefinition.agentType}。` : null,
-    activeTask ? `当前任务：${activeTask.title}。` : "当前任务：无。",
     session.kind === "sidechain"
       ? "这是一个被委派的 sidechain。请严格围绕委派任务行动，并为父流程返回有价值的结果。"
       : "这是主 session。请持续推进任务，直到完成或确实受阻。"
@@ -755,21 +751,30 @@ export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]
 
   for (const message of messages) {
     const normalized = getTranscriptMessageText(message).trim().replace(/\s+/g, " ").slice(0, 220);
+
+    if (message.kind === "tool_use") {
+      const toolName = getTranscriptToolName(message) ?? "tool";
+      const toolInput = getTranscriptToolInput(message) ?? {};
+      const filePath =
+        typeof toolInput.file_path === "string"
+          ? toolInput.file_path
+          : typeof toolInput.path === "string"
+            ? toolInput.path
+            : "";
+      if (filePath) {
+        filesTouched.push(filePath);
+      }
+      const actionDetail = normalized || filePath || (typeof toolInput.command === "string" ? toolInput.command.slice(0, 120) : "");
+      completedActions.push(actionDetail ? `Requested ${toolName}: ${actionDetail}` : `Requested ${toolName}`);
+      continue;
+    }
+
     if (!normalized) {
       continue;
     }
 
     if (message.role === "user") {
       facts.push(`User asked: ${normalized}`);
-    }
-    if (message.kind === "tool_use") {
-      const toolName = getTranscriptToolName(message) ?? "tool";
-      completedActions.push(`Requested ${toolName}: ${normalized}`);
-      const toolInput = getTranscriptToolInput(message) ?? {};
-      const filePath = typeof toolInput.file_path === "string" ? toolInput.file_path : "";
-      if (filePath) {
-        filesTouched.push(filePath);
-      }
     }
     if (message.kind === "tool_result") {
       completedActions.push(`Tool result: ${normalized}`);

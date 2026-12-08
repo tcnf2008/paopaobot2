@@ -272,6 +272,7 @@ export type AppSettings = {
   accessPermission: AppAccessPermission;
   models: LlmModelConfig[];
   defaultModelId: string | null;
+  fastModelId?: string | null;
   lastUsedModelId: string | null;
   lastUsedThinkingEffort: ThinkingEffort | null;
   /** 兼容镜像字段：同步自当前默认模型（无有效模型时为空字符串） */
@@ -624,6 +625,7 @@ export type AutomationSnapshot = {
   kind: AutomationKind;
   status: AutomationStatus;
   sessionStrategy: AutomationSessionStrategy;
+  memoryPolicy?: "read_only" | "isolated" | "shared";
   schedule: AutomationScheduleSnapshot;
   lastRunAt: string | null;
   nextRunAt: string | null;
@@ -634,6 +636,7 @@ export type AutomationSnapshot = {
 export type AutomationRunStatus =
   | "pending"
   | "running"
+  | "waiting_approval"
   | "completed"
   | "failed"
   | "cancelled";
@@ -1163,6 +1166,43 @@ export type RuntimeEvent =
       payload: {
         appSettings: AppSettings;
       };
+    }
+  | {
+      eventId: string;
+      eventType: "tool.approval.requested";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        approvalId: string;
+        sessionId: string;
+        toolCallId: string;
+        toolName: string;
+        reason: string;
+        riskLevel: "medium" | "high";
+        category: string;
+        inputSummary: string;
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "tool.approval.resolved";
+      workspaceId: string;
+      occurredAt: string;
+      payload: {
+        approvalId: string;
+        sessionId: string;
+        decision: "approve_once" | "approve_session" | "deny";
+      };
+    }
+  | {
+      eventId: string;
+      eventType: "automation.run.updated";
+      workspaceId: string | null;
+      occurredAt: string;
+      payload: {
+        automationId: string;
+        run: AutomationRunSnapshot;
+      };
     };
 
 export type WorkspaceEntrySnapshot = {
@@ -1178,6 +1218,13 @@ export type ListWorkspaceDirectoryInput = {
 
 export type ListWorkspaceDirectoryResult = {
   entries: WorkspaceEntrySnapshot[];
+};
+
+export type ResolveToolApprovalInput = {
+  workspaceId: string;
+  sessionId: string;
+  approvalId: string;
+  decision: "approve_once" | "approve_session" | "deny";
 };
 
 export interface DesktopApi {
@@ -1227,6 +1274,7 @@ export interface DesktopApi {
   openExternalPath(filePath: string): Promise<void>;
   openInstructionsFile(): Promise<void>;
   readCustomInstructionsPreview(): Promise<CustomInstructionsPreviewSnapshot>;
+  resolveToolApproval(input: ResolveToolApprovalInput): Promise<void>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

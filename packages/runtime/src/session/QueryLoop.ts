@@ -21,7 +21,8 @@ import type {
 import type { Logger } from "pino";
 import { ModelGateway, type ModelInvocationTarget } from "../model/gateway.ts";
 import {
-  deriveStructuredCompaction
+  deriveStructuredCompaction,
+  type QueryProtocolMessage
 } from "../planning/prompt.ts";
 import {
   buildCompactSummaryPrompt,
@@ -60,6 +61,7 @@ import {
 import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import { TurnContextAssembler } from "./TurnContextAssembler.ts";
+import type { LifecycleHookRegistry } from "../hooks/LifecycleHookRegistry.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { classifyModelError } from "../model/errors.ts";
 import { normalizeTranscriptForModel } from "./messageProtocol.ts";
@@ -92,6 +94,18 @@ type QueryLoopOptions = {
   subagentStore: SubagentStore;
   logger: Logger;
   getAppSettings: () => AppSettings;
+  hookRegistry?: LifecycleHookRegistry;
+  requestToolApproval?: (input: {
+    workspaceId: string;
+    sessionId: string;
+    toolCallId: string;
+    toolName: string;
+    reason: string;
+    riskLevel: "medium" | "high";
+    category: string;
+    inputSummary: string;
+    signal?: AbortSignal;
+  }) => Promise<"approve_once" | "approve_session" | "deny">;
   customInstructionsManager?: CustomInstructionsManager;
   onSessionUpdated: (workspaceId: string, session: SessionSnapshot) => void;
   onMessageCreated: (
@@ -243,6 +257,8 @@ type QueryLoopOptions = {
     reason?: string;
     expectedOutput?: string;
     acceptanceCriteria?: string[];
+    resumeSessionId?: string;
+    signal?: AbortSignal;
     metadata?: {
       memoryExtraction?: {
         sourceSessionId: string;
@@ -467,9 +483,7 @@ export class QueryLoop {
     let finalSummary = newSummary.trim();
     if (existingCompaction) {
       const prevSummary = existingCompaction.summaryText.trim();
-      const isFallbackSummary =
-        finalSummary.startsWith("更早的 transcript 摘要：") ||
-        finalSummary.startsWith("Session memory 摘要：");
+      const isFallbackSummary = finalSummary.startsWith("更早的 transcript 摘要：");
 
       // 如果属于 fallback 摘要且当前摘要并未包含旧摘要内容，才进行前置拼接，防止多轮降级重复累赘堆叠
       if (isFallbackSummary) {
@@ -479,6 +493,43 @@ export class QueryLoop {
       }
     }
     return QueryLoop.enforceCompactionSummaryTokenLimit(finalSummary);
+  }
+
+  /**
+   * 对送往摘要/SessionMemory 模型的消息进行预算保护，防止 Reactive Compaction 时再次因超长报错。
+   */
+  static trimMessagesForSummaryBudget(
+    messages: QueryProtocolMessage[],
+    maxInputTokens: number
+  ): QueryProtocolMessage[] {
+    if (estimateQueryProtocolMessagesTokens(messages) <= maxInputTokens) {
+      return messages;
+    }
+
+    // 优先压缩历史 tool 结果（保留首尾各 240 字符）
+    const compactedTools = messages.map((message) => {
+      if (message.role !== "tool" || message.content.length <= 600) {
+        return message;
+      }
+      return {
+        ...message,
+        content: `${message.content.slice(0, 240)}\n... [摘要阶段裁剪] ...\n${message.content.slice(-240)}`
+      };
+    });
+
+    if (estimateQueryProtocolMessagesTokens(compactedTools) <= maxInputTokens) {
+      return compactedTools;
+    }
+
+    // 若仍超标，从头部逐步丢弃最早的消息（同时跳过孤立的 tool 消息），保留最近上下文
+    const kept = [...compactedTools];
+    while (kept.length > 2 && estimateQueryProtocolMessagesTokens(kept) > maxInputTokens) {
+      kept.shift();
+      while (kept.length > 1 && kept[0]?.role === "tool") {
+        kept.shift();
+      }
+    }
+    return kept;
   }
 
   private static readonly MODEL_RETRY_DELAYS_MS = [3_000, 4_000, 5_000, 6_000, 10_000] as const;
@@ -529,6 +580,8 @@ export class QueryLoop {
     this.toolPipeline = new ToolExecutionPipeline({
       logger: options.logger.child({ component: "tool-pipeline" }),
       getAppSettings: options.getAppSettings,
+      hookRegistry: options.hookRegistry,
+      requestToolApproval: options.requestToolApproval,
       sessionStore: options.sessionStore,
       transcriptStore: options.transcriptStore,
       taskStore: options.taskStore,
@@ -573,6 +626,9 @@ export class QueryLoop {
     let lastTaskUpdateVersion = 0;
     let taskClosureRepairCount = 0;
     let taskClosureRepairNotes: string[] = [];
+    let lengthContinuationCount = 0;
+    let emptyResponseRetryCount = 0;
+    const recentReadCallSignatures: string[] = [];
     const runUsageMetrics = {
       modelCalls: 0,
       inputTokens: 0,
@@ -712,6 +768,7 @@ export class QueryLoop {
         });
         const modelTarget: ModelInvocationTarget = {
           modelId: refreshedSession.modelId ?? null,
+          modelTier: agentDefinition?.modelTier ?? "primary",
           thinkingEffort: refreshedSession.thinkingEffort ?? null
         };
         const contextBudget = this.options.modelGateway.getContextBudget(modelTarget);
@@ -832,7 +889,15 @@ export class QueryLoop {
         } catch (error) {
           if (input.signal?.aborted) {
             if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
-              throw error;
+              const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
+                role: "assistant",
+                kind: "status",
+                contentText: "Run cancelled.",
+                isSidechain: refreshedSession.kind === "sidechain",
+                taskId: refreshedSession.taskId,
+                promptId: input.promptId
+              });
+              this.finishSession(input.workspace, refreshedSession, abortedMessage.createdAt, "idle");
             }
             return;
           }
@@ -941,6 +1006,8 @@ export class QueryLoop {
           substantiveWorkVersion,
           lastTaskUpdateVersion,
           taskClosureRepairCount,
+          lengthContinuationCount,
+          emptyResponseRetryCount,
           visibleMessages
         });
 
@@ -978,6 +1045,53 @@ export class QueryLoop {
           ) {
             lastFailedToolSignature = null;
             consecutiveSameToolFailureCount = 0;
+            // 检测“成功但无进展”的重复只读调用，防止空转至 1,000 轮
+            const readOps = evaluation.operations.filter(
+              (op): op is Extract<QueryLoopTurnOperation, { type: "tool_execution" }> =>
+                op.type === "tool_execution" &&
+                (op.execution.plan.toolName === "Read" ||
+                  op.execution.plan.toolName === "Grep" ||
+                  op.execution.plan.toolName === "Glob")
+            );
+            const hasWriteOp = evaluation.operations.some(
+              (op) =>
+                op.type === "tool_execution" &&
+                op.execution.plan.toolName !== "Read" &&
+                op.execution.plan.toolName !== "Grep" &&
+                op.execution.plan.toolName !== "Glob"
+            );
+            if (hasWriteOp) {
+              recentReadCallSignatures.length = 0;
+            } else if (readOps.length === 1) {
+              const sig = `${readOps[0].execution.plan.toolName}:${JSON.stringify(readOps[0].execution.plan.input)}`;
+              recentReadCallSignatures.push(sig);
+              if (recentReadCallSignatures.length > 12) {
+                recentReadCallSignatures.shift();
+              }
+              const sameSigCount = recentReadCallSignatures.filter((entry) => entry === sig).length;
+              if (sameSigCount >= 5) {
+                const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
+                  role: "assistant",
+                  kind: "status",
+                  contentText:
+                    "检测到连续多次重复执行完全相同的只读查询且无新进展，已自动收尾。请明确下一步操作或直接告知当前结论。",
+                  isSidechain: refreshedSession.kind === "sidechain",
+                  taskId: refreshedSession.taskId,
+                  promptId: input.promptId
+                });
+                this.finishSession(input.workspace, refreshedSession, abortedMessage.createdAt, "idle");
+                return;
+              }
+              if (sameSigCount >= 3) {
+                doomLoopGuardNotes = [
+                  [
+                    "# No-Progress Read Loop Guard",
+                    `你已连续 ${sameSigCount} 次执行完全相同的只读查询（${readOps[0].execution.plan.toolName}）。`,
+                    "- 请勿继续重复相同查询；基于已有上下文直接进入修改、切换排查方向或向用户汇报当前结论。"
+                  ].join("\n")
+                ];
+              }
+            }
             // 若存在滑动窗口内高频重复失败的目标，即使中间夹杂了其他成功调用（如 Read），仍保留警告/熔断能力
             if (failedTarget) {
               const windowSameTargetCount = recentFailureTargetWindow.filter(
@@ -1055,6 +1169,40 @@ export class QueryLoop {
               ];
             }
           }
+          continue;
+        }
+
+        if (evaluation.transition === "continue_length") {
+          lengthContinuationCount += 1;
+          const partialContent = evaluation.thinkingBlocks?.length
+            ? [
+                ...evaluation.thinkingBlocks,
+                { type: "text" as const, text: evaluation.assistantText }
+              ]
+            : undefined;
+          this.appendMessage(input.workspace, input.sessionId, {
+            role: "assistant",
+            kind: "text",
+            content: partialContent,
+            contentText: evaluation.assistantText,
+            thought: evaluation.thought ?? undefined,
+            isSidechain: refreshedSession.kind === "sidechain",
+            taskId: refreshedSession.taskId,
+            promptId: input.promptId
+          });
+          doomLoopGuardNotes = [
+            "# Length Continuation",
+            "你上一条回复因达到单轮输出长度上限（max_tokens）而被截断。请紧接着上文未完成的位置继续输出剩余内容，不要重复已输出的部分。"
+          ];
+          continue;
+        }
+
+        if (evaluation.transition === "retry_empty") {
+          emptyResponseRetryCount += 1;
+          doomLoopGuardNotes = [
+            "# Empty Response Recovery",
+            "上一轮未输出任何有效正文或工具调用（可能思考耗尽了输出预算）。请精简思考过程，直接给出明确结论或发起下一步工具调用。"
+          ];
           continue;
         }
 
@@ -1330,6 +1478,7 @@ export class QueryLoop {
       signal
     );
     signal?.throwIfAborted();
+    // 首次压缩可直接复用覆盖到切点的 sessionMemory；若已存在历史 compaction，则必须走二阶重总结融合
     const summaryText = await this.generateCompactionSummary(
       workspace.id,
       session.id,
@@ -1337,7 +1486,7 @@ export class QueryLoop {
       messagesToCompact,
       structuredSummary,
       existingCompaction,
-      sessionMemory,
+      existingCompaction ? null : sessionMemory,
       agentType,
       signal
     );
@@ -1433,6 +1582,11 @@ export class QueryLoop {
       collapseContext: true,
       includeImages: false
     });
+    const budget = this.options.modelGateway.getContextBudget({ modelId: sessionModelId });
+    const summaryInputMessages = QueryLoop.trimMessagesForSummaryBudget(
+      normalized.messages,
+      Math.max(4_000, Math.floor(budget.contextWindowTokens * 0.75))
+    );
 
     try {
       const manifestNotes = this.turnContextAssembler.getDurableMemoryManifestNotes(
@@ -1446,13 +1600,12 @@ export class QueryLoop {
         messages: [
           ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
           ...buildCompactSummaryPrompt({
-            messages: normalized.messages,
+            messages: summaryInputMessages,
             structuredSummary,
             existingCompaction
           })
         ],
-        maxOutputTokens: this.options.modelGateway.getContextBudget({ modelId: sessionModelId })
-          .compactSummaryMaxTokens,
+        maxOutputTokens: budget.compactSummaryMaxTokens,
         signal
       });
       if (generatedSummary?.trim()) {
@@ -1538,6 +1691,11 @@ export class QueryLoop {
         issues: repaired.issues,
         includeImages: false
       });
+      const budget = this.options.modelGateway.getContextBudget({ modelId: session.modelId ?? null });
+      const summaryInputMessages = QueryLoop.trimMessagesForSummaryBudget(
+        normalized.messages,
+        Math.max(4_000, Math.floor(budget.contextWindowTokens * 0.75))
+      );
 
       let content: string | null = null;
       const projectMemoryManifest = this.options.memoryStore.readIndex(workspace.id, {
@@ -1559,15 +1717,11 @@ export class QueryLoop {
               session,
               existingMemory,
               projectMemoryManifest,
-              messages: normalized.messages,
+              messages: summaryInputMessages,
               upToSequenceNo: latestSequenceNo
             })
           ],
-          maxOutputTokens: Math.min(
-            2_048,
-            this.options.modelGateway.getContextBudget({ modelId: session.modelId ?? null })
-              .compactSummaryMaxTokens
-          ),
+          maxOutputTokens: Math.min(2_048, budget.compactSummaryMaxTokens),
           signal
         });
       } catch (error) {
@@ -1644,13 +1798,30 @@ export class QueryLoop {
     }
 
     const assistantText = this.buildAssistantResponseText(input);
+    const finishReason = input.decision?.finishReason ?? null;
     if (!assistantText) {
+      if ((input.emptyResponseRetryCount ?? 0) < 1) {
+        return {
+          transition: "retry_empty",
+          trace
+        };
+      }
       return {
         transition: "await_user",
         assistantText:
           input.iterationNo > 1
             ? "I reached a state where I need more specific guidance to continue."
             : "I need a more specific instruction or a concrete command to continue.",
+        trace
+      };
+    }
+
+    if (finishReason === "length" && (input.lengthContinuationCount ?? 0) < 2) {
+      return {
+        transition: "continue_length",
+        assistantText,
+        thought: input.decision?.thought ?? null,
+        thinkingBlocks: this.extractTranscriptThinkingBlocks(input.decision),
         trace
       };
     }
@@ -2344,19 +2515,34 @@ export class QueryLoop {
     };
   }
 
+  private isConcurrentSafeExecution(execution: QueryLoopToolExecution): boolean {
+    if (isConcurrentReadOnlyTool(execution.plan.toolName)) {
+      return true;
+    }
+    if (execution.plan.toolName === "Subagent") {
+      const input = execution.plan.input;
+      if (input.execution_mode === "background") {
+        return true;
+      }
+      const agentType = typeof input.agent_type === "string" ? input.agent_type : "general-purpose";
+      return Boolean(getAgentDefinition(agentType).readOnly);
+    }
+    return false;
+  }
+
   private collectConcurrentReadOnlyBatch(
     executions: QueryLoopToolExecution[],
     startIndex: number
   ): QueryLoopToolExecution[] {
     const firstExecution = executions[startIndex];
-    if (!firstExecution || !isConcurrentReadOnlyTool(firstExecution.plan.toolName)) {
+    if (!firstExecution || !this.isConcurrentSafeExecution(firstExecution)) {
       return firstExecution ? [firstExecution] : [];
     }
 
     const batch: QueryLoopToolExecution[] = [];
     for (let index = startIndex; index < executions.length; index += 1) {
       const execution = executions[index];
-      if (!execution || !isConcurrentReadOnlyTool(execution.plan.toolName)) {
+      if (!execution || !this.isConcurrentSafeExecution(execution)) {
         break;
       }
       batch.push(execution);
@@ -2554,6 +2740,11 @@ export class QueryLoop {
       messageCount: finalMessages.length
     });
 
+    void this.options.hookRegistry?.runSessionEnd({
+      workspace,
+      session: updatedSession,
+      status
+    });
     const agentType = this.getSessionAgentType(workspace.id, updatedSession);
     const sessionMemoryUpdate = this.updateSessionMemory(
       workspace,
@@ -2567,7 +2758,9 @@ export class QueryLoop {
         "Session memory background update failed"
       );
     });
-    const shouldRunMemoryExtraction = agentType !== "memory-extractor";
+    const shouldRunMemoryExtraction =
+      agentType !== "memory-extractor" &&
+      updatedSession.sessionOrigin !== "automation";
     const extraction = shouldRunMemoryExtraction
       ? this.options.memoryExtractionPipeline.extractFromSession({
           workspace,

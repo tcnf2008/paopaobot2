@@ -1,7 +1,7 @@
 {
   "name": "@paopao/desktop",
   "private": true,
-  "version": "0.9.12",
+  "version": "0.9.13",
   "description": "PaopaoBot desktop app",
   "author": "wanghaipeng",
   "productName": "泡泡Bot",

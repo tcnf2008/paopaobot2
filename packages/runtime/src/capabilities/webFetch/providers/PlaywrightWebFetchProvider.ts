@@ -1,4 +1,5 @@
 import { resolveBrowserExecutablePath } from "../../../browser/BrowserSessionManager.ts";
+import { assertSafePublicHttpUrl } from "../../../security/PermissionPolicyEngine.ts";
 import type { RawWebPage, WebFetchProvider } from "../types.ts";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -10,10 +11,7 @@ export class PlaywrightWebFetchProvider implements WebFetchProvider {
     url: string;
     signal?: AbortSignal;
   }): Promise<RawWebPage> {
-    const url = new URL(input.url);
-    if (!["http:", "https:"].includes(url.protocol)) {
-      throw new Error("Only http and https URLs are supported.");
-    }
+    const url = assertSafePublicHttpUrl(input.url);
 
     const { chromium } = await import("playwright-core");
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ?? resolveBrowserExecutablePath();

@@ -41,6 +41,7 @@ import type {
   ReloadSkillsInput,
   RenameSessionInput,
   ReorderWorkspacesInput,
+  ResolveToolApprovalInput,
   SaveAttachmentInput,
   SelectSessionInput,
   SetWorkspaceCollapsedInput,
@@ -504,6 +505,10 @@ app.whenReady().then(async () => {
     return runtime.triggerAutomationNowForApp(input);
   });
 
+  handleIpc("paopao:tool-approval-resolve", (input: ResolveToolApprovalInput) => {
+    runtime.resolveToolApprovalForApp(input);
+  });
+
   handleIpc("paopao:workspace-list-directory", (input: ListWorkspaceDirectoryInput) => {
     return runtime.listWorkspaceDirectoryForApp(input);
   });
@@ -598,6 +603,10 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       await createMainWindow();
     }
+  });
+
+  app.on("before-quit", () => {
+    void runtime.dispose();
   });
 });
 
