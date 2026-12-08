@@ -44,6 +44,7 @@ export class PlaywrightWebFetchProvider implements WebFetchProvider {
       } catch {
         // Keep the already rendered DOM when the page never becomes fully idle.
       }
+      await scrollToTriggerLazyContent(page, input.signal);
       const [html, finalUrl, title] = await Promise.all([page.content(), page.url(), page.title()]);
       return {
         url: input.url,
@@ -57,6 +58,56 @@ export class PlaywrightWebFetchProvider implements WebFetchProvider {
       };
     } finally {
       await browser.close();
+    }
+  }
+}
+
+/**
+ * Incrementally scrolls long pages so IntersectionObserver / viewport-gated portal feeds render.
+ */
+async function scrollToTriggerLazyContent(
+  page: {
+    evaluate: <T>(fn: () => T) => Promise<T>;
+    waitForTimeout: (ms: number) => Promise<void>;
+    waitForLoadState: (state: "networkidle", options?: { timeout?: number }) => Promise<void>;
+  },
+  signal?: AbortSignal
+): Promise<void> {
+  const maxSteps = 10;
+  const stepDelayMs = 250;
+  const startedAt = Date.now();
+  const maxDurationMs = 3_500;
+
+  let moved = false;
+  for (let step = 0; step < maxSteps; step += 1) {
+    if (signal?.aborted || Date.now() - startedAt >= maxDurationMs) {
+      break;
+    }
+    const status = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const scrollHeight = Math.max(doc?.scrollHeight ?? 0, document.body?.scrollHeight ?? 0);
+      const viewportHeight = window.innerHeight || 720;
+      const currentY = window.scrollY || window.pageYOffset || 0;
+      if (scrollHeight <= viewportHeight + 40 || currentY + viewportHeight >= scrollHeight - 20) {
+        return { done: true, scrolled: false };
+      }
+      window.scrollBy(0, Math.round(viewportHeight * 0.9));
+      return { done: false, scrolled: true };
+    });
+    if (status.scrolled) {
+      moved = true;
+      await page.waitForTimeout(stepDelayMs);
+    }
+    if (status.done) {
+      break;
+    }
+  }
+
+  if (moved && !signal?.aborted) {
+    try {
+      await page.waitForLoadState("networkidle", { timeout: 1_200 });
+    } catch {
+      // Best-effort settle after lazy loads.
     }
   }
 }

@@ -315,3 +315,62 @@ test("WebFetchService preserves API documentation parameter tables inside form e
   assert.match(response.data.content_markdown, /目标用户的唯一业务编号/);
   assert.match(response.data.content_markdown, /nickname/);
 });
+
+test("PortalExtractor extracts >8 sections without sibling container bleed or article-link heading duplication", async () => {
+  const sectionsHtml = Array.from({ length: 10 }, (_, idx) => {
+    const n = idx + 1;
+    return `
+      <div class="channel-row">
+        <div class="col-main">
+          <div class="card-title"><span class="title">频道${n}</span><a href="https://news.example.com/more-${n}">更多</a></div>
+          <a class="title" href="https://news.example.com/p${n}-1">频道${n}头条新闻一</a>
+          <a class="title" href="https://news.example.com/p${n}-2">频道${n}头条新闻二</a>
+          <a class="title" href="https://news.example.com/p${n}-3">频道${n}头条新闻三</a>
+        </div>
+      </div>
+    `;
+  }).join("\n");
+
+  const service = new WebFetchService({
+    httpProvider: createProvider("node_http_readability", (url) => ({
+      url,
+      finalUrl: url,
+      titleHint: "大型门户",
+      contentType: "text/html",
+      statusCode: 200,
+      bodyKind: "html",
+      bodyText: `
+        <html>
+          <head><title>大型门户</title></head>
+          <body>
+            <div class="channel-row">
+              <div class="col-empty">
+                <div class="card-title"><span class="title">空壳频道</span><a href="https://news.example.com/empty-more">更多</a></div>
+              </div>
+              <div class="col-sibling">
+                <div class="card-title"><span class="title">股市指数看板</span></div>
+                <a href="https://gu.example.com/sh000001">上证指数 3639.59</a>
+                <a href="https://gu.example.com/sz399001">深证成指 10768.18</a>
+                <a href="https://gu.example.com/sz399006">创业板指 2335.84</a>
+              </div>
+            </div>
+            ${sectionsHtml}
+          </body>
+        </html>
+      `,
+      provider: "node_http_readability"
+    }))
+  });
+
+  const response = await service.fetch({
+    url: "https://portal.example.com/",
+    extraction_mode: "portal"
+  });
+
+  assert.ok(response.data.section_titles.includes("股市指数看板"));
+  assert.ok(!response.data.section_titles.includes("空壳频道"), "Empty section must not steal sibling links");
+  assert.ok(!response.data.section_titles.includes("频道1头条新闻一"), "Article link must not be treated as section heading");
+  assert.ok(response.data.section_titles.includes("频道1"));
+  assert.ok(response.data.section_titles.includes("频道10"));
+  assert.equal(response.data.section_titles.length, 11);
+});

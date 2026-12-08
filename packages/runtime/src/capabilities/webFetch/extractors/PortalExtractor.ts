@@ -3,6 +3,10 @@ import type { ExtractedWebContent } from "../types.ts";
 import { cleanDocument, extractMetaDescription, extractTitle } from "../transform/cleanHtml.ts";
 import { buildExcerpt, estimateWordCount, normalizeMarkdown, normalizeText } from "../transform/markdown.ts";
 
+const MAX_PORTAL_SECTIONS = 32;
+const MAX_LINKS_PER_SECTION = 15;
+const MAX_CONTAINER_ASCENT_STEPS = 4;
+
 type PortalSection = {
   title: string;
   links: Array<{
@@ -33,18 +37,18 @@ export class PortalExtractor {
     if (description) {
       markdownLines.push(description);
     }
-    for (const section of sections.slice(0, 8)) {
+    for (const section of sections.slice(0, MAX_PORTAL_SECTIONS)) {
       markdownLines.push(`## ${section.title}`);
-      for (const link of section.links.slice(0, 8)) {
+      for (const link of section.links.slice(0, MAX_LINKS_PER_SECTION)) {
         markdownLines.push(`- [${link.text}](${link.href})`);
       }
       markdownLines.push("");
     }
 
     const textParts: string[] = description ? [description] : [];
-    for (const section of sections.slice(0, 8)) {
+    for (const section of sections.slice(0, MAX_PORTAL_SECTIONS)) {
       textParts.push(section.title);
-      textParts.push(...section.links.slice(0, 8).map((link) => link.text));
+      textParts.push(...section.links.slice(0, MAX_LINKS_PER_SECTION).map((link) => link.text));
     }
     const contentText = normalizeText(textParts.join("\n"));
     return {
@@ -52,7 +56,7 @@ export class PortalExtractor {
       excerpt: description ?? buildExcerpt(contentText),
       content_markdown: normalizeMarkdown(markdownLines.join("\n")),
       content_text: contentText,
-      section_titles: sections.slice(0, 12).map((section) => section.title),
+      section_titles: sections.slice(0, MAX_PORTAL_SECTIONS).map((section) => section.title),
       word_count: estimateWordCount(contentText),
       kind: "portal"
     };
@@ -62,30 +66,35 @@ export class PortalExtractor {
     const sections: PortalSection[] = [];
     const seenTitles = new Set<string>();
     const seenContainers = new Set<Element>();
+    const seenLinkSets: Array<Set<string>> = [];
 
-    for (const heading of Array.from(
-      document.querySelectorAll("h1, h2, h3, .title, .card-title, [role='heading']")
-    )) {
-      const title = cleanSectionTitle(heading.textContent ?? "");
-      if (!isMeaningfulSectionTitle(title)) {
+    const candidatesHeadings = collectSectionHeadings(document);
+
+    for (const { element: heading, title } of candidatesHeadings) {
+      if (seenTitles.has(title)) {
         continue;
       }
-      const container = findSectionContainer(heading, baseUrl);
-      if (!container || seenContainers.has(container) || seenTitles.has(title)) {
+      const container = findSectionContainer(heading, title, candidatesHeadings, baseUrl);
+      if (!container || seenContainers.has(container)) {
         continue;
       }
 
-      const links = extractMeaningfulLinks(container, baseUrl, 8);
-      if (links.length < 3) {
+      const links = extractMeaningfulLinks(container, baseUrl, MAX_LINKS_PER_SECTION);
+      if (links.length < 3 || hasHighLinkOverlap(links, seenLinkSets)) {
         continue;
       }
 
       sections.push({ title, links });
       seenTitles.add(title);
       seenContainers.add(container);
-      if (sections.length >= 8) {
+      seenLinkSets.push(new Set(links.map((link) => link.href)));
+      if (sections.length >= MAX_PORTAL_SECTIONS) {
         return sections;
       }
+    }
+
+    if (sections.length > 0) {
+      return sections;
     }
 
     const candidates = Array.from(document.querySelectorAll("main, section, article, div"))
@@ -100,8 +109,8 @@ export class PortalExtractor {
       );
 
     for (const { element } of candidates) {
-      const links = extractMeaningfulLinks(element, baseUrl, 8);
-      if (links.length < 4) {
+      const links = extractMeaningfulLinks(element, baseUrl, MAX_LINKS_PER_SECTION);
+      if (links.length < 4 || hasHighLinkOverlap(links, seenLinkSets)) {
         continue;
       }
       const title =
@@ -113,7 +122,8 @@ export class PortalExtractor {
       }
       sections.push({ title, links });
       seenTitles.add(title);
-      if (sections.length >= 8) {
+      seenLinkSets.push(new Set(links.map((link) => link.href)));
+      if (sections.length >= MAX_PORTAL_SECTIONS) {
         break;
       }
     }
@@ -122,15 +132,118 @@ export class PortalExtractor {
   }
 }
 
-function findSectionContainer(heading: Element, baseUrl: string): Element | null {
+type HeadingCandidate = {
+  element: Element;
+  title: string;
+};
+
+function collectSectionHeadings(document: Document): HeadingCandidate[] {
+  const raw = Array.from(
+    document.querySelectorAll("h1, h2, h3, .title, .card-title, [role='heading']")
+  );
+  const accepted: HeadingCandidate[] = [];
+
+  for (const element of raw) {
+    // Skip article links styled with `.title` or headings nested inside an anchor card.
+    if (element.tagName === "A" || hasAncestorTag(element, "A")) {
+      continue;
+    }
+    // Skip inner nested heading elements when an outer heading container (e.g. `.card-title > .title`) was already accepted.
+    if (accepted.some((item) => isAncestor(item.element, element))) {
+      continue;
+    }
+    const title = extractHeadingTitle(element);
+    if (!isMeaningfulSectionTitle(title)) {
+      continue;
+    }
+    accepted.push({ element, title });
+  }
+  return accepted;
+}
+
+function findSectionContainer(
+  heading: Element,
+  headingTitle: string,
+  allHeadings: HeadingCandidate[],
+  baseUrl: string
+): Element | null {
   let current: Element | null = heading;
-  while (current) {
-    if (extractMeaningfulLinks(current, baseUrl, 8).length >= 3) {
+  for (let depth = 0; current && depth <= MAX_CONTAINER_ASCENT_STEPS; depth += 1) {
+    const tag = current.tagName;
+    if (tag === "BODY" || tag === "HTML" || tag === "MAIN") {
+      break;
+    }
+    // Stop ascending if this container spans another independent section heading.
+    const spansOtherHeading = allHeadings.some(
+      (other) =>
+        other.element !== heading &&
+        other.title !== headingTitle &&
+        !isAncestor(heading, other.element) &&
+        isAncestor(current!, other.element)
+    );
+    if (spansOtherHeading) {
+      break;
+    }
+    if (extractMeaningfulLinks(current, baseUrl, MAX_LINKS_PER_SECTION).length >= 3) {
       return current;
     }
     current = current.parentElement;
   }
   return null;
+}
+
+function hasHighLinkOverlap(
+  links: Array<{ href: string }>,
+  seenLinkSets: Array<Set<string>>
+): boolean {
+  if (links.length === 0) {
+    return false;
+  }
+  for (const existing of seenLinkSets) {
+    let overlap = 0;
+    for (const link of links) {
+      if (existing.has(link.href)) {
+        overlap += 1;
+      }
+    }
+    if (overlap / links.length >= 0.8) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractHeadingTitle(element: Element): string {
+  const clone = element.cloneNode(true) as Element;
+  for (const anchor of Array.from(clone.querySelectorAll("a"))) {
+    const text = normalizeInlineText(anchor.textContent ?? "");
+    if (/^(更多|查看全部|全部|more|view all)$/i.test(text)) {
+      anchor.remove();
+    }
+  }
+  return cleanSectionTitle(clone.textContent ?? "");
+}
+
+function isAncestor(ancestor: Element, node: Element): boolean {
+  let current: Element | null = node.parentElement;
+  while (current) {
+    if (current === ancestor) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function hasAncestorTag(node: Element, tagName: string): boolean {
+  let current: Element | null = node.parentElement;
+  while (current) {
+    if (current.tagName === tagName) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+  return false;
 }
 
 function extractMeaningfulLinks(root: ParentNode, baseUrl: string, limit: number) {
