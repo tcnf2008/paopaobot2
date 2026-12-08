@@ -1,303 +1,128 @@
 # AGENTS.md
 
-## 项目定位
+## 1. 项目定位与架构
 
-`paopaobot2` 当前不是一个“只有聊天 UI 的壳”，而是一个已经打通了桌面端、runtime、工具系统、持久化、技能、任务、记忆、浏览器会话和自动化的本地 agent 平台。
+`paopaobot2` 是一个打通桌面端、Agent Runtime、工具系统、MCP、持久化、技能、任务、记忆、浏览器会话与自动化的本地 Agent 平台。
 
-当前代码形态可以概括为：
+仓库采用 `pnpm workspace` 三层架构（跨层改动需同步检查边界）：
 
-- `apps/desktop`：Electron + React 桌面应用，负责工作区侧边栏、聊天区、任务区、技能库、自动化中心、设置面板、附件预览等交互。
-- `packages/runtime`：真正的 agent runtime。负责 session/query loop、tool pipeline、memory、task、subagent、automation、browser、skill catalog、persistence、model gateway。
-- `packages/shared`：跨层共享类型、快照结构、工具名、浏览器/附件/自动化/任务等协议定义。
+- `apps/desktop`：Electron + React 桌面端。负责工作区/会话树、聊天流式渲染、任务面板、技能库、自动化中心、命令面板、多文件夹工作区弹窗、设置与附件预览。
+- `packages/shared`：跨层协议层。定义 `ToolName`、各类 Snapshot（session / task / automation / browser / attachment / skill）、`AppSettings`、Runtime 事件协议及共享辅助函数。
+- `packages/runtime`：核心运行时。负责 `QueryLoop`、`TurnContextAssembler`、`ToolExecutionPipeline`、模型网关（含原生 Anthropic SSE streaming 与 Prompt Caching）、MCP Client Host、生命周期 Hooks、权限策略、记忆系统、任务与子代理、浏览器与 Web 抓取、自动化与持久化。
 
-请默认这是一个跨层系统。很多改动表面在 UI，实质会牵到 shared snapshot 和 runtime 事件流；很多改动表面在 runtime，也会牵到 desktop 展示和 IPC。
+> **基本原则**：不要把 `docs/` 或根目录设计文档里的未来规划直接当成已实现；一切以当前代码和入口文件为准。
 
-## 当前已实现的主要功能
+---
 
-基于当前代码，项目已经有这些落地能力：
+## 2. 快速导航（先看代码再看文档）
 
-- 工作区管理：打开工作区、关闭工作区、侧边栏排序、折叠、会话切换。
-- 会话系统：创建会话、选择会话、重命名、删除、继续会话、取消运行中的会话。
-- 聊天与流式渲染：runtime 通过事件流把消息、stream delta、任务更新推给 renderer。
-- 工具调用体系：已接入 `Read`、`Edit`、`Write`、`Bash`、`Grep`、`Glob`、`WebFetch`、`WebSearch`、`AttachFile`、memory tools、task tools、skill tools、browser tools、subagent tool。
-- 任务系统：显式 task 创建、更新、取消、列表展示；桌面端已有独立任务面板。
-- 子代理系统：runtime 内已实现 agent registry、subagent context/handoff、sidechain session 与持久化。
-- 记忆系统：session memory、project memory、agent/global memory、memory extraction、memory consolidation、auto dream pipeline。
-- 技能系统：builtin skill + user/global skill catalog，支持 reload、import、export、load、run、usage tracking。
-- 浏览器能力：BrowserOpen / Inspect / Action / Screenshot，底层通过 Puppeteer 驱动无头浏览器并持久化 browser session snapshot。
-- Web 内容抓取：`web.fetch` capability，包含 HTTP provider、Playwright fallback、article/portal extractor、markdown/text 转换。
-- 自动化：自动化创建、更新、删除、立即触发、运行历史查询；桌面端已有 Automation Center。
-- 附件系统：会话附件导入、存储、预览、打开、另存；Electron 注册了 `paopao-attachment://` 协议。
-- 应用设置：LLM 基础配置、上下文窗口/输出 token、任务面板折叠状态等。
-- 持久化：workspace、session、transcript、task、artifact、attachment、memory、browser session、automation、skill usage 都已落盘。
-- 日志：runtime 和 desktop main 都已接入统一 logger。
+### 核心入口（按排查顺序）
+1. `packages/shared/src/index.ts` — 跨层协议、工具名与 Snapshot 定义
+2. `packages/runtime/src/index.ts` — `PaopaoRuntime` 对外总入口与事件流
+3. `apps/desktop/electron/main.ts` & `preload.ts` — Electron 主进程、自定义协议与 IPC 桥接
+4. `apps/desktop/src/state/paopaoStore.ts` & `App.tsx` — 前端状态中心与视图入口
 
-不要把 roadmap 或设计文档里的目标直接当成“已经实现”。优先以当前代码和入口文件为准。
+### 核心运行时模块
+- **会话与循环**：`packages/runtime/src/session/`（`QueryLoop.ts`、`TurnContextAssembler.ts`、`ToolExecutionPipeline.ts`、`tokenBudget.ts`、`messageProtocol.ts`、`transcriptProtocol.ts`）
+- **工具与 MCP**：`packages/runtime/src/tooling/registry.ts`、`packages/runtime/src/tooling/tools/`、`packages/runtime/src/mcp/McpClientHost.ts`
+- **安全与钩子**：`packages/runtime/src/security/PermissionPolicyEngine.ts`、`packages/runtime/src/hooks/LifecycleHookRegistry.ts`
+- **规划与指令**：`packages/runtime/src/planning/`（`prompt.ts`、`CustomInstructionsManager.ts`、`compactPrompt.ts` 等）
+- **记忆与子代理**：`packages/runtime/src/memory/`、`packages/runtime/src/agents/`
+- **能力与浏览器**：`packages/runtime/src/capabilities/webFetch/`（HTTP + Playwright fallback + extractor）、`packages/runtime/src/browser/`
+- **持久化**：`packages/runtime/src/persistence/`（`storageLayout.ts` 与各 Store）
 
-## 开始任务时先看什么
+### 设计文档（需要对齐演进方向时参考）
+- `docs/agent-roadmap.md`、`docs/skill-system-design.md`、`docs/sidebar-workspace-session-redesign.md`、`docs/workspace-memory-v2.md`
+- `ccDesgin.md`、`ccMemory.md`、`ccContextCompact.md`
 
-先建立事实，再决定改动边界。建议按下面顺序看：
+---
 
-1. `README.md`
-2. `AGENTS.md`
-3. `packages/runtime/src/index.ts`
-4. `packages/shared/src/index.ts`
-5. `apps/desktop/src/App.tsx`
-6. `apps/desktop/src/state/paopaoStore.ts`
-7. `apps/desktop/electron/main.ts`
-8. `apps/desktop/electron/preload.ts`
+## 3. 内建工具、技能与能力边界
 
-如果任务偏设计对齐，再补看这些文档：
+### 内建工具（`BuiltinToolName` + 动态 MCP 工具）
+修改工具注入、Prompt、权限或落盘时，需同步检查 `packages/shared/src/index.ts`、`tooling/registry.ts`、`agents/AgentRegistry.ts`、`PermissionPolicyEngine.ts`、`QueryLoop.ts` 与 `ToolExecutionPipeline.ts`：
 
-1. `docs/agent-roadmap.md`
-2. `docs/skill-system-design.md`
-3. `docs/sidebar-workspace-session-redesign.md`
-4. `ccDesgin.md`
-5. `ccMemory.md`
-6. `ccContextCompact.md`
+- **文件与命令**：`Read`、`Edit`、`Write`、`Bash`、`Grep`、`Glob`
+- **Web 能力**：`WebFetch`、`WebSearch`
+- **记忆系统**：`MemoryRead`、`MemorySearch`、`MemoryWrite`、`MemoryConsolidate`
+- **任务系统**：`TaskCreate`、`TaskList`、`TaskRead`、`TaskUpdate`、`TaskCancel`
+- **技能系统**：`SkillList`、`SkillLoad`、`SkillRun`
+- **浏览器**：`BrowserOpen`、`BrowserInspect`、`BrowserAction`、`BrowserScreenshot`
+- **代理与附件**：`Subagent`、`AttachFile`
+- **动态工具发现**：`ToolSearch`（配合 `McpClientHost` 与 `registerDynamicTools` 按需激活 MCP 工具）
 
-原则是：先看代码入口确认“现在怎么跑”，再看文档确认“为什么这样设计、后面想演进到哪”。
+### 内建 Skills（`packages/runtime/skills/builtin/`）
+`browser-form-filler`、`browser-operator`、`bug-triage`、`find-skills`、`release-readiness`、`repo-onboarding`、`skill-creator`。
+涉及 skill 改动时，需同时关注 catalog、loader、usage tracking 与 builtin/user scope。
 
-## 目录职责
+### 运行时可靠性机制
+- 支持多文件夹工作区（按 `workspace.id` 统一寻址）。
+- 内置 CJK token 预算控制（`tokenBudget.ts`）、响应式上下文压缩（reactive compaction）与防死循环守卫（doom-loop guard）。
+- 桌面端附件预览依赖 Electron 注册的 `paopao-attachment://` 协议；主要 UI 组件位于 `apps/desktop/src/components/`（含 `Sidebar.tsx`、`CommandPalette.tsx`、`OnboardingPanel.tsx`、`WorkspaceFoldersModal.tsx`、`SkillsLibrary.tsx`、`AutomationCenter.tsx`、`SettingsPanel.tsx`、`chat/`、`tasks/`）。
 
-### `apps/desktop`
+---
 
-桌面端主应用，当前已经覆盖：
+## 4. 数据与落盘位置
 
-- 侧边栏工作区/会话树
-- 聊天面板与流式消息展示
-- 任务面板
-- 技能库
-- 自动化中心
-- 设置面板
-- 附件选择、预览、打开、另存
-- Electron IPC 与 runtime 桥接
+默认数据根目录为 `~/.paopao`（由 `StorageLayout` 统一管理）：
 
-优先关注：
+- 全局配置与状态：`~/.paopao/app-settings.json`、`workspace-registry.json`、`logs/app.log`、`automations/`、`skills/`
+- 工作区与会话数据：`~/.paopao/workspaces/<workspaceId>/`
+  - `workspace.json`、`session.json`、`*-session.jsonl`（transcript）
+  - `attachments/`、`tool-results/`
+  - `other/tasks/`、`other/browser/session.json`、`other/session-memory.md`
+  - `memory/`
 
-- `apps/desktop/src/App.tsx`
-- `apps/desktop/src/state/paopaoStore.ts`
-- `apps/desktop/src/components/Sidebar.tsx`
-- `apps/desktop/src/components/chat/ChatPanel.tsx`
-- `apps/desktop/src/components/tasks/TaskPanel.tsx`
-- `apps/desktop/src/components/SkillsLibrary.tsx`
-- `apps/desktop/src/components/AutomationCenter.tsx`
-- `apps/desktop/electron/main.ts`
-- `apps/desktop/electron/preload.ts`
+修改存储结构、命名或迁移逻辑时，务必同步检查 `StorageLayout` 及对应 Store 的向后兼容逻辑。
 
-### `packages/runtime`
+---
 
-核心运行时。当前已经实现的主干包括：
+## 5. 环境基线与常用命令
 
-- `PaopaoRuntime` 总入口
-- `QueryLoop`
-- `ToolExecutionPipeline`
-- tool registry 与工具实现
-- task / subagent / handoff
-- skill catalog / load / run / usage
-- memory extraction / consolidation / dream
-- browser session manager
-- automation store 与 automation run
-- transcript / session / attachment / artifact / workspace persistence
-- model gateway
-
-优先关注：
-
-- `packages/runtime/src/index.ts`
-- `packages/runtime/src/session/QueryLoop.ts`
-- `packages/runtime/src/session/ToolExecutionPipeline.ts`
-- `packages/runtime/src/tooling/registry.ts`
-- `packages/runtime/src/tooling/tools/`
-- `packages/runtime/src/agents/`
-- `packages/runtime/src/skills/`
-- `packages/runtime/src/memory/`
-- `packages/runtime/src/browser/`
-- `packages/runtime/src/persistence/`
-
-### `packages/shared`
-
-不是简单的“types 包”，而是 desktop 和 runtime 之间的协议层。这里定义了：
-
-- tool name 枚举
-- session/task/automation/browser/attachment/skill 等 snapshot
-- app settings
-- runtime event 协议
-- 部分共享文本处理与展示辅助函数
-
-优先关注：
-
-- `packages/shared/src/index.ts`
-
-### `packages/runtime/src/capabilities`
-
-当前 capability 层主要是 `web.fetch`，但这块已经不只是简单 HTTP 请求，而是包含：
-
-- HTTP provider
-- Playwright provider fallback
-- article / portal extractor
-- HTML 清洗
-- markdown / text 归一化
-
-优先关注：
-
-- `packages/runtime/src/capabilities/webFetch/WebFetchService.ts`
-- `packages/runtime/src/capabilities/webFetch/providers/`
-- `packages/runtime/src/capabilities/webFetch/extractors/`
-- `packages/runtime/src/capabilities/webFetch/transform/`
-
-## 当前内建工具与能力边界
-
-当前 runtime 已注册的工具包括：
-
-- 文件与命令：`Read`、`Edit`、`Write`、`Bash`、`Grep`、`Glob`
-- Web：`WebFetch`、`WebSearch`
-- Memory：`MemoryRead`、`MemorySearch`、`MemoryWrite`、`MemoryConsolidate`
-- Task：`TaskCreate`、`TaskList`、`TaskRead`、`TaskUpdate`、`TaskCancel`
-- Skill：`SkillList`、`SkillLoad`、`SkillRun`
-- Browser：`BrowserOpen`、`BrowserInspect`、`BrowserAction`、`BrowserScreenshot`
-- Agent 与附件：`Subagent`、`AttachFile`
-
-如果你在改 agent 行为、工具注入、system prompt、工具权限、工具执行结果落盘，请同时检查：
-
-- `packages/shared/src/index.ts` 里的 `ToolName`
-- `packages/runtime/src/tooling/registry.ts`
-- `packages/runtime/src/agents/AgentRegistry.ts`
-- `packages/runtime/src/session/QueryLoop.ts`
-- `packages/runtime/src/session/ToolExecutionPipeline.ts`
-
-## 当前内建 skills
-
-仓库里当前 builtin skills 在：
-
-- `packages/runtime/skills/builtin/browser-form-filler`
-- `packages/runtime/skills/builtin/browser-operator`
-- `packages/runtime/skills/builtin/bug-triage`
-- `packages/runtime/skills/builtin/find-skills`
-- `packages/runtime/skills/builtin/release-readiness`
-- `packages/runtime/skills/builtin/repo-onboarding`
-- `packages/runtime/skills/builtin/skill-creator`
-
-如果任务涉及 skill 发现、导入导出、展示、激活、运行，不要只改 UI 或只改 store，要把 catalog、loader、usage 和 builtin/user scope 一起看清楚。
-
-## 数据与落盘位置
-
-默认数据根目录是用户主目录下的 `.paopao`。
-
-重点路径：
-
-- 日志：`~/.paopao/logs/app.log`
-- app settings：`~/.paopao/app-settings.json`
-- workspace registry：`~/.paopao/workspace-registry.json`
-- automations：`~/.paopao/automations/`
-- global skills：`~/.paopao/skills/`
-- project 数据：`~/.paopao/projects/<sanitized-root>/`
-
-单个 project/session 下面当前会持久化这些内容：
-
-- `workspace.json`
-- `session.json`
-- `*-session.jsonl` transcript
-- `attachments/`
-- `tool-results/`
-- `other/tasks/`
-- `other/browser/session.json`
-- `other/session-memory.md`
-- `memory/`
-
-如果改了存储结构、文件命名、兼容旧路径的逻辑，要同步检查 `StorageLayout` 和各 store 的迁移/回退路径。
-
-## 环境基线
-
-- Node.js `22.22.1`
-- pnpm `10.8.1`
-
-这是 `pnpm workspace` 仓库，不要按单包项目理解，也不要随意绕开 workspace script。
-
-## 常用命令
-
-安装依赖：
+- **Node.js**：`>=22.22.1 <23`（基线 `22.22.1`）
+- **pnpm**：`10.8.1`（`pnpm workspace` 仓库，勿绕开 workspace scripts）
 
 ```bash
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile   # 安装依赖（或 pnpm setup）
+pnpm dev                         # 本地开发
+pnpm start:app                   # 启动桌面应用（跨平台通用）
+pnpm build                       # 构建 desktop
+pnpm typecheck                   # 类型检查
+pnpm test:runtime                # 运行 shared + runtime 全量测试
 ```
 
-本地开发：
-
+定向运行单个测试文件（推荐在开发局部模块时使用）：
 ```bash
-pnpm dev
+npx tsx --tsconfig tsconfig.json --test packages/runtime/src/<path>.test.ts
 ```
 
-启动桌面应用：
+---
 
-```bash
-pnpm start:app
-```
+## 6. 修改、验证与排错原则
 
-Windows 也可以直接：
+### 开发与修改约定
+1. **先明确边界再动手**：写方案或编码前，先用自己的话复述要解决的问题、交付物与隐含假设；判断问题属于 UI、Store、Shared 协议、Runtime 还是 Persistence。
+2. **尊重分层入口**：
+   - 改 Runtime 对外能力，从 `PaopaoRuntime`（`packages/runtime/src/index.ts`）和事件协议出发，不绕过主入口。
+   - 改 Desktop 交互，沿 `preload.ts -> paopaoStore.ts -> component` 链路推进，不跳过状态层直连 IPC。
+   - 跨层变更先稳住 `packages/shared` 的类型与 Snapshot 定义，再改上下游。
+3. **增量与复用**：按 `strict` TypeScript 标准编写；优先复用现有 Store / Service / Pipeline，不重复造轮子；不随意删除看似未用的持久化兼容代码。
+4. **第一性原理排错**：同类问题反复出现时，停下来检视整体方案是否跑偏，不要在同一条错误链路上堆补丁。
 
-```bash
-node scripts/start-app.mjs
-```
-
-构建：
-
-```bash
-pnpm build
-```
-
-类型检查：
-
-```bash
-pnpm typecheck
-```
-
-运行 shared + runtime 测试：
-
-```bash
-pnpm test:runtime
-```
-
-## 修改原则
-
-1. 先从最小改动面入手，再决定是否扩大范围。
-2. 改动前先判断问题主要落在哪一层：desktop、shared、runtime、capability、persistence、memory、automation。
-3. 如果同时影响 runtime 和 desktop，优先稳住 shared snapshot / IPC / runtime event 边界，再改 UI。
-4. 不要把设计文档里的未来形态直接补进代码；先尊重当前实现，再做增量演进。
-5. 不要删除看起来“暂时没用”的能力，除非确认是死代码并确认没有持久化兼容成本。
-6. 如果一个修复开始牵很多地方，先明确边界：到底是在修协议、修状态流，还是修展示层。
-7. 基于第一性原理判断问题，不要在同一条错误链路上持续堆补丁。
-
-## 代码约定
-
-- TypeScript 默认按 `strict` 心态处理。
-- 优先复用现有 store、service、snapshot、tool、pipeline，不要重复造轮子。
-- 新增 shared 类型前，先确认现有 snapshot/event 是否已覆盖。
-- 修改 runtime 对外行为时，优先从 `packages/runtime/src/index.ts` 的公开方法和事件出发，不要绕过总入口乱接。
-- 修改 desktop 行为时，优先沿着 `preload.ts -> paopaoStore.ts -> component` 这条链路看，不要跳过状态层直接分散访问 IPC。
-- 新增文件前，先确认现有目录中是否已经有同类实现。
-
-## 验证策略
-
-遵循仓库约定：开发一个大需求时，修改过程中不要反复跑测试，所有改动完成后再统一跑一轮验证。
-
-建议验证顺序：
-
-1. 相关单测
+### 验证策略
+开发大需求时，不在修改中途频繁跑全量测试；所有改动完成后统一按顺序验证：
+1. 定向运行受影响模块的单测
 2. `pnpm typecheck`
 3. `pnpm test:runtime`
-4. `pnpm start:app` 做桌面端手动验证
-5. 如果涉及 browser、attachment、automation、skill import/export 或流式事件，补做对应手工链路验证
+4. `pnpm start:app` 做桌面端手工链路验证（涉及 browser、attachment、automation、skill、流式事件时必测）
 
-## 排错原则
+### 分层排错清单
+- **多个 Snapshot（transcript / task / memory 等）同时异常** → 优先查 `shared` 协议或 `PaopaoRuntime` 入口。
+- **UI 看起来“没更新”** → 先查 `paopaoStore` 是否收到 runtime event，再查 runtime 是否发出事件。
+- **附件 / 截图 / 浏览器异常** → 排查业务逻辑外，同步检查 `paopao-attachment://` 协议、Puppeteer 可执行路径与本地路径解析。
 
-- 同类错误反复出现时，先回头检查方案是否跑偏，不要只继续打补丁。
-- 先分层判断：是 UI 显示错、store 状态错、runtime 事件错、持久化数据错，还是 tool/capability 行为错。
-- 如果某个问题同时影响 transcript、task、automation、memory 等多种快照，优先怀疑 shared 协议或 runtime 入口，而不是组件本身。
-- 如果桌面端看起来“没更新”，先查 renderer store 是否收到 runtime event，再查 runtime 是否真的发出了事件。
-- 如果附件、截图、浏览器能力异常，除了业务逻辑，还要检查 Electron 协议、Puppeteer 可执行路径和本地文件路径是否正确。
+---
 
-## 额外说明
+## 7. 参考资料
 
-- `paopaobot2` 参考的 claude code 代码地址：`/Users/wanghaipeng/github_projects/claude_code_whp/src`
-- 做较大改动时，先对齐当前代码事实，再参考设计文档判断是否符合演进方向。
-- 写方案或开始实现前，先用自己的话复述：要解决什么问题、交付物是什么、哪里有假设。
+- 参考 Claude Code 源码目录：`/Users/wanghaipeng/github_projects/claude_code_whp/src`
