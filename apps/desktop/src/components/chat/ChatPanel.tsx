@@ -544,6 +544,10 @@ function buildPendingToolEntry(
     return createActivityEntry(toolUse.id, "正在写入记忆", null, "running", toolUse.createdAt);
   }
 
+  if (toolName === "MemoryDelete") {
+    return createActivityEntry(toolUse.id, "正在删除记忆", null, "running", toolUse.createdAt);
+  }
+
   if (toolName === "MemoryConsolidate") {
     return createActivityEntry(toolUse.id, "正在整理记忆", null, "running", toolUse.createdAt);
   }
@@ -626,6 +630,16 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       isError ? "记忆写入失败" : "已写入记忆",
+      isError ? failureDetail : compactText(getTranscriptMessageText(toolResult), 90),
+      isError ? "error" : "success",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "MemoryDelete") {
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "记忆删除失败" : "已删除记忆",
       isError ? failureDetail : compactText(getTranscriptMessageText(toolResult), 90),
       isError ? "error" : "success",
       toolResult.createdAt

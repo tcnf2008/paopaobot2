@@ -30,6 +30,13 @@ const EPHEMERAL_SNAPSHOT_VALUE_PATTERN =
 const TRANSIENT_TASK_PATTERN =
   /(?:\b(?:next step|remaining work|blocked on|waiting for|current task|progress update|temporary workaround|one-off command|latest error|command output|exit code|stderr|stdout)\b|下一步|剩余工作|阻塞|等待中|当前任务|进展更新|临时方案|一次性命令|最新报错|命令输出|退出码)/i;
 
+// 针对 lesson 经验教训类型：仍严格拦截瞬时任务进展和粘贴大段终端输出，但允许在复盘中提及排查过的报错模式或退出码背景
+const LESSON_TRANSIENT_TASK_PATTERN =
+  /(?:\b(?:next step|remaining work|blocked on|waiting for|current task|progress update|temporary workaround|one-off command|latest error)\b|下一步|剩余工作|阻塞|等待中|当前任务|进展更新|临时方案|一次性命令|最新报错)/i;
+
+const RAW_COMMAND_OUTPUT_DUMP_PATTERN =
+  /(?:^|\n)(?:stdout|stderr)\s*:\s*\n/i;
+
 const PROJECT_LOCALITY_PATTERN =
   /(?:\b(?:this|current|the)\s+(?:repo|repository|workspace|codebase|project)\b|当前(?:仓库|项目|工作区)|这个(?:仓库|项目|工作区)|本(?:仓库|项目|工作区))/i;
 
@@ -87,7 +94,11 @@ export function validateMemoryDurability(
     return { ok: false, reason: "contains time-sensitive external state" };
   }
 
-  if (TRANSIENT_TASK_PATTERN.test(text)) {
+  if (input.type === "lesson") {
+    if (LESSON_TRANSIENT_TASK_PATTERN.test(text) || RAW_COMMAND_OUTPUT_DUMP_PATTERN.test(text)) {
+      return { ok: false, reason: "contains transient task state or command output" };
+    }
+  } else if (TRANSIENT_TASK_PATTERN.test(text)) {
     return { ok: false, reason: "contains transient task state or command output" };
   }
 

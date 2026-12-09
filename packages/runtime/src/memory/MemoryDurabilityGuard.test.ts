@@ -72,3 +72,25 @@ test("validateMemoryDurability does not false-positive on unrelated build time o
   });
   assert.deepEqual(projectNote, { ok: true });
 });
+
+test("validateMemoryDurability allows verified lesson notes mentioning exit code pitfalls while blocking raw dumps", () => {
+  const validLesson = validateMemoryDurability({
+    location: { scope: "project" },
+    type: "lesson",
+    title: "pnpm test 需在根目录运行避免 exit code 1",
+    description: "子包单独跑测试会缺少环境变量",
+    content: "**结论**：始终在仓库根目录运行测试。\n**原因**：子目录缺少共享配置导致退出码异常。",
+    source: "tool"
+  });
+  assert.deepEqual(validLesson, { ok: true });
+
+  const rawDumpLesson = validateMemoryDurability({
+    location: { scope: "project" },
+    type: "lesson",
+    title: "临时排障输出",
+    description: "原始日志",
+    content: "stderr:\nError: ENOENT\n  at fs.readFileSync",
+    source: "tool"
+  });
+  assert.deepEqual(rawDumpLesson, { ok: false, reason: "contains transient task state or command output" });
+});

@@ -2,32 +2,26 @@ import type { SessionSnapshot, WorkspaceSnapshot } from "@paopao/shared";
 import type { Logger } from "pino";
 import { ModelGateway } from "../model/gateway.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
-import { SessionStore } from "../persistence/SessionStore.ts";
-import { SessionMemoryStore } from "../persistence/SessionMemoryStore.ts";
-import { SubagentStore } from "../persistence/SubagentStore.ts";
 import type { MemoryConsolidationPipeline } from "./MemoryConsolidationPipeline.ts";
 import type { MemoryLocation } from "./types.ts";
 import {
   buildMemoryDreamPrompt,
-  parseMemoryDreamProposals,
-  type DreamSessionMemoryEvidence
+  parseMemoryDreamProposals
 } from "../planning/memoryDreamPrompt.ts";
 
 type AutoDreamPipelineOptions = {
   modelGateway: ModelGateway;
   memoryStore: MemoryStore;
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
-  sessionStore: SessionStore;
-  sessionMemoryStore: SessionMemoryStore;
-  subagentStore: SubagentStore;
   logger: Logger;
   nowIso: () => string;
 };
 
-const DREAM_MIN_INTERVAL_MS = 24 * 60 * 60 * 1_000;
-const DREAM_CHANGE_THRESHOLD = 5;
-const DREAM_IDLE_CHANGE_THRESHOLD = 2;
-const DREAM_SESSION_MEMORY_LIMIT = 4;
+// 极低频纯维护阈值：避免无谓的后台 LLM 调用，仅在目录确实膨胀或长期累计多次变更时整理去重
+const DREAM_MIN_INTERVAL_MS = 7 * 24 * 60 * 60 * 1_000;
+const DREAM_CHANGE_THRESHOLD = 8;
+const DREAM_TOPIC_COUNT_THRESHOLD = 20;
+const DREAM_INDEX_LINE_THRESHOLD = 160;
 
 function getLocationKey(rootPath: string, location: MemoryLocation): string {
   return `${rootPath}::${location.scope}::${location.agentType ?? ""}`;
@@ -44,6 +38,7 @@ function isDreamTerminalAction(action: unknown): boolean {
 function isDreamMutationAction(action: unknown): boolean {
   return action === "create" ||
     action === "update" ||
+    action === "tool_delete" ||
     action === "semantic_rewrite" ||
     action === "semantic_merge" ||
     action === "semantic_delete";
@@ -85,16 +80,27 @@ export class AutoDreamPipeline {
     this.inFlight.add(key);
 
     try {
+      // 1. 零成本确定性清理：优先清扫已过 expiresAt 的记忆
+      const prunedSlugs = this.options.memoryStore.pruneExpiredMemories(rootPath, location);
       const memories = this.options.memoryStore.listMemories(rootPath, location);
-      if (memories.length === 0) {
-        return { status: "skipped", proposalCount: 0, evidenceCount: 0 };
-      }
-      if (!input?.force && !this.shouldRunDream(rootPath, location)) {
-        return { status: "skipped", proposalCount: 0, evidenceCount: 0 };
+      if (memories.length < 2) {
+        return {
+          status: prunedSlugs.length > 0 ? "consolidated" : "skipped",
+          proposalCount: prunedSlugs.length,
+          evidenceCount: 0
+        };
       }
 
-      const sessionMemories = this.collectSessionMemories(rootPath, location);
       const existingManifest = this.options.memoryStore.readIndex(rootPath, location) ?? "";
+      if (!input?.force && !this.shouldRunDream(rootPath, location, memories.length, existingManifest)) {
+        return {
+          status: prunedSlugs.length > 0 ? "consolidated" : "skipped",
+          proposalCount: prunedSlugs.length,
+          evidenceCount: 0
+        };
+      }
+
+      // 2. 极低频纯维护整理：仅整理现有 topic 文件（合并重复/清理过时冲突/精简索引），不从对话抽新记忆
       const raw = await this.options.modelGateway.generateText({
         workspaceRoot: rootPath,
         purpose: "memory_dream",
@@ -103,7 +109,7 @@ export class AutoDreamPipeline {
             location,
             existingManifest,
             memories,
-            sessionMemories
+            sessionMemories: []
           })
         ],
         maxOutputTokens: 4_096
@@ -114,12 +120,17 @@ export class AutoDreamPipeline {
         this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
           action: "dream_noop",
           proposalCount: proposals.length,
+          prunedExpiredCount: prunedSlugs.length,
           memoryCount: memories.length,
-          evidenceCount: sessionMemories.length,
+          evidenceCount: 0,
           force: Boolean(input?.force)
         });
         await this.options.memoryConsolidationPipeline.refreshManifest(rootPath, location);
-        return { status: "noop", proposalCount: 0, evidenceCount: sessionMemories.length };
+        return {
+          status: prunedSlugs.length > 0 ? "consolidated" : "noop",
+          proposalCount: prunedSlugs.length,
+          evidenceCount: 0
+        };
       }
 
       this.options.memoryStore.applyConsolidationProposals(rootPath, proposals, location, {
@@ -127,16 +138,17 @@ export class AutoDreamPipeline {
       });
       this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
         action: "dream_completed",
-        proposalCount: actionableProposalCount,
+        proposalCount: actionableProposalCount + prunedSlugs.length,
+        prunedExpiredCount: prunedSlugs.length,
         memoryCount: memories.length,
-        evidenceCount: sessionMemories.length,
+        evidenceCount: 0,
         force: Boolean(input?.force)
       });
       await this.options.memoryConsolidationPipeline.refreshManifest(rootPath, location);
       return {
         status: "consolidated",
-        proposalCount: actionableProposalCount,
-        evidenceCount: sessionMemories.length
+        proposalCount: actionableProposalCount + prunedSlugs.length,
+        evidenceCount: 0
       };
     } catch (error) {
       this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
@@ -145,7 +157,7 @@ export class AutoDreamPipeline {
       });
       this.options.logger.warn(
         { err: error, rootPath, scope: location.scope, agentType: location.agentType ?? null },
-        "Low-frequency memory dream failed"
+        "Low-frequency memory hygiene failed"
       );
       return { status: "skipped", proposalCount: 0, evidenceCount: 0 };
     } finally {
@@ -166,7 +178,13 @@ export class AutoDreamPipeline {
     return [{ scope: "agent", agentType }];
   }
 
-  private shouldRunDream(rootPath: string, location: MemoryLocation): boolean {
+  private shouldRunDream(
+    rootPath: string,
+    location: MemoryLocation,
+    topicCount: number,
+    existingManifest: string
+  ): boolean {
+    const manifestLineCount = existingManifest ? existingManifest.split("\n").length : 0;
     const events = this.options.memoryStore.readConsolidationEvents(rootPath, location);
     let lastDreamIndex = -1;
     for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -180,66 +198,23 @@ export class AutoDreamPipeline {
       .slice(lastDreamIndex + 1)
       .filter((entry) => isDreamMutationAction(entry.action));
 
+    // 目录膨胀保护：topic 数量或索引行数逼近上限时，只要有新变更就触发整理
+    if (
+      changesSinceDream.length > 0 &&
+      (topicCount >= DREAM_TOPIC_COUNT_THRESHOLD || manifestLineCount >= DREAM_INDEX_LINE_THRESHOLD)
+    ) {
+      return true;
+    }
+
     if (lastDreamIndex < 0) {
       return changesSinceDream.length >= DREAM_CHANGE_THRESHOLD;
     }
 
-    if (changesSinceDream.length >= DREAM_CHANGE_THRESHOLD) {
-      return true;
-    }
-
     const lastDreamAt = parseTimestamp(events[lastDreamIndex]?.createdAt);
     if (!Number.isFinite(lastDreamAt)) {
-      return changesSinceDream.length >= DREAM_IDLE_CHANGE_THRESHOLD;
+      return changesSinceDream.length >= DREAM_CHANGE_THRESHOLD;
     }
     const elapsed = Date.parse(this.options.nowIso()) - lastDreamAt;
-    return elapsed >= DREAM_MIN_INTERVAL_MS && changesSinceDream.length >= DREAM_IDLE_CHANGE_THRESHOLD;
-  }
-
-  private collectSessionMemories(rootPath: string, location: MemoryLocation): DreamSessionMemoryEvidence[] {
-    return this.options.sessionStore
-      .listSessions(rootPath)
-      .filter((session) => this.matchesLocation(rootPath, location, session))
-      .slice(0, DREAM_SESSION_MEMORY_LIMIT * 2)
-      .map((session) => {
-        const memory = this.options.sessionMemoryStore.readMemory(rootPath, session.id);
-        if (!memory?.content) {
-          return null;
-        }
-        return {
-          sessionId: session.id,
-          title: session.title,
-          kind: session.kind,
-          updatedAt: memory.updatedAt || session.updatedAt,
-          content: memory.content
-        } satisfies DreamSessionMemoryEvidence;
-      })
-      .filter((entry): entry is DreamSessionMemoryEvidence => Boolean(entry))
-      .slice(0, DREAM_SESSION_MEMORY_LIMIT);
-  }
-
-  private matchesLocation(
-    rootPath: string,
-    location: MemoryLocation,
-    session: SessionSnapshot
-  ): boolean {
-    if (location.scope === "project") {
-      return session.kind === "primary";
-    }
-
-    const targetAgentType = location.agentType ?? "";
-    if (targetAgentType === "primary") {
-      return session.kind === "primary";
-    }
-
-    return session.kind === "sidechain" && this.getSessionAgentType(rootPath, session) === targetAgentType;
-  }
-
-  private getSessionAgentType(rootPath: string, session: SessionSnapshot): string {
-    if (session.kind !== "sidechain" || !session.parentSessionId) {
-      return "primary";
-    }
-    return this.options.subagentStore.readMetadata(rootPath, session.parentSessionId, session.id)?.agentType
-      ?? "general-purpose";
+    return elapsed >= DREAM_MIN_INTERVAL_MS && changesSinceDream.length >= DREAM_CHANGE_THRESHOLD;
   }
 }

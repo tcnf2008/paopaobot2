@@ -1,8 +1,14 @@
 import type { QueryProtocolMessage } from "./prompt.ts";
 import type { MemoryConsolidationProposal, MemoryLocation, MemoryTopic } from "../memory/types.ts";
 
-function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "project" | "reference" {
-  return value === "user" || value === "feedback" || value === "project" || value === "reference";
+function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "lesson" | "project" | "reference" {
+  return (
+    value === "user" ||
+    value === "feedback" ||
+    value === "lesson" ||
+    value === "project" ||
+    value === "reference"
+  );
 }
 
 function describeLocation(location: MemoryLocation): string {
@@ -22,7 +28,10 @@ export function buildMemoryConsolidationPrompt(input: {
     `title: ${memory.title}`,
     `type: ${memory.type}`,
     memory.description ? `description: ${memory.description}` : null,
+    `createdAt: ${memory.createdAt ?? "(未知)"}`,
     `updatedAt: ${memory.updatedAt ?? "(未知)"}`,
+    `lastVerifiedAt: ${memory.lastVerifiedAt ?? memory.updatedAt ?? "(未知)"}`,
+    memory.expiresAt ? `expiresAt: ${memory.expiresAt}` : null,
     "content:",
     memory.content.length > 3_000 ? `${memory.content.slice(0, 3_000).trim()}...` : memory.content
   ].filter(Boolean).join("\n"));
@@ -34,7 +43,7 @@ export function buildMemoryConsolidationPrompt(input: {
         content: [
           "You are consolidating workspace durable memory.",
           "Only return valid JSON.",
-          "The workspace memory taxonomy is user, feedback, project, and reference.",
+          "The workspace memory taxonomy is user, feedback, lesson, project, and reference.",
           "Your task is to reduce duplication, repair drift, merge overlapping topics, and keep the memory set easy to orient from in future sessions.",
           "MEMORY.md is a thin index, not a summary dump. Topic files carry the durable details.",
           "For feedback and project memories, prefer bodies that preserve the rule or fact first, then Why, then How to apply when appropriate.",
@@ -53,7 +62,7 @@ export function buildMemoryConsolidationPrompt(input: {
           topicSummaries.join("\n\n---\n\n") || "(empty)",
           "",
           "Return JSON only using this schema:",
-          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|project|reference","content":"markdown body","reason":"why"}]}',
+          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|lesson|project|reference","content":"markdown body","reason":"why"}]}',
           "Rules:",
           '- keep: only "slug" is required.',
           '- rewrite: provide "slug", "title", "description", "type", and "content".',

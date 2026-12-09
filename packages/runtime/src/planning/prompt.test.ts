@@ -4,7 +4,6 @@ import { getAgentDefinition } from "../agents/AgentRegistry.ts";
 import { buildCompactSummaryPrompt } from "./compactPrompt.ts";
 import { buildMemoryConsolidationPrompt } from "./memoryConsolidationPrompt.ts";
 import { buildMemoryDreamPrompt } from "./memoryDreamPrompt.ts";
-import { buildMemoryExtractionPrompt } from "./memoryExtractionPrompt.ts";
 import {
   buildQueryTurnPrompt,
   getQueryProtocolMessageText,
@@ -110,10 +109,10 @@ test("buildQueryTurnPrompt includes workspace memory recall guidance when memory
     contextNotes: []
   });
 
-  assert.match(prompt.systemPrompt, /## Workspace memory usage/);
+  assert.match(prompt.systemPrompt, /## Workspace memory protocol \(In-Band\)/);
   assert.match(prompt.systemPrompt, /If the user says to ignore or not use memory, proceed as if workspace memory were empty\./);
-  assert.match(prompt.systemPrompt, /A memory may be stale\./);
-  assert.match(prompt.systemPrompt, /verify against the current repository state before relying on it/);
+  assert.match(prompt.systemPrompt, /freshness_warning/);
+  assert.match(prompt.systemPrompt, /Verify against current code\/environment before relying on stale claims\./);
 });
 
 test("buildQueryTurnPrompt includes execution workflow and action boundaries", () => {
@@ -341,39 +340,13 @@ test("compaction and session memory prompts preserve material web sources", () =
   );
 });
 
-test("memory extraction prompt allows durable external references", () => {
-  const messages = buildMemoryExtractionPrompt({
-    messages: createTranscriptMessages(),
-    existingManifest: "",
-    target: {
-      scope: "project"
-    }
-  });
-
-  assert.match(
-    messages[0]?.role === "system" ? messages[0].content : "",
-    /External references, URLs, and standards are fine only if they will keep mattering later\./
-  );
-});
-
-test("workspace memory v2 extraction prompt defines CC-aligned taxonomy and anti-save rules", () => {
-  assert.deepEqual(WORKSPACE_MEMORY_V2_TYPES, ["user", "feedback", "project", "reference"]);
+test("workspace memory v2 types include lesson and in-band protocol covers immediate capture, post-acceptance reflection, and self-healing", () => {
+  assert.deepEqual(WORKSPACE_MEMORY_V2_TYPES, ["user", "feedback", "lesson", "project", "reference"]);
 
   const prompt = buildWorkspaceMemoryV2ExtractionPrompt({
     newMessageCount: 12,
     existingMemoriesManifest: "- [Old note](old-note.md) - durable hook"
   });
-
-  assert.match(prompt, /workspace memory extraction subagent/i);
-  assert.match(prompt, /You MUST only use content from the last ~12 messages/i);
-  assert.match(prompt, /If the user explicitly asks you to remember something/i);
-  assert.match(prompt, /If the user explicitly asks you to forget something/i);
-  assert.match(prompt, /<name>user<\/name>/);
-  assert.match(prompt, /<name>feedback<\/name>/);
-  assert.match(prompt, /<name>project<\/name>/);
-  assert.match(prompt, /<name>reference<\/name>/);
-  assert.match(prompt, /Always convert relative dates into absolute dates when saving/i);
-  assert.match(prompt, /These exclusions still apply even when the user explicitly asks you to save something\./);
   assert.match(prompt, /`MEMORY\.md` is an index, not a memory\./);
 });
 
@@ -389,17 +362,21 @@ test("workspace memory v2 dream prompt keeps MEMORY.md as a thin index", () => {
   assert.match(prompt, /Do not preserve code facts that are obvious from the current repository state\./);
 });
 
-test("workspace memory v2 recall section requires ignore-memory, stale-memory, and quiet write restraint", () => {
+test("workspace memory in-band recall section requires immediate capture, post-acceptance reflection, stale self-healing, and quiet restraint", () => {
   const section = buildWorkspaceMemoryV2RecallSection();
 
+  assert.match(section, /Workspace memory protocol \(In-Band\)/);
+  assert.match(section, /Immediate capture/);
+  assert.match(section, /Post-acceptance reflection/);
+  assert.match(section, /type: "lesson"/);
   assert.match(section, /If the user says to ignore or not use memory, proceed as if workspace memory were empty\./);
-  assert.match(section, /A memory may be stale\./);
-  assert.match(section, /trust the current evidence and update or remove the stale memory only when the correction is durable/i);
+  assert.match(section, /freshness_warning/);
+  assert.match(section, /MemoryDelete/);
   assert.match(section, /Do not opportunistically call MemoryWrite during routine lookups/i);
   assert.match(section, /move on silently without mentioning or explaining the failed memory write/i);
 });
 
-test("buildQueryTurnPrompt aligns MemoryWrite tool description with durability and restraint rules", () => {
+test("buildQueryTurnPrompt exposes MemoryWrite and MemoryDelete with in-band durability rules", () => {
   const prompt = buildQueryTurnPrompt({
     workspaceRoot: "/tmp/workspace",
     accessPermission: "workspace_only",
@@ -416,9 +393,13 @@ test("buildQueryTurnPrompt aligns MemoryWrite tool description with durability a
 
   const memoryWriteTool = prompt.tools.find((tool) => tool.name === "MemoryWrite");
   assert.ok(memoryWriteTool, "MemoryWrite tool should be present");
-  assert.match(memoryWriteTool.description, /不要在普通问答、网页浏览或一次性查询任务中顺手调用 MemoryWrite/);
-  assert.match(memoryWriteTool.description, /时效性外部状态/);
+  assert.match(memoryWriteTool.description, /普通一次性查询/);
+  assert.match(memoryWriteTool.description, /实时外部数值/);
   assert.match(memoryWriteTool.description, /不要在给用户的回复里汇报写入失败/);
+
+  const memoryDeleteTool = prompt.tools.find((tool) => tool.name === "MemoryDelete");
+  assert.ok(memoryDeleteTool, "MemoryDelete tool should be present");
+  assert.match(memoryDeleteTool.description, /软删除/);
 });
 
 test("workspace project consolidation prompt uses v2 thin-index semantics", () => {
@@ -433,7 +414,10 @@ test("workspace project consolidation prompt uses v2 thin-index semantics", () =
         type: "feedback",
         content: "Prefer durable markdown memory.\n\nWhy: it remains auditable.\n\nHow to apply: update memory topics instead of ad-hoc notes.",
         filePath: "/tmp/repo-convention.md",
+        createdAt: "2026-04-15T00:00:00.000Z",
         updatedAt: "2026-04-15T00:00:00.000Z",
+        lastVerifiedAt: "2026-04-15T00:00:00.000Z",
+        expiresAt: null,
         scope: "project",
         agentType: null
       }
@@ -441,12 +425,12 @@ test("workspace project consolidation prompt uses v2 thin-index semantics", () =
   });
 
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index, not a summary dump\./);
-  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /user, feedback, project, and reference/);
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /user, feedback, lesson, project, and reference/);
   assert.match(getQueryProtocolMessageText(messages[1]), /Existing MEMORY\.md index:/);
-  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|project\|reference"/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|lesson\|project\|reference"/);
 });
 
-test("workspace project dream prompt uses v2 thin-index semantics", () => {
+test("workspace project dream prompt uses hygiene thin-index semantics with lesson type", () => {
   const messages = buildMemoryDreamPrompt({
     location: { scope: "project" },
     existingManifest: "# Project Memory\n\n- [Repo Convention](repo-convention.md) - Durable project guidance.\n",
@@ -458,24 +442,18 @@ test("workspace project dream prompt uses v2 thin-index semantics", () => {
         type: "feedback",
         content: "Prefer durable markdown memory.\n\nWhy: it remains auditable.\n\nHow to apply: update memory topics instead of ad-hoc notes.",
         filePath: "/tmp/repo-convention.md",
+        createdAt: "2026-04-15T00:00:00.000Z",
         updatedAt: "2026-04-15T00:00:00.000Z",
+        lastVerifiedAt: "2026-04-15T00:00:00.000Z",
+        expiresAt: null,
         scope: "project",
         agentType: null
       }
     ],
-    sessionMemories: [
-      {
-        sessionId: "session_1",
-        title: "cleanup",
-        kind: "primary",
-        updatedAt: "2026-04-15T00:00:00.000Z",
-        content: "Earlier cleanup confirmed the repo convention should stay durable."
-      }
-    ]
+    sessionMemories: []
   });
 
-  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /workspace memory dream/i);
+  assert.match(messages[0]?.role === "system" ? messages[0].content : "", /workspace memory hygiene/i);
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index\./);
-  assert.match(getQueryProtocolMessageText(messages[1]), /Recent session memories:/);
-  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|project\|reference"/);
+  assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|lesson\|project\|reference"/);
 });

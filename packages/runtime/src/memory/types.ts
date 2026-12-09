@@ -1,10 +1,12 @@
 export type MemoryType =
-  | "fact"
-  | "feedback"
-  | "reference"
-  | "strategy"
   | "user"
-  | "project";
+  | "feedback"
+  | "lesson"
+  | "project"
+  | "reference"
+  // 向后兼容历史持久化文件类型
+  | "fact"
+  | "strategy";
 
 export type MemoryScope = "project" | "agent" | "global";
 
@@ -20,7 +22,10 @@ export type MemoryTopic = {
   type: MemoryType;
   content: string;
   filePath: string;
+  createdAt: string | null;
   updatedAt: string | null;
+  lastVerifiedAt: string | null;
+  expiresAt: string | null;
   scope: MemoryScope;
   agentType: string | null;
 };
@@ -35,6 +40,8 @@ export type MemoryProposal = {
   reason?: string;
   scope?: MemoryScope;
   agentType?: string;
+  expiresAt?: string | null;
+  lastVerifiedAt?: string | null;
   source?: "tool" | "extract" | "consolidate" | "dream";
 };
 

@@ -6,6 +6,7 @@ import { GrepTool } from "./tools/GrepTool.ts";
 import { GlobTool } from "./tools/GlobTool.ts";
 import {
   MemoryConsolidateTool,
+  MemoryDeleteTool,
   MemoryReadTool,
   MemorySearchTool,
   MemoryWriteTool
@@ -47,6 +48,7 @@ const runtimeTools = [
   MemorySearchTool,
   MemoryReadTool,
   MemoryWriteTool,
+  MemoryDeleteTool,
   MemoryConsolidateTool,
   EditTool,
   WriteTool,

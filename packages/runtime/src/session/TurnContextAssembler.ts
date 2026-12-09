@@ -18,6 +18,7 @@ import type {
 } from "@paopao/shared";
 import type { AgentDefinition } from "../agents/AgentRegistry.ts";
 import type { MemoryLocation, MemoryTopic } from "../memory/types.ts";
+import { evaluateMemoryFreshness } from "../memory/memoryFreshness.ts";
 import { MemoryStore, scoreMemory } from "../persistence/MemoryStore.ts";
 import { CustomInstructionsManager } from "../planning/CustomInstructionsManager.ts";
 import {
@@ -694,11 +695,12 @@ export class TurnContextAssembler {
       return [];
     }
 
+    const nowMs = this.options.memoryStore.getNowMs();
     const seen = new Set<string>();
     const scoredList = this.getDurableMemoryLocations(agentType)
       .flatMap((location) => {
         return this.options.memoryStore.listMemories(workspaceRef, location)
-          .map((topic) => ({ topic, score: scoreMemory(query, topic) }))
+          .map((topic) => ({ topic, score: scoreMemory(query, topic, nowMs) }))
           .filter((entry) => entry.score > 0);
       })
       .filter((entry) => {
@@ -740,7 +742,7 @@ export class TurnContextAssembler {
         for (const call of msg.tool_calls) {
           const name = call.function?.name;
           const rawArgs = call.function?.arguments;
-          if (name === "MemoryRead" && rawArgs) {
+          if ((name === "MemoryRead" || name === "MemoryWrite" || name === "MemoryDelete") && rawArgs) {
             try {
               const parsed = JSON.parse(rawArgs) as { slug?: string };
               if (parsed.slug) {
@@ -775,18 +777,27 @@ export class TurnContextAssembler {
         surfacedSlugsOrPaths.has(memory.slug.toLowerCase()) ||
         surfacedSlugsOrPaths.has(memory.filePath.toLowerCase());
       const consultNote = isAlreadySurfaced ? " [already consulted in conversation]" : "";
+      const freshness = evaluateMemoryFreshness(memory, this.options.memoryStore.getNowMs());
+      const ageLine = freshness.ageLabel
+        ? `last_verified: ${freshness.referenceTimestamp} (${freshness.ageLabel})`
+        : "";
+      const expiresLine = freshness.expiresAt ? `expires_at: ${freshness.expiresAt}` : "";
+      const warningLine = freshness.warningText ? `freshness_warning: ${freshness.warningText}` : "";
       return [
         `## ${memory.title}${consultNote}`,
         `scope: ${scope}`,
         `type: ${memory.type}`,
         `slug: ${memory.slug}`,
+        ageLine,
+        expiresLine,
+        warningLine,
         memory.description,
         content
       ].filter(Boolean).join("\n");
     });
 
     return [
-      "Relevant durable memories. Treat these as long-term context, not as fresh tool output. If a workspace memory names a specific file, function, flag, or current project condition, verify it against the current repository state before relying on it.",
+      "Relevant durable memories. Treat these as long-term context, not as fresh tool output. Pay attention to `last_verified` age and `freshness_warning`; verify against current repository/environment state before relying on stale memories, and update or delete outdated ones.",
       ...sections
     ].join("\n\n");
   }

@@ -90,9 +90,7 @@ import { AutomationStore } from "./persistence/AutomationStore.ts";
 import { AppSettingsStore } from "./persistence/AppSettingsStore.ts";
 import { CustomInstructionsManager } from "./planning/CustomInstructionsManager.ts";
 import { WorkspaceRegistryStore } from "./persistence/WorkspaceRegistryStore.ts";
-import { MemoryExtractionPipeline } from "./memory/MemoryExtractionPipeline.ts";
 import { MemoryConsolidationPipeline } from "./memory/MemoryConsolidationPipeline.ts";
-import { MemoryExtractionCursorStore } from "./memory/MemoryExtractionCursorStore.ts";
 import { AutoDreamPipeline } from "./memory/AutoDreamPipeline.ts";
 import { getAgentDefinition } from "./agents/AgentRegistry.ts";
 import { buildSubagentContextMessage } from "./agents/SubagentContext.ts";
@@ -208,13 +206,9 @@ export class PaopaoRuntime {
 
   private readonly memoryStore: MemoryStore;
 
-  private readonly memoryExtractionCursorStore: MemoryExtractionCursorStore;
-
   private readonly webFetchService: WebFetchServiceLike;
 
   private readonly memoryConsolidationPipeline: MemoryConsolidationPipeline;
-
-  private readonly memoryExtractionPipeline: MemoryExtractionPipeline;
 
   private readonly autoDreamPipeline: AutoDreamPipeline;
 
@@ -385,29 +379,15 @@ export class PaopaoRuntime {
       nowIso,
       storageLayout
     });
-    this.memoryExtractionCursorStore = new MemoryExtractionCursorStore({
-      storageLayout
-    });
     this.memoryConsolidationPipeline = new MemoryConsolidationPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
       logger: this.logger.child({ component: "memory-consolidation" })
     });
-    this.memoryExtractionPipeline = new MemoryExtractionPipeline({
-      memoryStore: this.memoryStore,
-      memoryExtractionCursorStore: this.memoryExtractionCursorStore,
-      taskStore: this.taskStore,
-      subagentStore: this.subagentStore,
-      storageLayout,
-      logger: this.logger.child({ component: "memory-extraction" })
-    });
     this.autoDreamPipeline = new AutoDreamPipeline({
       modelGateway,
       memoryStore: this.memoryStore,
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
-      sessionStore: this.sessionStore,
-      sessionMemoryStore: this.sessionMemoryStore,
-      subagentStore: this.subagentStore,
       logger: this.logger.child({ component: "memory-dream" }),
       nowIso
     });
@@ -420,7 +400,6 @@ export class PaopaoRuntime {
       memoryConsolidationPipeline: this.memoryConsolidationPipeline,
       autoDreamPipeline: this.autoDreamPipeline,
       webFetchService: this.webFetchService,
-      memoryExtractionPipeline: this.memoryExtractionPipeline,
       taskStore: this.taskStore,
       artifactStore: this.artifactStore,
       subagentStore: this.subagentStore,
@@ -1413,11 +1392,6 @@ export class PaopaoRuntime {
       input.upToSequenceNo
     );
 
-    this.memoryExtractionCursorStore.truncateCursor(
-      input.workspaceId,
-      input.sessionId,
-      input.upToSequenceNo
-    );
     this.sessionMemoryStore.truncateMemory(
       input.workspaceId,
       input.sessionId,
@@ -3097,7 +3071,6 @@ export class PaopaoRuntime {
       input.parentSessionId,
       input.childSessionId
     );
-    const memoryExtraction = metadata?.memoryExtraction ?? null;
     const cancelled = task?.status === "blocked" || metadata?.status === "killed";
     const failed = !cancelled && completedChildSession?.status === "error";
     const requiresAction = !cancelled && (
@@ -3186,22 +3159,6 @@ export class PaopaoRuntime {
       status: failed ? "failed" : "completed",
       handoff
     });
-    if (memoryExtraction && !failed && !cancelled && !requiresAction) {
-      this.memoryExtractionCursorStore.setCursor(
-        input.workspace.id,
-        memoryExtraction.sourceSessionId,
-        memoryExtraction.location,
-        memoryExtraction.latestSequenceNo
-      );
-      void this.autoDreamPipeline
-        .runLocation(input.workspace.id, memoryExtraction.location)
-        .catch((error) => {
-          this.logger.warn(
-            { err: error, workspaceId: input.workspace.id, location: memoryExtraction.location },
-            "Post-extraction AutoDream failed"
-          );
-        });
-    }
     return {
       childSessionId: input.childSessionId,
       taskId: input.taskId,

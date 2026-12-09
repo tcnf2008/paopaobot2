@@ -1,8 +1,14 @@
 import type { QueryProtocolMessage } from "./prompt.ts";
 import type { MemoryConsolidationProposal, MemoryLocation, MemoryTopic } from "../memory/types.ts";
 
-function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "project" | "reference" {
-  return value === "user" || value === "feedback" || value === "project" || value === "reference";
+function isWorkspaceMemoryV2Type(value: unknown): value is "user" | "feedback" | "lesson" | "project" | "reference" {
+  return (
+    value === "user" ||
+    value === "feedback" ||
+    value === "lesson" ||
+    value === "project" ||
+    value === "reference"
+  );
 }
 
 export type DreamSessionMemoryEvidence = {
@@ -39,7 +45,10 @@ export function buildMemoryDreamPrompt(input: {
     `title: ${memory.title}`,
     `type: ${memory.type}`,
     memory.description ? `description: ${memory.description}` : null,
+    `createdAt: ${memory.createdAt ?? "(未知)"}`,
     `updatedAt: ${memory.updatedAt ?? "(未知)"}`,
+    `lastVerifiedAt: ${memory.lastVerifiedAt ?? memory.updatedAt ?? "(未知)"}`,
+    memory.expiresAt ? `expiresAt: ${memory.expiresAt}` : null,
     "content:",
     truncate(memory.content, 2_400)
   ].filter(Boolean).join("\n"));
@@ -58,14 +67,12 @@ export function buildMemoryDreamPrompt(input: {
       {
         role: "system",
         content: [
-          "You are performing a low-frequency workspace memory dream.",
+          "You are performing a low-frequency workspace memory hygiene pass.",
           "Only return valid JSON.",
-          "The workspace memory taxonomy is user, feedback, project, and reference.",
-          "Use the existing topic files and recent session memory evidence to decide which workspace memories should be rewritten, merged, deleted, or kept.",
+          "The workspace memory taxonomy is user, feedback, lesson, project, and reference.",
+          "Review existing topic files to merge overlapping topics, tighten verbose notes, resolve contradictions, and delete obsolete or superseded memories.",
           "MEMORY.md is a thin index. Topic files hold the durable detail; the index should stay concise.",
-          "Recent session memories are evidence only. Use them to detect drift, overlap, stale memories, or stronger formulations.",
-          "Do not create entirely new facts unsupported by the current topic files or session evidence.",
-          "Do not promote temporary task state, one-off errors, command output, or time-sensitive external state into durable memory.",
+          "Do NOT invent or extract brand-new facts not already present in the existing topic files.",
           "When rewriting project memories, convert relative dates into absolute dates and preserve durable Why / How to apply context when relevant."
         ].join(" ")
       },
@@ -82,7 +89,7 @@ export function buildMemoryDreamPrompt(input: {
           sessionMemorySummaries.join("\n\n---\n\n") || "(empty)",
           "",
           "Return JSON only using this schema:",
-          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|project|reference","content":"markdown body","reason":"why"}]}',
+          '{"proposals":[{"action":"keep|rewrite|merge|delete","slug":"topic-slug","sourceSlugs":["a","b"],"targetSlug":"merged-slug","title":"topic title","description":"one-line hook","type":"user|feedback|lesson|project|reference","content":"markdown body","reason":"why"}]}',
           "Rules:",
           '- keep: only "slug" is required.',
           '- rewrite: provide "slug", "title", "description", "type", and "content".',

@@ -38,7 +38,10 @@ test("scoreMemory accurately scores Chinese topics and matches keywords", () => 
     type: "project",
     content: "系统要求在登录时使用 RSA 非对称加密传输密码，鉴权失败后触发 401 拦截器。",
     filePath: "/tmp/auth-rules.md",
+    createdAt: "2026-04-20T10:00:00.000Z",
     updatedAt: "2026-04-20T10:00:00.000Z",
+    lastVerifiedAt: "2026-04-20T10:00:00.000Z",
+    expiresAt: null,
     scope: "project",
     agentType: null
   };
@@ -50,7 +53,10 @@ test("scoreMemory accurately scores Chinese topics and matches keywords", () => 
     type: "project",
     content: "回调地址校验与防重放机制说明。",
     filePath: "/tmp/payment-flow.md",
+    createdAt: "2026-04-20T10:00:00.000Z",
     updatedAt: "2026-04-20T10:00:00.000Z",
+    lastVerifiedAt: "2026-04-20T10:00:00.000Z",
+    expiresAt: null,
     scope: "project",
     agentType: null
   };
@@ -134,4 +140,139 @@ test("tokenizeQueryForSearch robustly handles punctuation, symbols, null/undefin
   assert.ok(punctuatedTokens.includes("用户"));
   assert.ok(punctuatedTokens.includes("登录"));
   assert.ok(punctuatedTokens.includes("鉴权"));
+});
+
+test("MemoryStore preserves createdAt, updates lastVerifiedAt, supports deleteMemory and pruneExpiredMemories", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-memory-lifecycle-"));
+  let currentNow = "2026-12-01T10:00:00.000Z";
+  try {
+    const layout = new StorageLayout({
+      dataRoot: tempDir,
+      workspaceIdFromRoot: (root) => path.basename(root)
+    });
+    const store = new MemoryStore({
+      storageLayout: layout,
+      nowIso: () => currentNow
+    });
+    const workspaceRoot = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    const created = store.upsertMemory(workspaceRoot, {
+      action: "create",
+      slug: "db-migration-lesson",
+      title: "迁移测试必须连真实数据库",
+      description: "避免 mock 掩盖 schema 回归",
+      type: "lesson",
+      content: "**结论**：不要在迁移单测里 mock 数据库。"
+    });
+    assert.equal(created?.createdAt, "2026-12-01T10:00:00.000Z");
+    assert.equal(created?.lastVerifiedAt, "2026-12-01T10:00:00.000Z");
+
+    // 10 天后更新，应保留原 createdAt 并刷新 updatedAt / lastVerifiedAt
+    currentNow = "2026-12-11T10:00:00.000Z";
+    const updated = store.upsertMemory(workspaceRoot, {
+      action: "update",
+      slug: "db-migration-lesson",
+      title: "迁移测试必须连真实数据库",
+      description: "避免 mock 掩盖 schema 回归",
+      type: "lesson",
+      content: "**结论**：不要在迁移单测里 mock 数据库，使用 testcontainers。"
+    });
+    assert.equal(updated?.createdAt, "2026-12-01T10:00:00.000Z");
+    assert.equal(updated?.updatedAt, "2026-12-11T10:00:00.000Z");
+    assert.equal(updated?.lastVerifiedAt, "2026-12-11T10:00:00.000Z");
+
+    // 写入一条已过期的 project 约束，确认搜索自动过滤且 pruneExpiredMemories 能清理
+    store.upsertMemory(workspaceRoot, {
+      action: "create",
+      slug: "release-freeze",
+      title: "发布冻结窗口",
+      description: "12 月初发布冻结",
+      type: "project",
+      expiresAt: "2026-12-05",
+      content: "非关键变更暂停合并。"
+    });
+    const searchExpired = store.searchMemories(workspaceRoot, "发布冻结", { scope: "project" });
+    assert.equal(searchExpired.length, 0, "Expired project memory should not be returned in search");
+
+    const pruned = store.pruneExpiredMemories(workspaceRoot, { scope: "project" });
+    assert.deepEqual(pruned, ["release-freeze"]);
+    assert.equal(store.readMemory(workspaceRoot, "release-freeze", { scope: "project" }), null);
+
+    // 软删 lesson，验证 .trash 存在且索引已同步移除
+    const deleted = store.deleteMemory(workspaceRoot, "db-migration-lesson", { scope: "project" }, "no longer needed");
+    assert.ok(deleted);
+    assert.ok(fs.existsSync(deleted.trashPath));
+    assert.equal(store.readMemory(workspaceRoot, "db-migration-lesson", { scope: "project" }), null);
+    const index = store.readIndex(workspaceRoot, { scope: "project" }) ?? "";
+    assert.ok(!index.includes("db-migration-lesson.md"));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("MemoryStore offline consolidation rewrite/merge preserves lastVerifiedAt, createdAt, and expiresAt", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-memory-consolidate-"));
+  let currentNow = "2026-10-01T00:00:00.000Z";
+  try {
+    const layout = new StorageLayout({
+      dataRoot: tempDir,
+      workspaceIdFromRoot: (root) => path.basename(root)
+    });
+    const store = new MemoryStore({
+      storageLayout: layout,
+      nowIso: () => currentNow
+    });
+    const workspaceRoot = path.join(tempDir, "workspace");
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    store.upsertMemory(workspaceRoot, {
+      action: "create",
+      slug: "old-lesson-a",
+      title: "Old Lesson A",
+      description: "First old lesson",
+      type: "lesson",
+      expiresAt: "2026-12-20",
+      content: "Lesson A body."
+    });
+
+    currentNow = "2026-10-15T00:00:00.000Z";
+    store.upsertMemory(workspaceRoot, {
+      action: "create",
+      slug: "old-lesson-b",
+      title: "Old Lesson B",
+      description: "Second old lesson",
+      type: "lesson",
+      expiresAt: "2026-12-31",
+      content: "Lesson B body."
+    });
+
+    // 两个月后执行离线合并，不应把 lastVerifiedAt 刷成 2026-12-09
+    currentNow = "2026-12-09T00:00:00.000Z";
+    store.applyConsolidationProposals(
+      workspaceRoot,
+      [
+        {
+          action: "merge",
+          sourceSlugs: ["old-lesson-a", "old-lesson-b"],
+          targetSlug: "merged-old-lessons",
+          title: "Merged Old Lessons",
+          description: "Combined lessons",
+          type: "lesson",
+          content: "Combined A + B."
+        }
+      ],
+      { scope: "project" },
+      { source: "dream" }
+    );
+
+    const merged = store.readMemory(workspaceRoot, "merged-old-lessons", { scope: "project" });
+    assert.ok(merged);
+    assert.equal(merged.createdAt, "2026-10-01T00:00:00.000Z");
+    assert.equal(merged.lastVerifiedAt, "2026-10-15T00:00:00.000Z");
+    assert.equal(merged.expiresAt, "2026-12-20");
+    assert.equal(merged.updatedAt, "2026-12-09T00:00:00.000Z");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

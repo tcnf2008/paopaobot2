@@ -468,7 +468,8 @@ function buildWorkspaceMemoryRecallOverlay(toolNames: string[]): string | null {
   const hasMemoryAccess =
     toolNames.includes("MemorySearch") ||
     toolNames.includes("MemoryRead") ||
-    toolNames.includes("MemoryWrite");
+    toolNames.includes("MemoryWrite") ||
+    toolNames.includes("MemoryDelete");
 
   if (!hasMemoryAccess) {
     return null;
@@ -482,9 +483,9 @@ function buildSubagentDelegationOverlay(toolNames: string[]): string | null {
     return null;
   }
 
-  const agentLines = listAgentDefinitions().map(
-    (agent) => `- ${agent.agentType}: ${agent.whenToUse}`
-  );
+  const agentLines = listAgentDefinitions()
+    .filter((agent) => agent.agentType !== "memory-extractor")
+    .map((agent) => `- ${agent.agentType}: ${agent.whenToUse}`);
 
   return [
     "# Subagent 委派策略",

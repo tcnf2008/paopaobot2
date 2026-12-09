@@ -44,11 +44,14 @@ export class MemoryConsolidationPipeline {
     this.inFlight.add(key);
 
     try {
+      const prunedSlugs = this.options.memoryStore.pruneExpiredMemories(rootPath, location, "consolidate");
       const memories = this.options.memoryStore.listMemories(rootPath, location);
       let result: {
         status: "skipped" | "noop" | "consolidated";
         proposalCount: number;
-      } = { status: "skipped", proposalCount: 0 };
+      } = prunedSlugs.length > 0
+        ? { status: "consolidated", proposalCount: prunedSlugs.length }
+        : { status: "skipped", proposalCount: 0 };
 
       if (memories.length >= 2 && (input?.force || this.shouldRunSemanticConsolidation(rootPath, location))) {
         const manifestPath = this.options.memoryStore.getIndexPath(rootPath, location);
@@ -72,18 +75,22 @@ export class MemoryConsolidationPipeline {
           this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
             action: "semantic_consolidation_noop",
             memoryCount: memories.length,
+            prunedExpiredCount: prunedSlugs.length,
             force: Boolean(input?.force)
           });
-          result = { status: "noop", proposalCount: 0 };
+          result = prunedSlugs.length > 0
+            ? { status: "consolidated", proposalCount: prunedSlugs.length }
+            : { status: "noop", proposalCount: 0 };
         } else {
           this.options.memoryStore.applyConsolidationProposals(rootPath, proposals, location);
           this.options.memoryStore.recordConsolidationEvent(rootPath, location, {
             action: "semantic_consolidation_completed",
-            proposalCount: proposals.length,
+            proposalCount: proposals.length + prunedSlugs.length,
+            prunedExpiredCount: prunedSlugs.length,
             memoryCount: memories.length,
             force: Boolean(input?.force)
           });
-          result = { status: "consolidated", proposalCount: proposals.length };
+          result = { status: "consolidated", proposalCount: proposals.length + prunedSlugs.length };
         }
       }
 

@@ -64,6 +64,7 @@ const EDITING_TOOLS: ToolName[] = [
   "MemorySearch",
   "MemoryRead",
   "MemoryWrite",
+  "MemoryDelete",
   "TaskRead",
   "SkillList",
   "SkillLoad",

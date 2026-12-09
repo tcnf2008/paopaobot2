@@ -811,109 +811,62 @@ test("runtime executes multiple tool calls from a single model turn in order", a
   assert.match(readResult?.contentText ?? "", /hello from batched tools/);
 });
 
-test("runtime extracts durable memories and injects them on later turns", async () => {
+test("runtime persists in-band memories (MemoryWrite/MemoryDelete), injects freshness context on later turns, and spawns no background extractor", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
-  const targetFile = path.join(workspaceRoot, "memory-note.txt");
   const memoryRoot = path.join(projectDirFromRoot(dataRoot, workspaceRoot), "memory");
-  const memoryExtractorSessionIds = new Set<string>();
-  let memoryExtractorWriteCount = 0;
-  let memoryExtractionHandled = false;
   let sawProjectMemoryRecallGuidance = false;
+  let sawAnyBackgroundExtractor = false;
 
   const gateway = new ScriptedGateway((input) => {
-    const isMemoryExtractorTurn = isMemoryExtractionTurn(input.prompt.queryMessages);
+    if (isMemoryExtractionTurn(input.prompt.queryMessages)) {
+      sawAnyBackgroundExtractor = true;
+    }
 
-    if (isMemoryExtractorTurn) {
-      memoryExtractorSessionIds.add(input.sessionId ?? "unknown-session");
-      const isProjectTarget = isProjectMemoryExtractionTurn(input.prompt.queryMessages);
+    const latestUserMessage = [...input.prompt.queryMessages]
+      .reverse()
+      .find((message) => message.role === "user");
+    const latestText = typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "";
 
-      if (isProjectTarget && !memoryExtractionHandled) {
-        memoryExtractionHandled = true;
-        memoryExtractorWriteCount += 1;
-        const durableMemoryPlan = createToolPlanFromInput(
-          "Write",
-          {
-            file_path: "durable-memory-policy.md",
-            content: [
-              "---",
-              'title: "Durable Memory Policy"',
-              'description: "How paopao should store stable project memory."',
-              "type: strategy",
-              "updatedAt: 2026-04-15T00:00:00.000Z",
-              "---",
-              "",
-              "# Durable Memory Policy",
-              "",
-              "Prefer durable markdown memory for stable project conventions.",
-              "",
-              "This topic is the canonical place for stable project conventions."
-            ].join("\n")
-          },
-          { workspaceRoot: memoryRoot }
-        );
-        const manifestPlan = createToolPlanFromInput(
-          "Write",
-          {
-            file_path: "MEMORY.md",
-            content: [
-              "# Project Memory",
-              "",
-              "- [Durable Memory Policy](durable-memory-policy.md) - How paopao should store stable project memory.",
-              ""
-            ].join("\n")
-          },
-          { workspaceRoot: memoryRoot }
-        );
+    if (latestText.includes("Forget the durable memory policy")) {
+      if (!hasToolCall(input.prompt.queryMessages, "MemoryDelete")) {
         return {
-          plan: null,
-          plans: [durableMemoryPlan, manifestPlan],
-          turnLabel: "memory-extractor-write",
-          finishReason: "tool_calls",
-          assistantText: "Writing durable project memory.",
-          toolCallId: "tool_memory_extractor_write",
-          toolCalls: [
+          plan: createToolPlanFromInput(
+            "MemoryDelete",
             {
-              id: "tool_memory_extractor_topic",
-              name: "Write",
-              argumentsJson: JSON.stringify({
-                file_path: durableMemoryPlan.input.file_path,
-                content: durableMemoryPlan.input.content
-              })
+              slug: "durable-memory-policy",
+              scope: "project",
+              reason: "user asked to forget"
             },
-            {
-              id: "tool_memory_extractor_manifest",
-              name: "Write",
-              argumentsJson: JSON.stringify({
-                file_path: manifestPlan.input.file_path,
-                content: manifestPlan.input.content
-              })
-            }
-          ],
+            { workspaceRoot }
+          ),
+          turnLabel: "in-band-memory-delete",
+          finishReason: "tool_calls",
+          assistantText: "Deleting memory as requested.",
+          toolCallId: "tool_memory_delete_policy",
           trace: {
             request: {} as any,
             response: {
               finishReason: "tool_calls",
-              assistantText: "Writing durable project memory.",
-              selectedToolName: "Write",
-              selectedArgumentsJson: durableMemoryPlan.inputJson,
+              assistantText: "Deleting memory as requested.",
+              selectedToolName: "MemoryDelete",
+              selectedArgumentsJson: "{}",
               streamed: false
             }
           }
         };
       }
-
       return {
         plan: null,
-        turnLabel: "memory-extractor-noop",
+        turnLabel: "in-band-memory-delete-final",
         finishReason: "stop",
-        assistantText: "No durable memory found.",
+        assistantText: "Forgot the durable memory policy.",
         toolCallId: null,
         trace: {
           request: {} as any,
           response: {
             finishReason: "stop",
-            assistantText: "No durable memory found.",
+            assistantText: "Forgot the durable memory policy.",
             selectedToolName: null,
             selectedArgumentsJson: null,
             streamed: false
@@ -922,13 +875,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
       };
     }
 
-    const isRecallTurn = input.prompt.queryMessages.some(
-      (message) =>
-        message.role === "user" &&
-        typeof message.content === "string" &&
-        message.content.includes("Recall the durable memory policy")
-    );
-    if (isRecallTurn) {
+    if (latestText.includes("Recall the durable memory policy")) {
       sawProjectMemoryRecallGuidance =
         hasSystemNote(
           input.prompt.queryMessages,
@@ -938,7 +885,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
         hasSystemNote(
           input.prompt.queryMessages,
           "Relevant durable memories",
-          "verify it against the current repository state before relying on it"
+          "last_verified:"
         );
       return {
         plan: null,
@@ -959,26 +906,30 @@ test("runtime extracts durable memories and injects them on later turns", async 
       };
     }
 
-    if (!hasToolCall(input.prompt.queryMessages, "Write")) {
+    if (!hasToolCall(input.prompt.queryMessages, "MemoryWrite")) {
       return {
         plan: createToolPlanFromInput(
-          "Write",
+          "MemoryWrite",
           {
-            file_path: targetFile,
-            content: "extract durable memory"
+            slug: "durable-memory-policy",
+            title: "Durable Memory Policy",
+            description: "How paopao should store stable project memory.",
+            type: "lesson",
+            scope: "project",
+            content: "**Rule**: Prefer durable markdown memory for stable project conventions.\n**Why**: Auditable and git-friendly."
           },
           { workspaceRoot }
         ),
-        turnLabel: "write-before-memory-extraction",
+        turnLabel: "in-band-memory-write",
         finishReason: "tool_calls",
-        assistantText: "Writing a note before memory extraction.",
-        toolCallId: "tool_write_memory_seed",
+        assistantText: "Saving durable project memory in-band.",
+        toolCallId: "tool_memory_write_policy",
         trace: {
           request: {} as any,
           response: {
             finishReason: "tool_calls",
-            assistantText: "Writing a note before memory extraction.",
-            selectedToolName: "Write",
+            assistantText: "Saving durable project memory in-band.",
+            selectedToolName: "MemoryWrite",
             selectedArgumentsJson: "{}",
             streamed: false
           }
@@ -990,21 +941,19 @@ test("runtime extracts durable memories and injects them on later turns", async 
       plan: null,
       turnLabel: "memory-seed-final",
       finishReason: "stop",
-      assistantText: "Seed turn complete.",
+      assistantText: "Saved durable memory policy.",
       toolCallId: null,
       trace: {
         request: {} as any,
         response: {
           finishReason: "stop",
-          assistantText: "Seed turn complete.",
+          assistantText: "Saved durable memory policy.",
           selectedToolName: null,
           selectedArgumentsJson: null,
           streamed: false
         }
       }
     };
-  }, {
-    allowUnhandledMemoryExtractionTurns: true
   });
 
   const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
@@ -1012,7 +961,7 @@ test("runtime extracts durable memories and injects them on later turns", async 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
     sessionId: opened.currentSession.id,
-    content: "Create a note. Stable policy: prefer durable markdown memory for project conventions."
+    content: "Remember this lesson: prefer durable markdown memory for project conventions."
   });
 
   await waitFor(async () => {
@@ -1023,22 +972,16 @@ test("runtime extracts durable memories and injects them on later turns", async 
     return selected.session.status === "idle";
   });
 
-  const memoryPath = path.join(
-    memoryRoot,
-    "durable-memory-policy.md"
-  );
-  await waitFor(() => fs.existsSync(memoryPath));
-  assert.match(fs.readFileSync(memoryPath, "utf8"), /Prefer durable markdown memory/);
-  const projectManifest = fs.readFileSync(
-    path.join(projectDirFromRoot(dataRoot, workspaceRoot), "memory", "MEMORY.md"),
-    "utf8"
-  );
+  const memoryPath = path.join(memoryRoot, "durable-memory-policy.md");
+  assert.equal(fs.existsSync(memoryPath), true);
+  const topicText = fs.readFileSync(memoryPath, "utf8");
+  assert.match(topicText, /type: lesson/);
+  assert.match(topicText, /createdAt:/);
+  assert.match(topicText, /lastVerifiedAt:/);
+  const projectManifest = fs.readFileSync(path.join(memoryRoot, "MEMORY.md"), "utf8");
   assert.match(projectManifest, /# Project Memory/);
   assert.match(projectManifest, /\[Durable Memory Policy\]\(durable-memory-policy\.md\)/);
-  assert.doesNotMatch(projectManifest, /## Core/);
-  assert.doesNotMatch(projectManifest, /## Memory Map/);
-  assert.equal(memoryExtractorWriteCount, 1);
-  assert.ok(memoryExtractorSessionIds.size >= 1);
+  assert.equal(sawAnyBackgroundExtractor, false);
 
   await runtime.sendMessage({
     workspaceId: opened.workspace.id,
@@ -1055,6 +998,23 @@ test("runtime extracts durable memories and injects them on later turns", async 
       /Project memory recall completed/.test(selected.messages.at(-1)?.contentText ?? "");
   });
   assert.equal(sawProjectMemoryRecallGuidance, true);
+
+  await runtime.sendMessage({
+    workspaceId: opened.workspace.id,
+    sessionId: opened.currentSession.id,
+    content: "Forget the durable memory policy."
+  });
+
+  await waitFor(async () => {
+    const selected = runtime.selectSession({
+      workspaceId: opened.workspace.id,
+      sessionId: opened.currentSession.id
+    });
+    return selected.session.status === "idle" &&
+      /Forgot the durable memory policy/.test(selected.messages.at(-1)?.contentText ?? "");
+  });
+  assert.equal(fs.existsSync(memoryPath), false);
+  assert.equal(sawAnyBackgroundExtractor, false);
 });
 
 test("runtime migrates legacy project memory to workspace memory v2 on workspace open", () => {
@@ -1996,10 +1956,9 @@ test("runtime runs low-frequency memory dream using recent session memories", as
         .filter((message) => message.role === "user" && typeof message.content === "string")
         .map((message) => message.content)
         .join("\n");
-      assert.match(userText, /session memories/);
-      assert.match(userText, /Earlier test workflow cleanup/);
       assert.match(userText, /Testing Workflow/);
       assert.match(userText, /Test Command Reference/);
+      assert.doesNotMatch(userText, /Earlier test workflow cleanup/);
       return JSON.stringify({
         proposals: [
           {
@@ -2070,7 +2029,10 @@ test("runtime runs low-frequency memory dream using recent session memories", as
       { action: "update", slug: "testing-workflow", createdAt: "2026-04-10T01:00:00.000Z", scope: "project", agentType: null },
       { action: "create", slug: "test-command-reference", createdAt: "2026-04-11T00:00:00.000Z", scope: "project", agentType: null },
       { action: "update", slug: "test-command-reference", createdAt: "2026-04-11T01:00:00.000Z", scope: "project", agentType: null },
-      { action: "update", slug: "testing-workflow", createdAt: "2026-04-12T00:00:00.000Z", scope: "project", agentType: null }
+      { action: "update", slug: "testing-workflow", createdAt: "2026-04-12T00:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "testing-workflow", createdAt: "2026-04-12T02:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "test-command-reference", createdAt: "2026-04-12T03:00:00.000Z", scope: "project", agentType: null },
+      { action: "update", slug: "testing-workflow", createdAt: "2026-04-12T04:00:00.000Z", scope: "project", agentType: null }
     ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
     "utf8"
   );
@@ -4454,7 +4416,7 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
   assert.equal(toolError?.contentJson?.code, "tool_not_allowed");
   assert.match(toolError?.contentText ?? "", /not available to explorer agents/);
 
-  const extractedExplorerMemory = path.join(dataRoot, "memory", "agent", "explorer", "MEMORY.md");
+  // 只读 explorer 子代理结束后不应在后台 spawn memory-extractor 子会话
   const extractedExplorerTopic = path.join(
     dataRoot,
     "memory",
@@ -4462,12 +4424,7 @@ test("runtime applies subagent agent type prompt, memory scope, and tool filteri
     "explorer",
     "explorer-scope-rules.md"
   );
-  await waitFor(() => fs.existsSync(extractedExplorerTopic));
-  assert.match(fs.readFileSync(extractedExplorerMemory, "utf8"), /# Agent Memory: explorer/);
-  assert.match(
-    fs.readFileSync(extractedExplorerTopic, "utf8"),
-    /Explorer agents inspect code and report findings without writing/
-  );
+  assert.equal(fs.existsSync(extractedExplorerTopic), false);
 });
 
 test("runtime supports subagent context mode, structured handoff, and background task reads", async () => {

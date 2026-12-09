@@ -9,18 +9,21 @@ import type {
   MemoryType
 } from "../memory/types.ts";
 import { assertMemoryDurable } from "../memory/MemoryDurabilityGuard.ts";
+import { evaluateMemoryFreshness, isMemoryExpired, normalizeExpiresAt } from "../memory/memoryFreshness.ts";
 
 const INDEX_NAME = "MEMORY.md";
 const MEMORY_TYPES = new Set<MemoryType>([
-  "fact",
-  "feedback",
-  "reference",
-  "strategy",
   "user",
-  "project"
+  "feedback",
+  "lesson",
+  "project",
+  "reference",
+  "fact",
+  "strategy"
 ]);
 const MAX_TOPIC_CONTENT_CHARS = 24_000;
 const MAX_INDEX_CHARS = 25_000;
+const MAX_INDEX_LINES = 200;
 const MAX_CORE_CHARS = 2_000;
 const MAX_MEMORY_MAP_CHARS = 1_200;
 const MAX_PROJECT_INDEX_LINE_CHARS = 150;
@@ -81,20 +84,27 @@ function buildTopicFile(input: {
   title: string;
   description: string;
   type: MemoryType;
+  createdAt: string;
   updatedAt: string;
+  lastVerifiedAt: string;
+  expiresAt?: string | null;
   content: string;
 }): string {
-  return [
+  const frontmatter = [
     "---",
     `title: "${input.title.replace(/"/g, "'")}"`,
     `description: "${input.description.replace(/"/g, "'")}"`,
     `type: ${input.type}`,
+    `createdAt: ${input.createdAt}`,
     `updatedAt: ${input.updatedAt}`,
-    "---",
-    "",
-    input.content.trim(),
-    ""
-  ].join("\n");
+    `lastVerifiedAt: ${input.lastVerifiedAt}`
+  ];
+  const normalizedExpiresAt = normalizeExpiresAt(input.expiresAt);
+  if (normalizedExpiresAt) {
+    frontmatter.push(`expiresAt: ${normalizedExpiresAt}`);
+  }
+  frontmatter.push("---", "", input.content.trim(), "");
+  return frontmatter.join("\n");
 }
 
 function truncateWithEllipsis(value: string, maxChars: number): string {
@@ -217,8 +227,8 @@ function getMemoryUsageHint(memory: MemoryTopic): string {
   if (memory.type === "feedback") {
     return "Read when avoiding repeated mistakes or applying learned corrections.";
   }
-  if (memory.type === "strategy") {
-    return "Read when choosing an execution strategy for similar work.";
+  if (memory.type === "lesson" || memory.type === "strategy") {
+    return "Read when applying verified post-task lessons or avoiding known pitfalls; verify if stale.";
   }
   return "Read when touching this convention or stable fact again.";
 }
@@ -231,6 +241,7 @@ function inferProjectV2Type(topic: Pick<MemoryTopic, "type" | "title" | "descrip
   if (
     topic.type === "user" ||
     topic.type === "feedback" ||
+    topic.type === "lesson" ||
     topic.type === "project" ||
     topic.type === "reference"
   ) {
@@ -303,17 +314,29 @@ function buildMemoryMapLines(memories: MemoryTopic[]): string[] {
     });
 }
 
+function formatShortDate(iso: string | null | undefined): string | null {
+  if (!iso) {
+    return null;
+  }
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(iso.trim());
+  return match ? match[1] : null;
+}
+
 function buildProjectIndexLines(memories: MemoryTopic[]): string[] {
-  return sortMemoriesForManifest(memories).map((memory) => {
-    const hook = normalizeInlineText(
-      memory.description || getFirstMeaningfulLine(memory.content) || memory.type,
-      96
-    );
-    return truncateWithEllipsis(
-      `- [${memory.title}](${memory.slug}.md) - ${hook || memory.type}`,
-      MAX_PROJECT_INDEX_LINE_CHARS
-    );
-  });
+  return sortMemoriesForManifest(memories)
+    .slice(0, MAX_INDEX_LINES - 4)
+    .map((memory) => {
+      const hook = normalizeInlineText(
+        memory.description || getFirstMeaningfulLine(memory.content) || memory.type,
+        90
+      );
+      const refDate = formatShortDate(memory.lastVerifiedAt ?? memory.updatedAt ?? memory.createdAt);
+      const badge = refDate ? `[${memory.type} · ${refDate}]` : `[${memory.type}]`;
+      return truncateWithEllipsis(
+        `- [${memory.title}](${memory.slug}.md) ${badge} - ${hook || memory.type}`,
+        MAX_PROJECT_INDEX_LINE_CHARS
+      );
+    });
 }
 
 function buildManifest(
@@ -405,9 +428,14 @@ export function tokenizeQueryForSearch(query: string): string[] {
   return Array.from(tokens);
 }
 
-export function scoreMemory(query: string, topic: MemoryTopic): number {
+export function scoreMemory(query: string, topic: MemoryTopic, nowMs = Date.now()): number {
   const tokens = tokenizeQueryForSearch(query);
   if (tokens.length === 0) {
+    return 0;
+  }
+
+  const freshness = evaluateMemoryFreshness(topic, nowMs);
+  if (freshness.isExpired) {
     return 0;
   }
 
@@ -432,18 +460,17 @@ export function scoreMemory(query: string, topic: MemoryTopic): number {
     score += 5;
   }
 
-  // 命中基础上的时效性加分 (Recency Boost)：在相关的前提下，近期更新的记忆赋予轻量优先权
-  if (score > 0 && topic.updatedAt) {
-    const updatedTime = Date.parse(topic.updatedAt);
-    if (Number.isFinite(updatedTime)) {
-      const daysOld = (Date.now() - updatedTime) / (1000 * 60 * 60 * 24);
-      if (daysOld >= 0 && daysOld <= 30) {
-        score += Math.max(0.1, Number(((30 - daysOld) / 60).toFixed(2)));
-      }
-    }
+  if (score <= 0) {
+    return 0;
   }
 
-  return score;
+  // 命中基础上的时效性加分 (Recency Boost)：在相关的前提下，近期验证/更新的记忆赋予轻量优先权
+  if (freshness.ageDays !== null && freshness.ageDays <= 30) {
+    score += Math.max(0.1, Number(((30 - freshness.ageDays) / 60).toFixed(2)));
+  }
+
+  // 类型化时间衰减：陈旧的 lesson / project 记忆在召回排序中温和降权
+  return Number((score * freshness.decayFactor).toFixed(4));
 }
 
 export class MemoryStore {
@@ -466,6 +493,19 @@ export class MemoryStore {
     return this.options.nowIso?.() ?? new Date().toISOString();
   }
 
+  getNowMs(): number {
+    const parsed = Date.parse(this.getNowIso());
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }
+
+  private invalidateLocationCache(rootPath: string, location: MemoryLocation): void {
+    const key = this.memoryLocationKey(rootPath, location);
+    this.topicCache.delete(key);
+    this.topicCacheSig.delete(key);
+    this.indexCache.delete(key);
+    this.indexCacheMtime.delete(key);
+  }
+
   private memoryLocationKey(rootPath: string, location: MemoryLocation): string {
     return `${rootPath}::${location.scope}::${location.agentType ?? ""}`;
   }
@@ -482,7 +522,7 @@ export class MemoryStore {
       .filter((entry) => entry.isFile() && entry.name.endsWith(".md") && entry.name !== INDEX_NAME)
       .map((entry) => {
         const stat = fs.statSync(path.join(dir, entry.name), { throwIfNoEntry: false });
-        return `${entry.name}:${stat?.mtimeMs ?? -1}`;
+        return `${entry.name}:${stat?.mtimeMs ?? -1}:${stat?.size ?? -1}`;
       })
       .sort()
       .join("|");
@@ -586,6 +626,9 @@ export class MemoryStore {
       description: string;
       type: MemoryType;
       content: string;
+      createdAt?: string | null;
+      lastVerifiedAt?: string | null;
+      expiresAt?: string | null;
       source: "tool" | "extract" | "consolidate" | "dream";
     }
   ): MemoryTopic {
@@ -597,7 +640,9 @@ export class MemoryStore {
       content: input.content,
       source: input.source
     });
-    const updatedAt = this.getNowIso();
+    const nowIso = this.getNowIso();
+    const createdAt = input.createdAt || nowIso;
+    const lastVerifiedAt = input.lastVerifiedAt || nowIso;
     const filePath = this.getTopicPath(rootPath, input.slug, location);
     this.options.storageLayout.ensureDir(filePath);
     fs.writeFileSync(
@@ -606,12 +651,16 @@ export class MemoryStore {
         title: input.title,
         description: input.description,
         type: input.type,
-        updatedAt,
+        createdAt,
+        updatedAt: nowIso,
+        lastVerifiedAt,
+        expiresAt: input.expiresAt,
         content: input.content.slice(0, MAX_TOPIC_CONTENT_CHARS)
       }),
       "utf8"
     );
     fs.renameSync(`${filePath}.tmp`, filePath);
+    this.invalidateLocationCache(rootPath, location);
     return this.readMemory(rootPath, input.slug, location)!;
   }
 
@@ -621,6 +670,10 @@ export class MemoryStore {
     const type = MEMORY_TYPES.has(metadata.type as MemoryType)
       ? (metadata.type as MemoryType)
       : getDefaultMemoryType(location);
+    const updatedAt = metadata.updatedAt || null;
+    const createdAt = metadata.createdAt || updatedAt;
+    const lastVerifiedAt = metadata.lastVerifiedAt || updatedAt;
+    const expiresAt = normalizeExpiresAt(metadata.expiresAt);
     return {
       slug,
       title: metadata.title || slug,
@@ -628,7 +681,10 @@ export class MemoryStore {
       type,
       content,
       filePath,
-      updatedAt: metadata.updatedAt || null,
+      createdAt,
+      updatedAt,
+      lastVerifiedAt,
+      expiresAt,
       scope: location.scope,
       agentType: location.scope === "agent" ? validateAgentType(location.agentType) : null
     };
@@ -690,11 +746,15 @@ export class MemoryStore {
     }
     const trashDir = this.getTrashDir(rootPath, location);
     fs.mkdirSync(trashDir, { recursive: true });
-    const trashPath = path.join(
-      trashDir,
-      `${this.getNowIso().replace(/[:.]/g, "-")}-${memory.slug}.md`
-    );
+    const basePrefix = `${this.getNowIso().replace(/[:.]/g, "-")}-${memory.slug}`;
+    let trashPath = path.join(trashDir, `${basePrefix}.md`);
+    let suffix = 1;
+    while (fs.existsSync(trashPath)) {
+      trashPath = path.join(trashDir, `${basePrefix}-${suffix}.md`);
+      suffix += 1;
+    }
     fs.renameSync(memory.filePath, trashPath);
+    this.invalidateLocationCache(rootPath, location);
     return trashPath;
   }
 
@@ -706,6 +766,7 @@ export class MemoryStore {
     this.options.storageLayout.ensureDir(indexPath);
     const initialContent = buildManifest("", [], location);
     fs.writeFileSync(indexPath, initialContent, "utf8");
+    this.invalidateLocationCache(rootPath, location);
   }
 
   migrateProjectMemoryToV2(rootPath: string): {
@@ -748,12 +809,16 @@ export class MemoryStore {
           title: memory.title,
           description: memory.description,
           type: nextType,
+          createdAt: memory.createdAt ?? memory.updatedAt ?? updatedAt,
           updatedAt,
+          lastVerifiedAt: memory.lastVerifiedAt ?? memory.updatedAt ?? updatedAt,
+          expiresAt: memory.expiresAt,
           content: memory.content.slice(0, MAX_TOPIC_CONTENT_CHARS)
         }),
         "utf8"
       );
       fs.renameSync(`${memory.filePath}.tmp`, memory.filePath);
+      this.invalidateLocationCache(rootPath, location);
       migratedTopicCount += 1;
       this.recordConsolidationEvent(rootPath, location, {
         action: "workspace_memory_v2_topic_migrated",
@@ -810,6 +875,7 @@ export class MemoryStore {
     this.options.storageLayout.ensureDir(indexPath);
     fs.writeFileSync(`${indexPath}.tmp`, content, "utf8");
     fs.renameSync(`${indexPath}.tmp`, indexPath);
+    this.invalidateLocationCache(rootPath, location);
     this.recordConsolidationEvent(rootPath, location, {
       action: input?.action ?? "rebuild_manifest",
       memoryCount: memories.length,
@@ -847,15 +913,74 @@ export class MemoryStore {
   searchMemories(
     rootPath: string,
     query: string,
-    input: MemoryLocation & { limit?: number } = { scope: "project" }
+    input: MemoryLocation & { limit?: number; nowMs?: number } = { scope: "project" }
   ): MemoryTopic[] {
     const limit = input.limit ?? 5;
+    const nowMs = input.nowMs ?? Date.parse(this.getNowIso());
     return this.listMemories(rootPath, input)
-      .map((topic) => ({ topic, score: scoreMemory(query, topic) }))
+      .map((topic) => ({ topic, score: scoreMemory(query, topic, Number.isFinite(nowMs) ? nowMs : Date.now()) }))
       .filter((entry) => entry.score > 0)
       .sort((left, right) => right.score - left.score || left.topic.slug.localeCompare(right.topic.slug))
       .slice(0, limit)
       .map((entry) => entry.topic);
+  }
+
+  deleteMemory(
+    rootPath: string,
+    slug: string,
+    location: MemoryLocation = { scope: "project" },
+    reason?: string
+  ): { slug: string; trashPath: string } | null {
+    const normalizedSlug = normalizeSlug(slug);
+    if (!normalizedSlug) {
+      return null;
+    }
+    const trashPath = this.moveMemoryToTrash(rootPath, normalizedSlug, location);
+    if (!trashPath) {
+      return null;
+    }
+    this.recordConsolidationEvent(rootPath, location, {
+      action: "tool_delete",
+      slug: normalizedSlug,
+      trashPath,
+      reason: reason ?? null,
+      source: "tool"
+    });
+    this.consolidateIndex(rootPath, location);
+    return { slug: normalizedSlug, trashPath };
+  }
+
+  pruneExpiredMemories(
+    rootPath: string,
+    location: MemoryLocation = { scope: "project" },
+    source: "dream" | "consolidate" = "dream"
+  ): string[] {
+    const effectiveNowMs = this.getNowMs();
+    const expiredTopics = this.listMemories(rootPath, location)
+      .filter((topic) => isMemoryExpired(topic.expiresAt, effectiveNowMs));
+    if (expiredTopics.length === 0) {
+      return [];
+    }
+
+    const prunedSlugs: string[] = [];
+    for (const topic of expiredTopics) {
+      const trashPath = this.moveMemoryToTrash(rootPath, topic.slug, location);
+      if (trashPath) {
+        prunedSlugs.push(topic.slug);
+        this.recordConsolidationEvent(rootPath, location, {
+          action: "expired_prune",
+          slug: topic.slug,
+          expiresAt: topic.expiresAt,
+          trashPath,
+          source
+        });
+      }
+    }
+
+    if (prunedSlugs.length > 0) {
+      this.consolidateIndex(rootPath, location);
+    }
+    return prunedSlugs;
   }
 
   upsertMemory(
@@ -886,6 +1011,9 @@ export class MemoryStore {
       description: proposal.description.trim() || existing?.description || "",
       type: proposal.type,
       content: proposal.content.trim(),
+      createdAt: existing?.createdAt ?? existing?.updatedAt ?? null,
+      lastVerifiedAt: proposal.lastVerifiedAt ?? null,
+      expiresAt: proposal.expiresAt !== undefined ? proposal.expiresAt : existing?.expiresAt ?? null,
       source: proposal.source ?? "tool"
     });
     this.recordConsolidationEvent(rootPath, location, {
@@ -965,6 +1093,10 @@ export class MemoryStore {
           description: proposal.description.trim() || existing?.description || "",
           type: proposal.type ?? existing?.type ?? getDefaultMemoryType(location),
           content: proposal.content.trim(),
+          createdAt: existing?.createdAt ?? existing?.updatedAt ?? null,
+          // 离线整理不等于重新核实现实状态，必须保留原有的 lastVerifiedAt 防止绕过鲜度衰减
+          lastVerifiedAt: existing?.lastVerifiedAt ?? existing?.updatedAt ?? null,
+          expiresAt: existing?.expiresAt ?? null,
           source
         });
         this.recordConsolidationEvent(rootPath, location, {
@@ -982,6 +1114,23 @@ export class MemoryStore {
       const sourceTopics = proposal.sourceSlugs
         .map((slug) => this.readMemory(rootPath, slug, location))
         .filter((memory): memory is MemoryTopic => Boolean(memory));
+      const allMergeCandidates = [
+        ...(targetExisting ? [targetExisting] : []),
+        ...sourceTopics
+      ];
+      const earliestCreatedAt = allMergeCandidates
+        .map((topic) => topic.createdAt ?? topic.updatedAt)
+        .filter((value): value is string => Boolean(value))
+        .sort()[0] ?? null;
+      const latestVerifiedAt = allMergeCandidates
+        .map((topic) => topic.lastVerifiedAt ?? topic.updatedAt)
+        .filter((value): value is string => Boolean(value))
+        .sort()
+        .at(-1) ?? null;
+      const earliestExpiresAt = allMergeCandidates
+        .map((topic) => topic.expiresAt)
+        .filter((value): value is string => Boolean(value))
+        .sort()[0] ?? null;
       const inferredType = proposal.type
         ?? targetExisting?.type
         ?? sourceTopics[0]?.type
@@ -992,6 +1141,9 @@ export class MemoryStore {
         description: proposal.description.trim() || targetExisting?.description || "",
         type: inferredType,
         content: proposal.content.trim(),
+        createdAt: earliestCreatedAt,
+        lastVerifiedAt: latestVerifiedAt,
+        expiresAt: earliestExpiresAt,
         source
       });
       const trashed = proposal.sourceSlugs

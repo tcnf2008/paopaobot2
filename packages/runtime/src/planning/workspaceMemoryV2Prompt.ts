@@ -1,24 +1,47 @@
 export const WORKSPACE_MEMORY_V2_TYPES = [
   "user",
   "feedback",
+  "lesson",
   "project",
   "reference"
 ] as const;
 
 export type WorkspaceMemoryV2Type = (typeof WORKSPACE_MEMORY_V2_TYPES)[number];
 
-export function buildWorkspaceMemoryV2RecallSection(): string {
+export function buildInBandMemoryProtocolSection(): string {
   return [
-    "## Workspace memory usage",
+    "## Workspace memory protocol (In-Band)",
+    "- You own persistent memory updates directly inside the current session via `MemoryWrite` and `MemoryDelete` — do NOT assume a background job will extract memories for you.",
+    "- Memory types: `user` (role, style, preferences), `feedback` (user corrections & validated working rules), `lesson` (verified post-task pitfalls & reusable strategies), `project` (non-code constraints, decisions, deadlines; convert relative dates to absolute dates and set `expires_at` when bounded), `reference` (pointers to external systems/docs).",
+    "",
+    "### 1. Immediate capture (during conversation)",
+    "- Explicit request: when the user asks you to remember, update, or forget something, call `MemoryWrite` or `MemoryDelete` immediately in this turn and briefly confirm the change.",
+    "- Implicit durable signal: when the user states a durable preference, corrects your approach, confirms a non-obvious working rule, or shares a key project constraint/external pointer, update or merge it into the best-fitting existing topic slug in the same turn without noisy commentary.",
+    "",
+    "### 2. Post-acceptance reflection (after completing non-trivial tasks)",
+    "- Only after a non-trivial task (multi-step implementation, tricky debugging, build/env/integration issue) is completed AND verified (tests/build pass or user confirms acceptance), silently check 3 gates before finishing:",
+    "  1) Non-obvious: did we uncover a pitfall, constraint, or strategy not already obvious in code/docs?",
+    "  2) Verified: is the conclusion backed by actual execution/verification (never save unverified guesses or mid-task workarounds)?",
+    "  3) Reusable: will this save future sessions from repeating the same mistake?",
+    "- If all 3 pass, call `MemoryWrite` with `type: \"lesson\"` using a concise structure: **Rule/Conclusion**, **Trigger**, **Why**, **How to apply**. If not, write nothing.",
+    "",
+    "### 3. Recall, staleness & self-healing",
     "- Use workspace memory as durable context, not as guaranteed current truth.",
     "- You MUST consult memory when the user explicitly asks you to remember, recall, check memory, or use prior-session context.",
     "- If the user says to ignore or not use memory, proceed as if workspace memory were empty. Do not cite, compare against, or mention remembered content.",
-    "- A memory may be stale. If it names a specific file, function, flag, or current project condition, verify against the current repository state before relying on it in a recommendation.",
-    "- If memory conflicts with what you observe now, trust the current evidence and update or remove the stale memory only when the correction is durable and worth preserving across sessions — never repeat stale memory.",
-    "- Do not opportunistically call MemoryWrite during routine lookups, web browsing, or one-off queries just to record minor confirmations. Reserve direct MemoryWrite calls for explicit user requests (remember/forget) or high-value durable conventions and corrections.",
-    "- Unprompted memory maintenance is internal: if an unprompted MemoryWrite is skipped or refused by durability guards, move on silently without mentioning or explaining the failed memory write in your reply to the user.",
-    "- Memory is especially useful for user preferences, validated feedback, project context that is not derivable from code, and pointers to external systems."
+    "- Pay close attention to memory age and `freshness_warning` (especially `lesson` > 30 days or `project` > 14 days). Verify against current code/environment before relying on stale claims.",
+    "- Self-heal on conflict or verification: if a stale memory turns out to be outdated or wrong, fix it with `MemoryWrite` or remove it with `MemoryDelete`; if verified still true, you may refresh it via `MemoryWrite`.",
+    "",
+    "### 4. Anti-bloat guardrails",
+    "- Do not opportunistically call MemoryWrite during routine lookups, web browsing, or one-off queries just to record minor confirmations.",
+    "- Never save secrets, transient task progress, raw command outputs, time-sensitive external snapshots (prices, weather, live status), or facts easily derived from reading the repository.",
+    "- Prefer updating an existing slug over creating fragmented duplicates; keep unprompted writes to at most 1–2 high-value items per turn.",
+    "- Unprompted memory maintenance is internal: if an unprompted MemoryWrite is skipped or refused by durability guards, move on silently without mentioning or explaining the failed memory write in your reply to the user."
   ].join("\n");
+}
+
+export function buildWorkspaceMemoryV2RecallSection(): string {
+  return buildInBandMemoryProtocolSection();
 }
 
 function buildExtractionManifest(existingMemoriesManifest: string): string {

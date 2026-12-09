@@ -16,6 +16,7 @@ export type BuiltinToolName =
   | "MemoryRead"
   | "MemorySearch"
   | "MemoryWrite"
+  | "MemoryDelete"
   | "MemoryConsolidate"
   | "Subagent"
   | "TaskCreate"
@@ -47,6 +48,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemoryRead",
   "MemorySearch",
   "MemoryWrite",
+  "MemoryDelete",
   "MemoryConsolidate",
   "Subagent",
   "TaskCreate",

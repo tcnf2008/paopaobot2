@@ -41,7 +41,6 @@ import {
   type SessionMemorySnapshot
 } from "../persistence/SessionMemoryStore.ts";
 import { MemoryStore } from "../persistence/MemoryStore.ts";
-import { MemoryExtractionPipeline } from "../memory/MemoryExtractionPipeline.ts";
 import type { MemoryConsolidationPipeline } from "../memory/MemoryConsolidationPipeline.ts";
 import type { AutoDreamPipeline } from "../memory/AutoDreamPipeline.ts";
 import { ArtifactStore } from "../persistence/ArtifactStore.ts";
@@ -88,7 +87,6 @@ type QueryLoopOptions = {
   memoryConsolidationPipeline: MemoryConsolidationPipeline;
   autoDreamPipeline: AutoDreamPipeline;
   webFetchService?: WebFetchServiceLike;
-  memoryExtractionPipeline: MemoryExtractionPipeline;
   taskStore: TaskStore;
   artifactStore: ArtifactStore;
   subagentStore: SubagentStore;
@@ -2781,26 +2779,9 @@ export class QueryLoop {
         "Session memory background update failed"
       );
     });
-    const shouldRunMemoryExtraction =
-      agentType !== "memory-extractor" &&
-      (updatedSession.sessionOrigin ?? "user") === "user";
-    const extraction = shouldRunMemoryExtraction
-      ? this.options.memoryExtractionPipeline.extractFromSession({
-          workspace,
-          session: updatedSession,
-          messages: finalMessages,
-          agentType: updatedSession.kind === "sidechain"
-            ? this.getSessionAgentDefinition(workspace.id, updatedSession)?.agentType
-            : null,
-          spawnSubagent: this.options.spawnSubagent
-        }).catch((error) => {
-          this.options.logger.warn(
-            { err: error, sessionId: updatedSession.id },
-            "Memory extraction background update failed"
-          );
-        })
-      : Promise.resolve();
-    void Promise.all([sessionMemoryUpdate, extraction])
+    // 长期记忆更新改为当前会话内联完成（In-Band MemoryWrite / MemoryDelete），
+    // 会话结束后不再 spawn 后台 memory-extractor 子会话，仅做极低频目录健康度整理。
+    void sessionMemoryUpdate
       .then(() => this.options.autoDreamPipeline.runForSession({
         workspace,
         session: updatedSession,
@@ -2809,7 +2790,7 @@ export class QueryLoop {
       .catch((error) => {
         this.options.logger.warn(
           { err: error, sessionId: updatedSession.id },
-          "Low-frequency memory dream background update failed"
+          "Low-frequency memory hygiene background update failed"
         );
       });
   }
