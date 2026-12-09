@@ -74,6 +74,29 @@ test("buildSidebarSessionTree keeps primary sessions flat even if they carry a p
   );
 });
 
+test("buildSidebarSessionTree omits orphan sidechain sessions whose parent is missing", () => {
+  const sessions = [
+    createSession({ id: "parent", title: "Parent" }),
+    createSession({ id: "child-1", title: "Child 1", kind: "sidechain", parentSessionId: "parent" }),
+    createSession({
+      id: "orphan-sidechain",
+      title: "Memory extraction: agent:primary",
+      kind: "sidechain",
+      parentSessionId: "deleted-parent"
+    })
+  ];
+
+  const tree = buildSidebarSessionTree(sessions);
+
+  assert.deepEqual(
+    tree.map((node) => ({
+      id: node.session.id,
+      children: node.children.map((child) => child.session.id)
+    })),
+    [{ id: "parent", children: ["child-1"] }]
+  );
+});
+
 test("collectSidebarAncestorSessionIds returns the full parent chain", () => {
   const sessions = [
     createSession({ id: "root", title: "Root" }),

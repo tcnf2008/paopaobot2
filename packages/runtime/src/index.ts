@@ -683,6 +683,14 @@ export class PaopaoRuntime {
         metadata
       }) => {
         const agentDefinition = getAgentDefinition(agentType);
+        if (!this.sessionStore.getSession(workspace.id, parentSession.id)) {
+          return {
+            childSessionId: "",
+            taskId: "",
+            summary: "Parent session was deleted before subagent started.",
+            status: "cancelled" as const
+          };
+        }
         const resumedChildSession =
           resumeSessionId
             ? this.sessionStore.getSession(workspace.id, resumeSessionId)
@@ -775,6 +783,7 @@ export class PaopaoRuntime {
           title: title?.trim() || `${parentSession.title} / ${agentDefinition.agentType}`,
           parentSessionId: parentSession.id,
           kind: "sidechain",
+          sessionOrigin: isMemoryExtractor ? "internal" : "user",
           taskId: task.id,
           modelId: subagentModel?.id ?? null,
           thinkingEffort: subagentEffort
@@ -823,14 +832,16 @@ export class PaopaoRuntime {
             taskId: task.id,
             promptId
           });
-          this.emitEvent({
-            eventType: "session.message.created",
-            workspaceId: workspace.id,
-            payload: {
-              sessionId: childSession.id,
-              message: appendedContextMessage
-            }
-          });
+          if (this.shouldExposeSession(workspace.id, childSession)) {
+            this.emitEvent({
+              eventType: "session.message.created",
+              workspaceId: workspace.id,
+              payload: {
+                sessionId: childSession.id,
+                message: appendedContextMessage
+              }
+            });
+          }
         }
 
         const message = this.transcriptStore.appendMessage(workspace.id, childSession.id, {
@@ -848,24 +859,26 @@ export class PaopaoRuntime {
           messageCount: message.sequenceNo,
           status: "resuming"
         });
-        this.emitEvent({
-          eventType: "session.created",
-          workspaceId: workspace.id,
-          payload: {
-            session: updatedChildSession,
-            sessions: this.sessionStore.listSessions(workspace.id),
-            skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
-            browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, childSession.id)
-          }
-        });
-        this.emitEvent({
-          eventType: "session.message.created",
-          workspaceId: workspace.id,
-          payload: {
-            sessionId: childSession.id,
-            message
-          }
-        });
+        if (this.shouldExposeSession(workspace.id, updatedChildSession)) {
+          this.emitEvent({
+            eventType: "session.created",
+            workspaceId: workspace.id,
+            payload: {
+              session: updatedChildSession,
+              sessions: this.listWorkspaceSessions(workspace.id, true),
+              skillLibrary: this.getSkillLibrarySnapshot(workspace.rootPath),
+              browserSession: this.getBrowserSessionSnapshot(workspace.rootPath, workspace.id, childSession.id)
+            }
+          });
+          this.emitEvent({
+            eventType: "session.message.created",
+            workspaceId: workspace.id,
+            payload: {
+              sessionId: childSession.id,
+              message
+            }
+          });
+        }
 
         const runToCompletion = async () => {
           try {
@@ -878,6 +891,26 @@ export class PaopaoRuntime {
             });
           } catch (error) {
             const errorText = error instanceof Error ? error.message : "Subagent failed unexpectedly.";
+            const childStillExists = Boolean(this.sessionStore.getSession(workspace.id, childSession.id));
+            const parentStillExists = Boolean(this.sessionStore.getSession(workspace.id, parentSession.id));
+            if (!childStillExists || !parentStillExists) {
+              return {
+                childSessionId: childSession.id,
+                taskId: task.id,
+                summary: "Parent or child session was deleted.",
+                status: "cancelled" as const,
+                handoff: buildSubagentHandoff({
+                  summary: "Parent or child session was deleted.",
+                  agentType: agentDefinition.agentType,
+                  childSessionId: childSession.id,
+                  taskId: task.id,
+                  messages: [],
+                  failed: false,
+                  requiresAction: false,
+                  cancelled: true
+                })
+              };
+            }
             const currentTask = this.taskStore.getTask(workspace.id, task.id);
             const currentMetadata = this.subagentStore.readMetadata(
               workspace.id,
@@ -1224,34 +1257,73 @@ export class PaopaoRuntime {
       throw new Error("The session is still running. Wait for the current turn to finish.");
     }
 
-    void this.browserSessionManager.close(input.workspaceId, input.workspaceId, input.sessionId);
-    void bashProcessManager.killAllForSession(input.sessionId);
-
-    this.taskStore.deleteTasksForSession(input.workspaceId, input.sessionId);
-    this.sessionStore.deleteSession(input.workspaceId, input.sessionId);
-    for (const key of this.ensuredSessionDirs.keys()) {
-      if (key.includes(input.sessionId)) {
-        this.ensuredSessionDirs.delete(key);
-      }
+    const descendants = this.collectDescendantSidechainSessions(input.workspaceId, input.sessionId);
+    const runningDescendants = descendants.filter((child) => this.runningSessions.has(child.id));
+    const runningVisibleSubagents = runningDescendants.filter(
+      (child) => !this.isInternalMemoryExtractionSession(input.workspaceId, child)
+    );
+    if (runningVisibleSubagents.length > 0) {
+      throw new Error("This session has running subagent tasks. Wait for them to finish or cancel them first.");
     }
-    this.workspaceRegistryStore.removeSessionReferences(input.workspaceId, input.sessionId);
-    this.removeCachedSession(input.workspaceId, input.sessionId);
 
-    let sessions = this.sessionStore.listSessions(input.workspaceId);
+    // 仅存在后台静默运行的内部 memory-extractor 子会话时，自动中止并随父会话一起级联清理，不阻塞用户删除
+    const runningInternalExtractors = runningDescendants.filter((child) =>
+      this.isInternalMemoryExtractionSession(input.workspaceId, child)
+    );
+    for (const extractorSession of runningInternalExtractors) {
+      const cancelReason = "Cancelled because parent session was deleted.";
+      if (extractorSession.taskId) {
+        try {
+          this.cancelTask({
+            workspaceRoot: input.workspaceId,
+            taskId: extractorSession.taskId,
+            reason: cancelReason
+          });
+        } catch {
+          // ignore if task already removed or terminal
+        }
+      }
+      if (this.runningSessions.has(extractorSession.id)) {
+        this.requestSessionCancellation(extractorSession.id, cancelReason);
+      }
+      this.denyPendingToolApprovalsForSession(extractorSession.id);
+      void bashProcessManager.killAllForSession(extractorSession.id);
+    }
+
+    // 按“后代子会话 -> 父会话”顺序级联删除，避免先删父目录导致元数据丢失或残留孤儿子会话
+    const sessionsToDelete = [...descendants, session];
+    for (const targetSession of sessionsToDelete) {
+      void this.browserSessionManager.close(input.workspaceId, input.workspaceId, targetSession.id);
+      void bashProcessManager.killAllForSession(targetSession.id);
+
+      this.taskStore.deleteTasksForSession(input.workspaceId, targetSession.id);
+      if (this.sessionStore.getSession(input.workspaceId, targetSession.id)) {
+        this.sessionStore.deleteSession(input.workspaceId, targetSession.id);
+      }
+      for (const key of this.ensuredSessionDirs.keys()) {
+        if (key.includes(targetSession.id)) {
+          this.ensuredSessionDirs.delete(key);
+        }
+      }
+      this.workspaceRegistryStore.removeSessionReferences(input.workspaceId, targetSession.id);
+      this.removeCachedSession(input.workspaceId, targetSession.id);
+    }
+
+    let visibleSessions = this.listWorkspaceSessions(input.workspaceId, true);
     let nextSessionId =
       this.sessionStore.getCurrentSessionId(input.workspaceId) ??
       this.workspaceRegistryStore.read().workspaces[input.workspaceId]?.lastActiveSessionId ??
-      sessions[0]?.id ??
+      visibleSessions[0]?.id ??
       null;
 
-    if (sessions.length === 0) {
+    if (visibleSessions.length === 0) {
       const workspace = this.getWorkspaceSnapshot(input.workspaceId, workspaceRoot);
       nextSessionId = this.sessionStore.createSession(workspace).id;
-      sessions = this.sessionStore.listSessions(input.workspaceId);
-    } else if (nextSessionId && sessions.some((candidate) => candidate.id === nextSessionId)) {
+      visibleSessions = this.listWorkspaceSessions(input.workspaceId, true);
+    } else if (nextSessionId && visibleSessions.some((candidate) => candidate.id === nextSessionId)) {
       this.sessionStore.selectSession(input.workspaceId, nextSessionId);
     } else {
-      nextSessionId = sessions[0]?.id ?? null;
+      nextSessionId = visibleSessions[0]?.id ?? null;
       if (nextSessionId) {
         this.sessionStore.selectSession(input.workspaceId, nextSessionId);
       }
@@ -2028,13 +2100,64 @@ export class PaopaoRuntime {
     return task.kind !== "subagent" || task.subagent?.agentType !== "memory-extractor";
   }
 
-  private shouldExposeSession(rootPath: string, session: SessionSnapshot): boolean {
-    if (session.kind !== "sidechain" || !session.parentSessionId) {
+  private isInternalMemoryExtractionSession(rootPath: string, session: SessionSnapshot): boolean {
+    if (session.sessionOrigin === "internal") {
       return true;
+    }
+    if (session.kind !== "sidechain" || !session.parentSessionId) {
+      return false;
     }
 
     const metadata = this.subagentStore.readMetadata(rootPath, session.parentSessionId, session.id);
-    return metadata?.agentType !== "memory-extractor";
+    if (metadata?.agentType === "memory-extractor") {
+      return true;
+    }
+    // 向后兼容：已遗留在磁盘上的历史孤儿 memory-extractor 会话（父目录已被删导致 metadata 丢失）
+    if (
+      !metadata &&
+      !this.sessionStore.getSession(rootPath, session.parentSessionId) &&
+      session.title.startsWith("Memory extraction:")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private collectDescendantSidechainSessions(rootPath: string, rootSessionId: string): SessionSnapshot[] {
+    const allSessions = this.sessionStore.listSessions(rootPath);
+    const childrenByParentId = new Map<string, SessionSnapshot[]>();
+    for (const candidate of allSessions) {
+      if (candidate.kind !== "sidechain" || !candidate.parentSessionId) {
+        continue;
+      }
+      const siblings = childrenByParentId.get(candidate.parentSessionId) ?? [];
+      siblings.push(candidate);
+      childrenByParentId.set(candidate.parentSessionId, siblings);
+    }
+
+    const visited = new Set<string>([rootSessionId]);
+    const queue: string[] = [rootSessionId];
+    const discovered: SessionSnapshot[] = [];
+
+    while (queue.length > 0) {
+      const currentParentId = queue.shift()!;
+      const children = childrenByParentId.get(currentParentId) ?? [];
+      for (const child of children) {
+        if (visited.has(child.id)) {
+          continue;
+        }
+        visited.add(child.id);
+        discovered.push(child);
+        queue.push(child.id);
+      }
+    }
+
+    // 反转确保深层后代先被删除，避免先删中间父节点导致子元数据提前丢失
+    return discovered.reverse();
+  }
+
+  private shouldExposeSession(rootPath: string, session: SessionSnapshot): boolean {
+    return !this.isInternalMemoryExtractionSession(rootPath, session);
   }
 
   private buildSubagentTaskSnapshot(metadata: SubagentMetadata | null): SubagentTaskSnapshot | null {
@@ -2946,8 +3069,28 @@ export class PaopaoRuntime {
     status: "completed" | "failed" | "cancelled";
     handoff: ReturnType<typeof buildSubagentHandoff>;
   } {
-    const childMessages = this.transcriptStore.listMessages(input.workspace.id, input.childSessionId);
     const completedChildSession = this.sessionStore.getSession(input.workspace.id, input.childSessionId);
+    const parentSessionExists = Boolean(this.sessionStore.getSession(input.workspace.id, input.parentSessionId));
+    if (!completedChildSession || !parentSessionExists) {
+      const summary = "Parent or child session was deleted.";
+      return {
+        childSessionId: input.childSessionId,
+        taskId: input.taskId,
+        summary,
+        status: "cancelled",
+        handoff: buildSubagentHandoff({
+          summary,
+          agentType: input.agentType,
+          childSessionId: input.childSessionId,
+          taskId: input.taskId,
+          messages: [],
+          failed: false,
+          requiresAction: false,
+          cancelled: true
+        })
+      };
+    }
+    const childMessages = this.transcriptStore.listMessages(input.workspace.id, input.childSessionId);
     const task = this.taskStore.getTask(input.workspace.id, input.taskId);
     const metadata = this.subagentStore.readMetadata(
       input.workspace.id,

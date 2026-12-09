@@ -902,6 +902,10 @@ export class QueryLoop {
           }
         } catch (error) {
           if (input.signal?.aborted) {
+            if (!this.options.sessionStore.getSession(input.workspace.id, input.sessionId)) {
+              this.options.consumeCancellationRequest(input.sessionId);
+              return;
+            }
             if (!this.finishSessionIfCancelled(input.workspace, refreshedSession, input.promptId)) {
               const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
                 role: "assistant",
@@ -1318,25 +1322,26 @@ export class QueryLoop {
       });
       this.finishSession(input.workspace, session, stoppedMessage.createdAt, "error");
     } catch (error) {
+      const session = this.options.sessionStore.getSession(input.workspace.id, input.sessionId);
+      if (!session) {
+        this.options.consumeCancellationRequest(input.sessionId);
+        return;
+      }
       if (input.signal?.aborted) {
-        const session = this.options.sessionStore.getSession(input.workspace.id, input.sessionId);
-        if (session && this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
+        if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
         }
       }
       this.options.logger.error({ err: error, sessionId: input.sessionId }, "Query loop failed");
-      const session = this.options.sessionStore.getSession(input.workspace.id, input.sessionId);
       const failureMessage = this.appendMessage(input.workspace, input.sessionId, {
         role: "assistant",
         kind: "error",
         contentText: QueryLoop.formatErrorForUser(error),
-        isSidechain: session?.kind === "sidechain",
-        taskId: session?.taskId ?? null,
+        isSidechain: session.kind === "sidechain",
+        taskId: session.taskId ?? null,
         promptId: input.promptId
       });
-      if (session) {
-        this.finishSession(input.workspace, session, failureMessage.createdAt, "error");
-      }
+      this.finishSession(input.workspace, session, failureMessage.createdAt, "error");
     }
   }
 
@@ -2724,6 +2729,10 @@ export class QueryLoop {
     session: SessionSnapshot,
     promptId: string | null
   ): boolean {
+    if (!this.options.sessionStore.getSession(workspace.id, session.id)) {
+      this.options.consumeCancellationRequest(session.id);
+      return true;
+    }
     const cancellationReason = this.options.consumeCancellationRequest(session.id);
     if (!cancellationReason) {
       return false;
@@ -2774,7 +2783,7 @@ export class QueryLoop {
     });
     const shouldRunMemoryExtraction =
       agentType !== "memory-extractor" &&
-      updatedSession.sessionOrigin !== "automation";
+      (updatedSession.sessionOrigin ?? "user") === "user";
     const extraction = shouldRunMemoryExtraction
       ? this.options.memoryExtractionPipeline.extractFromSession({
           workspace,

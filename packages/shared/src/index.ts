@@ -483,7 +483,7 @@ export type SessionKind = "primary" | "sidechain";
 
 export type SessionTitleSource = "default" | "auto" | "manual";
 
-export type SessionOrigin = "user" | "automation";
+export type SessionOrigin = "user" | "automation" | "internal";
 
 export type TaskStatus =
   | "pending"

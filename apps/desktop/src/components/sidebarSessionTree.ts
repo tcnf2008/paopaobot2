@@ -26,7 +26,11 @@ export function buildSidebarSessionTree(
     }
 
     const parentSessionId = getSidebarParentSessionId(session);
-    if (!parentSessionId || parentSessionId === session.id || !nodes.has(parentSessionId)) {
+    if (session.kind === "sidechain") {
+      if (!parentSessionId || parentSessionId === session.id || !nodes.has(parentSessionId)) {
+        continue;
+      }
+    } else if (!parentSessionId || parentSessionId === session.id || !nodes.has(parentSessionId)) {
       roots.push(node);
       continue;
     }
