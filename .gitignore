@@ -4,7 +4,7 @@ dist-electron
 .vite
 .DS_Store
 *.log
-//.env
+.env
 .env.*
 !.env.example
 runtime-test-output.txt
