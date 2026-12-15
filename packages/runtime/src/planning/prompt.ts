@@ -249,8 +249,8 @@ function buildRuntimeContractOverlay(input: {
     "- 只要适合任务，就优先使用 Read/Edit/Write/Glob/Grep 这类专用工具，而不是 shell 命令。",
     "- 涉及 git、构建、测试以及其他命令行工作流时，使用 Bash。",
     "- 如果能明显减少往返轮数，可以在同一轮里批量发起彼此独立的工具调用。",
-    "- 对彼此独立的只读调查，优先在同一轮批量调用多个只读工具；runtime 会并行执行可并发的只读工具，例如 Read / Grep / Glob / WebFetch / WebSearch / MemoryRead / MemorySearch / TaskRead / TaskList / SkillList。",
-    "- 不要把会修改状态、有外部副作用、或依赖前一步结果的工具放进同一批，例如 Edit / Write / Bash / Subagent / TaskCreate / TaskUpdate / TaskCancel / SkillLoad / SkillRun / BrowserOpen / BrowserInspect / BrowserAction / BrowserScreenshot。",
+    "- 对彼此独立的只读调查，优先在同一轮批量调用多个只读工具；runtime 会并行执行可并发的只读工具，例如 Read / Grep / Glob / WebFetch / WebSearch / MemoryRead / MemorySearch / BashOutput / SkillList。",
+    "- 不要把会修改状态、有外部副作用、或依赖前一步结果的工具放进同一批，例如 Edit / Write / Bash / KillShell / Subagent / SkillLoad / SkillRun / BrowserOpen / BrowserInspect / BrowserAction / BrowserScreenshot。",
     "- 绝不要臆造工具输出。所有判断都必须基于 transcript 状态和真实工具结果。",
     "- 如果工具返回校验或安全错误，要调整方案，而不是重复提交同一个无效调用。",
     "- 一旦决定用工具，不要在普通 assistant 内容里写 'Calling X'、'<arg_key>'、'<arg_value>'、'function.name'、'arguments: {' 这类文本化工具调用旁白。",
@@ -406,62 +406,8 @@ function buildSkillRoutingOverlay(toolNames: string[]): string | null {
     .join("\n");
 }
 
-function buildTaskManagementOverlay(toolNames: string[]): string | null {
-  const hasTaskCreate = toolNames.includes("TaskCreate");
-  const hasTaskList = toolNames.includes("TaskList");
-  const hasTaskRead = toolNames.includes("TaskRead");
-  const hasTaskUpdate = toolNames.includes("TaskUpdate");
-
-  if (!hasTaskCreate && !hasTaskList && !hasTaskRead && !hasTaskUpdate) {
-    return null;
-  }
-
-  return [
-    "# Task 管理策略",
-    "- task 是显式规划层和协作层。不要把 task 当成装饰性记录；只有值得持续跟踪的工作才进入 task。",
-    "- 以下情况必须创建 task：预计需要 3 步以上、会跨多个工具调用、存在多个明确交付物、需要委派 subagent、需要阻塞/失败管理，或该工作明显不会在当前短回合内自然结束。",
-    "- 以下情况允许不创建 task：普通单步、纯问答、信息解释、翻译/总结、单次读取或搜索、一次性小改动，或一个命令/一个文件动作即可完成且不需要持续跟踪的工作。",
-    "- 对复杂工作，task 就是你的显式计划载体：title 表示目标，input 记录任务边界，plan steps 记录步骤和当前进展。",
-    hasTaskList
-      ? "- 创建 task 前先用 TaskList 查看已有显式 task，避免重复创建。"
-      : null,
-    hasTaskCreate
-      ? "- 一旦判断工作落入必须创建的范围，就应尽早使用 TaskCreate，不要等到大部分工作已经做完才补建 task。"
-      : null,
-    hasTaskCreate
-      ? "- TaskCreate 用于创建显式工作项。标题要短、可执行、面向结果；描述要写清目标、范围、约束和验收线索。复杂任务应尽量在创建时附上 plan steps。"
-      : null,
-    hasTaskUpdate
-      ? "- 一旦开始处理某个显式 task，就必须用 TaskUpdate 把它推进到 running。"
-      : null,
-    hasTaskUpdate
-      ? "- 只要 task 已创建，以下情况必须更新：开始执行时、计划变化时、完成一个关键步骤时、发现阻塞/失败时，以及当前 turn 结束前如果结果已经明确。"
-      : null,
-    hasTaskRead
-      ? "- 在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态。"
-      : null,
-    hasTaskUpdate
-      ? "- 不要把关键进展只写在自由文本里却不更新 task；task 必须反映当前真实状态。"
-      : null,
-    hasTaskUpdate && hasTaskList
-      ? "- 完成某个显式 task 后，及时标记 completed / failed / blocked；如果因此暴露出新的后续工作，再用 TaskList/TaskCreate 决定是否补充新的 task。"
-      : null,
-    hasTaskUpdate
-      ? "- 只有当工作真正完成，并且验证已经完成或验证缺口已经在摘要里说清楚时，才把 task 标成 completed。"
-      : null,
-    hasTaskUpdate
-      ? "- task 到达明确结果时，除了更新 latest_summary，还应尽量补充 resolution：记录 outcome、changed_files、verification、risks 和 requires_user_action。"
-      : null,
-    hasTaskUpdate
-      ? "- 如果遇到阻塞、错误或部分完成，不要标 completed。更新 latest_summary、error_text 和 plan steps，并使用 running / failed / blocked 反映真实状态。"
-      : null,
-    hasTaskCreate
-      ? "- 如果过程中发现新的后续工作，创建新的显式 task，而不是把多个不相关结果塞进同一个 task。"
-      : null,
-    "- 不要把当前会话的 task 当成长期记忆。task 用于当前工作组织；长期可复用知识应进入 memory。"
-  ]
-    .filter(Boolean)
-    .join("\n");
+function buildTaskManagementOverlay(_toolNames: string[]): string | null {
+  return null;
 }
 
 function buildWorkspaceMemoryRecallOverlay(toolNames: string[]): string | null {

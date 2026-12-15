@@ -11,6 +11,7 @@ import {
   coerceOptionalBoolean,
   coerceOptionalInteger,
   coerceOptionalString,
+  coerceRequiredString,
   tokenizeArgs,
   truncatePreview
 } from "../common.ts";
@@ -196,9 +197,7 @@ function resolveShell(): string {
 }
 
 type BashToolInput = {
-  command?: string;
-  action?: "execute" | "get_output" | "kill" | "list";
-  process_id?: string;
+  command: string;
   timeout?: number;
   description?: string;
   cwd_mode?: "workspace_root" | "session_output" | "session_scratch" | "session_data";
@@ -206,15 +205,13 @@ type BashToolInput = {
   dangerouslyDisableSandbox?: boolean;
 };
 
-const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行 shell 命令与管理后台常驻进程。
+const BASH_TOOL_DESCRIPTION = `在当前 workspace 内执行精确的 shell 命令。
 
 用法：
-- 默认 action='execute' 执行精确 shell 命令。
+- command 为必填参数，传入要执行的精确 shell 命令。
+- 文件查找或内容检索优先使用 Glob / Grep，避免无范围的全盘扫描（如 \`find /\`），防止触发 60 秒默认超时。
 - 当需要启动常驻后台服务（如开发服务器、长期构建、watch 测试等）时，把 run_in_background 设为 true，会立即返回 process_id。
-- 后续可通过 action='get_output' 与 process_id 查询后台进程的最新输出。
-- 需要停止后台服务时，传入 action='kill' 与 process_id。
-- 需要查看当前所有后台服务时，传入 action='list'。
-- command 应该是你要执行的精确 shell 命令（action='execute' 时必填）。
+- 后续请使用 BashOutput 工具查看后台进程列表或最新输出，使用 KillShell 工具终止后台进程。
 - 默认会以 workspace root 作为当前工作目录执行。
 - 当命令主要用于生成临时脚本或中间产物时，优先把 cwd_mode 设为 session_scratch。
 - 当命令主要用于落最终交付文件时，优先把 cwd_mode 设为 session_output。
@@ -349,32 +346,23 @@ export const BashTool = buildTool({
   inputSchema: {
     type: "object",
     additionalProperties: false,
+    required: ["command"],
     properties: {
-      action: {
-        type: "string",
-        enum: ["execute", "get_output", "kill", "list"],
-        description:
-          "操作类型：execute 执行 shell 命令（默认）；get_output 获取后台进程的输出；kill 终止后台进程；list 列出当前活跃的后台进程。"
-      },
-      process_id: {
-        type: "string",
-        description: "后台进程 ID（action 为 get_output 或 kill 时必填）。"
-      },
       command: {
         type: "string",
         description:
-          "要执行的精确 shell 命令（action 为 execute 时必填）。默认在 workspace root 中运行；可通过 cwd_mode 切换到 output/scratch/data 目录。"
+          "要执行的精确 shell 命令（必填）。默认在 workspace root 中运行；可通过 cwd_mode 切换到 output/scratch/data 目录。"
+      },
+      description: {
+        type: "string",
+        description:
+          "用主动语态简短说明该命令要做什么。简单命令保持简洁；当命令本身不易一眼看懂时再填写。"
       },
       timeout: {
         type: "integer",
         minimum: 1,
         description:
           "可选的超时时间，单位毫秒。默认值为 60000 (60秒)。后台任务不受此超时限制。"
-      },
-      description: {
-        type: "string",
-        description:
-          "用主动语态简短说明该命令要做什么。简单命令保持简洁；当命令本身不易一眼看懂时再填写。"
       },
       cwd_mode: {
         type: "string",
@@ -385,12 +373,7 @@ export const BashTool = buildTool({
       run_in_background: {
         type: "boolean",
         description:
-          "设为 true 时在后台启动该命令（例如长效服务、watch 任务），立即返回 process_id。可通过 action='get_output' 查询最新日志，或 action='kill' 终止该进程。"
-      },
-      dangerouslyDisableSandbox: {
-        type: "boolean",
-        description:
-          "为未来 sandbox 控制预留的兼容字段。除非 runtime 策略明确要求，否则保持未设置。"
+          "设为 true 时在后台启动该命令（例如长效服务、watch 任务），立即返回 process_id。后续可通过 BashOutput 查询输出，或通过 KillShell 终止进程。"
       }
     }
   },
@@ -402,52 +385,20 @@ export const BashTool = buildTool({
     return parseBashCommand(argsText);
   },
   normalizeInput(input): BashToolInput {
-    const rawAction = coerceOptionalString(input.action, "action");
-    const action = (rawAction as BashToolInput["action"]) ?? "execute";
-    const command = coerceOptionalString(input.command, "command");
-
-    if (action === "execute" && !command) {
-      throw new Error("command is required when action is 'execute'.");
-    }
-
     return {
-      action,
-      process_id: coerceOptionalString(input.process_id, "process_id"),
-      command,
+      command: coerceRequiredString(input.command, "command"),
       timeout: coerceOptionalInteger(input.timeout, "timeout"),
       description: coerceOptionalString(input.description, "description"),
       cwd_mode: normalizeCwdMode(coerceOptionalString(input.cwd_mode, "cwd_mode")),
-      run_in_background: coerceOptionalBoolean(input.run_in_background, "run_in_background"),
-      dangerouslyDisableSandbox: coerceOptionalBoolean(
-        input.dangerouslyDisableSandbox,
-        "dangerouslyDisableSandbox"
-      )
+      run_in_background: coerceOptionalBoolean(input.run_in_background, "run_in_background")
     };
   },
   getInputSummary(input): string {
-    if (input.action === "list") {
-      return "List background processes";
-    }
-    if (input.action === "get_output") {
-      return `Poll output for process: ${input.process_id}`;
-    }
-    if (input.action === "kill") {
-      return `Kill process: ${input.process_id}`;
-    }
-    const summary = input.description ? `${input.description}: ${input.command}` : input.command ?? "";
+    const summary = input.description ? `${input.description}: ${input.command}` : input.command;
     const bg = input.run_in_background ? " [background]" : "";
     return input.cwd_mode ? `${summary}${bg} [cwd_mode=${input.cwd_mode}]` : `${summary}${bg}`;
   },
   getStepTitle(input): string {
-    if (input.action === "list") {
-      return "List background processes";
-    }
-    if (input.action === "get_output") {
-      return `Get background output: ${input.process_id}`;
-    }
-    if (input.action === "kill") {
-      return `Kill background process: ${input.process_id}`;
-    }
     return input.run_in_background
       ? `Start background shell command: ${input.command}`
       : `Run shell command: ${input.command}`;
@@ -466,102 +417,6 @@ export const BashTool = buildTool({
       previewSizeBytes: number;
     }) => Record<string, unknown>;
   }> {
-    const action = input.action ?? "execute";
-
-    if (action === "list") {
-      const processes = bashProcessManager.listProcesses(context.sessionId);
-      const rawOutputText = processes.length === 0
-        ? "当前没有正在运行的后台进程。"
-        : processes
-            .map(
-              (p) =>
-                `ID: ${p.id} | PID: ${p.pid ?? "unknown"} | Status: ${p.status} | Runtime: ${Math.round(p.runtimeDurationMs / 1000)}s | Command: ${p.command}`
-            )
-            .join("\n");
-
-      return {
-        rawOutputText,
-        preview: truncatePreview(rawOutputText),
-        mimeType: "text/plain",
-        artifactKind: "log",
-        llmContent: {
-          action: "list",
-          processes
-        },
-        buildPersistedLlmContent: () => ({
-          action: "list",
-          processes
-        })
-      };
-    }
-
-    if (action === "get_output") {
-      if (!input.process_id) {
-        throw new Error("process_id is required for action 'get_output'.");
-      }
-      const proc = bashProcessManager.getProcess(input.process_id);
-      if (!proc) {
-        throw new Error(`Background process ${input.process_id} not found.`);
-      }
-
-      const rawOutputText = [
-        `Process ID: ${proc.record.id} (PID: ${proc.record.pid ?? "unknown"})`,
-        `Command: ${proc.record.command}`,
-        `Status: ${proc.record.status} (Runtime: ${Math.round(proc.runtimeDurationMs / 1000)}s)`,
-        `--- Recent Output (${proc.record.outputBuffer.length} lines) ---`,
-        proc.recentOutput || "(no output yet)"
-      ].join("\n");
-
-      return {
-        rawOutputText,
-        preview: truncatePreview(rawOutputText),
-        mimeType: "text/plain",
-        artifactKind: "log",
-        llmContent: {
-          action: "get_output",
-          process_id: proc.record.id,
-          pid: proc.record.pid,
-          status: proc.record.status,
-          runtime_duration_ms: proc.runtimeDurationMs,
-          output: proc.recentOutput
-        },
-        buildPersistedLlmContent: (persisted) => ({
-          action: "get_output",
-          process_id: proc.record.id,
-          status: proc.record.status,
-          runtime_duration_ms: proc.runtimeDurationMs,
-          output_artifact_uri: persisted.storageUri,
-          output_preview: truncatePreview(proc.recentOutput, 1_500)
-        })
-      };
-    }
-
-    if (action === "kill") {
-      if (!input.process_id) {
-        throw new Error("process_id is required for action 'kill'.");
-      }
-      const success = await bashProcessManager.killProcess(input.process_id);
-      const rawOutputText = success
-        ? `Background process ${input.process_id} has been terminated.`
-        : `Background process ${input.process_id} not found or already stopped.`;
-
-      return {
-        rawOutputText,
-        preview: truncatePreview(rawOutputText),
-        mimeType: "text/plain",
-        artifactKind: "log",
-        llmContent: {
-          action: "kill",
-          process_id: input.process_id,
-          success
-        },
-        buildPersistedLlmContent: () => ({
-          action: "kill",
-          process_id: input.process_id,
-          success
-        })
-      };
-    }
 
     const defaultRoot = context.defaultCwd || context.workspaceRoot;
     const workingDirectory =
@@ -632,7 +487,7 @@ export const BashTool = buildTool({
         `Status: ${record.status}`,
         initialOutput
           ? `Initial output:\n${initialOutput}`
-          : `(No immediate output yet. Use action='get_output' with process_id='${record.id}' to inspect output later.)`
+          : `(No immediate output yet. Use BashOutput with process_id='${record.id}' to inspect output later.)`
       ].join("\n");
 
       return {

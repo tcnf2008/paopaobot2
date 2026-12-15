@@ -209,7 +209,7 @@ export const SubagentTool = buildTool({
     }
 
     if (sidechain.status === "running") {
-      const preview = `Started ${agentType} background task ${sidechain.taskId}. Use TaskRead to check status.`;
+      const preview = `Started ${agentType} background task ${sidechain.taskId}.`;
       return {
         rawOutputText: preview,
         preview,

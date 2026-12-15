@@ -10,6 +10,7 @@ type ToolDefinition<Name extends ToolName, Input extends Record<string, unknown>
   isReadOnly?: boolean;
   isDestructive?: boolean;
   isConcurrencySafe?: boolean;
+  hiddenFromModel?: boolean;
   parseCommand: RuntimeTool<Name, Input>["parseCommand"];
   normalizeInput?: RuntimeTool<Name, Input>["normalizeInput"];
   validateInput?: RuntimeTool<Name, Input>["validateInput"];

@@ -82,16 +82,8 @@ test("buildQueryTurnPrompt includes task management guidance for explicit task t
     contextNotes: []
   });
 
-  assert.match(prompt.systemPrompt, /# Task 管理策略/);
-  assert.match(prompt.systemPrompt, /task 就是你的显式计划载体/);
-  assert.match(prompt.systemPrompt, /以下情况必须创建 task/);
-  assert.match(prompt.systemPrompt, /预计需要 3 步以上/);
-  assert.match(prompt.systemPrompt, /以下情况允许不创建 task/);
-  assert.match(prompt.systemPrompt, /创建 task 前先用 TaskList 查看已有显式 task/);
-  assert.match(prompt.systemPrompt, /不要等到大部分工作已经做完才补建 task/);
-  assert.match(prompt.systemPrompt, /以下情况必须更新：开始执行时、计划变化时、完成一个关键步骤时、发现阻塞\/失败时/);
-  assert.match(prompt.systemPrompt, /在更新或继续处理某个 task 前，优先用 TaskRead 获取最新细节和当前状态/);
-  assert.match(prompt.systemPrompt, /不要把关键进展只写在自由文本里却不更新 task/);
+  assert.doesNotMatch(prompt.systemPrompt, /# Task 管理策略/);
+  assert.doesNotMatch(prompt.systemPrompt, /TaskCreate|TaskList|TaskRead|TaskUpdate|TaskCancel/);
 });
 
 test("buildQueryTurnPrompt includes workspace memory recall guidance when memory tools are available", () => {
@@ -136,7 +128,7 @@ test("buildQueryTurnPrompt includes execution workflow and action boundaries", (
   assert.match(prompt.systemPrompt, /runtime 会并行执行可并发的只读工具/);
   assert.match(prompt.systemPrompt, /Read \/ Grep \/ Glob \/ WebFetch \/ WebSearch/);
   assert.match(prompt.systemPrompt, /不要把会修改状态、有外部副作用、或依赖前一步结果的工具放进同一批/);
-  assert.match(prompt.systemPrompt, /Edit \/ Write \/ Bash \/ Subagent/);
+  assert.match(prompt.systemPrompt, /Edit \/ Write \/ Bash \/ KillShell \/ Subagent/);
   assert.match(prompt.systemPrompt, /# 动作边界/);
   assert.match(prompt.systemPrompt, /git push \/ force push/);
 });

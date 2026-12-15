@@ -5,7 +5,7 @@ description: Helps the agent get oriented in an unfamiliar repository, identify 
 version: 1.0.0
 tags: [repo, onboarding, architecture, exploration]
 preferred_agents: [general-purpose, explorer]
-recommended_tools: [Read, Glob, Grep, TaskRead]
+recommended_tools: [Read, Glob, Grep]
 required_tools: [Read]
 file_patterns: [README.md, package.json, tsconfig.json]
 ---

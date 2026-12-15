@@ -2792,7 +2792,7 @@ export class PaopaoRuntime {
     return nextTask;
   }
 
-  private cancelTask(input: {
+  cancelTask(input: {
     workspaceRoot: string;
     taskId: string;
     reason?: string;

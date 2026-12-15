@@ -23,9 +23,19 @@ function formatSummary(snapshot: Awaited<ReturnType<NonNullable<import("../types
   ].join("\n");
 }
 
+const BROWSER_ACTION_TOOL_DESCRIPTION = `对当前 live browser page 执行交互操作。
+
+各 action 所需参数组合：
+- click: { action: "click", selector }
+- type: { action: "type", selector, value }
+- select: { action: "select", selector, value }
+- press: { action: "press", key }（例如 key="Enter"）
+- scroll: { action: "scroll", direction?: "up"|"down", amount?: number }
+- wait_for: { action: "wait_for", selector }`;
+
 export const BrowserActionTool = buildTool({
   name: "BrowserAction",
-  description: "对当前 live browser page 执行 click、type、press、scroll、select 或 wait_for 操作。",
+  description: BROWSER_ACTION_TOOL_DESCRIPTION,
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -65,21 +75,42 @@ export const BrowserActionTool = buildTool({
   normalizeInput(input): BrowserActionInput {
     const action = coerceRequiredString(input.action, "action");
     if (!["click", "type", "press", "scroll", "select", "wait_for"].includes(action)) {
-      throw new Error("Unsupported browser action.");
+      throw new Error(
+        `Unsupported browser action "${action}". Expected one of: click, type, press, scroll, select, wait_for.`
+      );
     }
 
+    const selector = coerceOptionalString(input.selector, "selector");
+    const value = coerceOptionalString(input.value, "value");
+    const key = coerceOptionalString(input.key, "key");
     const direction = coerceOptionalString(input.direction, "direction");
+    const amount = coerceOptionalInteger(input.amount, "amount");
+
     if (direction && direction !== "up" && direction !== "down") {
-      throw new Error("direction must be up or down.");
+      throw new Error("Invalid 'direction': must be 'up' or 'down'.");
+    }
+
+    if ((action === "click" || action === "wait_for") && !selector) {
+      throw new Error(`BrowserAction "${action}" requires 'selector'.`);
+    }
+    if ((action === "type" || action === "select") && (!selector || value === undefined)) {
+      throw new Error(`BrowserAction "${action}" requires both 'selector' and 'value'.`);
+    }
+    if (action === "press" && !key) {
+      throw new Error(
+        value
+          ? "BrowserAction \"press\" requires 'key' (not 'value')."
+          : "BrowserAction \"press\" requires 'key' (e.g. 'Enter')."
+      );
     }
 
     return {
       action: action as BrowserActionInput["action"],
-      selector: coerceOptionalString(input.selector, "selector"),
-      value: coerceOptionalString(input.value, "value"),
-      key: coerceOptionalString(input.key, "key"),
-      direction: direction as BrowserActionInput["direction"] | undefined,
-      amount: coerceOptionalInteger(input.amount, "amount")
+      selector,
+      value,
+      key,
+      direction: (direction as BrowserActionInput["direction"] | undefined) ?? (action === "scroll" ? "down" : undefined),
+      amount
     };
   },
   getInputSummary(input) {

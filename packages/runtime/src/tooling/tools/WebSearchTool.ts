@@ -74,7 +74,6 @@ export const WebSearchTool = buildTool({
 - WebSearch 用于发现；在把页面当成已核实事实之前，先抓取你真正打算依赖的页面。
 - query 为必填。
 - content_type 用来控制返回轻量 snippet 还是更完整的 summary。
-- history 为可选项，可在搜索后端受益时提供简短搜索上下文。
 - 当前实现使用内置 Puppeteer 搜索公开网页。`,
   inputSchema: {
     type: "object",
@@ -84,35 +83,11 @@ export const WebSearchTool = buildTool({
         type: "string",
         description: "搜索查询词。"
       },
-      query_rewrite: {
-        type: "boolean",
-        description: "是否允许搜索后端改写 query。默认值为 true。"
-      },
       top_k: {
         type: "integer",
         minimum: 1,
         maximum: 10,
         description: "最多返回多少条搜索结果。默认值为 5。"
-      },
-      history: {
-        type: "array",
-        description: "可选的简短对话历史，用于帮助理解搜索 query。",
-        items: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            role: {
-              type: "string",
-              enum: ["system", "user", "assistant"],
-              description: "消息角色。"
-            },
-            content: {
-              type: "string",
-              description: "消息内容。"
-            }
-          },
-          required: ["role", "content"]
-        }
       },
       content_type: {
         type: "string",
@@ -137,10 +112,8 @@ export const WebSearchTool = buildTool({
 
     return {
       query: coerceRequiredString(input.query, "query"),
-      query_rewrite: coerceOptionalBoolean(input.query_rewrite, "query_rewrite"),
       top_k: topK,
-      content_type: coerceContentType(input.content_type),
-      history: coerceHistory(input.history)
+      content_type: coerceContentType(input.content_type)
     };
   },
   getInputSummary(input): string {

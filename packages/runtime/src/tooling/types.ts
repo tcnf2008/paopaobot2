@@ -313,6 +313,7 @@ export type RuntimeTool<Name extends ToolName, Input extends Record<string, unkn
   isReadOnly: boolean;
   isDestructive: boolean;
   isConcurrencySafe: boolean;
+  hiddenFromModel?: boolean;
   parseCommand: (argsText: string, context: ToolCommandParseContext) => Input | null;
   normalizeInput: (input: Record<string, unknown>, context: ToolCommandParseContext) => Input;
   validateInput?: (

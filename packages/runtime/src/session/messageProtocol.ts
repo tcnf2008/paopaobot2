@@ -36,11 +36,7 @@ const DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
 
 // 管理类/索引类轻量工具不挤占实质内容工具（Read/Grep/Bash/WebFetch 等）的近期保留窗口
 const BOOKKEEPING_TOOL_NAMES = new Set([
-  "TaskCreate",
-  "TaskList",
-  "TaskRead",
-  "TaskUpdate",
-  "TaskCancel",
+  "BashOutput",
   "SkillList"
 ]);
 
@@ -316,6 +312,14 @@ function buildTargetHint(metadata: ToolUseMetadata): string | null {
     case "Bash":
       return typeof input.command === "string"
         ? `命令：${truncateText(input.command, 140)}。`
+        : null;
+    case "BashOutput":
+      return typeof input.process_id === "string"
+        ? `进程：${input.process_id}。`
+        : "列出当前后台进程。";
+    case "KillShell":
+      return typeof input.process_id === "string"
+        ? `终止进程：${input.process_id}。`
         : null;
     case "Grep": {
       const parts = [

@@ -919,7 +919,7 @@ test("normalizeTranscriptForModel preserves full tool results when microcompactE
     })
   );
 
-  // 追加 10 次 TaskUpdate（管理类工具）与 2 次 Grep（实质工具）
+  // 追加 10 次 SkillList（管理类工具）与 2 次 Grep（实质工具）
   let seq = 3;
   for (let i = 1; i <= 10; i += 1) {
     messages.push(
@@ -928,14 +928,14 @@ test("normalizeTranscriptForModel preserves full tool results when microcompactE
         role: "assistant",
         kind: "tool_use",
         contentText: "",
-        contentJson: { toolCallId: `task_${i}`, toolName: "TaskUpdate", input: { status: "running" } }
+        contentJson: { toolCallId: `task_${i}`, toolName: "SkillList", input: {} }
       }),
       makeMessage({
         sequenceNo: seq++,
         role: "tool",
         kind: "tool_result",
-        contentText: "updated",
-        contentJson: { toolCallId: `task_${i}`, toolName: "TaskUpdate" }
+        contentText: "listed",
+        contentJson: { toolCallId: `task_${i}`, toolName: "SkillList" }
       })
     );
   }
@@ -958,7 +958,7 @@ test("normalizeTranscriptForModel preserves full tool results when microcompactE
     );
   }
 
-  // 即使开启 microcompact，因为 TaskUpdate 不计入实质工具窗口，read_1 仍在最近 8 个实质工具内，不应被截断
+  // 即使开启 microcompact，因为 SkillList 不计入实质工具窗口，read_1 仍在最近 8 个实质工具内，不应被截断
   const withMicrocompact = normalizeTranscriptForModel(messages, {
     microcompactEnabled: true,
     recentToolResultCount: 8
@@ -982,21 +982,21 @@ test("normalizeTranscriptForModel protects recent large bookkeeping tools from m
   const hugeSkillList = "skill-item-entry\n".repeat(800); // > 10,000 chars
   let seq = 1;
 
-  // 先写入 1 条旧 TaskUpdate + 5 次 Read（实质工具），随后最新 1 条超长 SkillList
+  // 先写入 1 条旧 SkillList + 5 次 Read（实质工具），随后最新 1 条超长 SkillList
   messages.push(
     makeMessage({
       sequenceNo: seq++,
       role: "assistant",
       kind: "tool_use",
       contentText: "",
-      contentJson: { toolCallId: "old_task_1", toolName: "TaskUpdate", input: { status: "running" } }
+      contentJson: { toolCallId: "old_task_1", toolName: "SkillList", input: {} }
     }),
     makeMessage({
       sequenceNo: seq++,
       role: "tool",
       kind: "tool_result",
-      contentText: "old task update",
-      contentJson: { toolCallId: "old_task_1", toolName: "TaskUpdate" }
+      contentText: "old skill list",
+      contentJson: { toolCallId: "old_task_1", toolName: "SkillList" }
     })
   );
   for (let i = 1; i <= 5; i += 1) {

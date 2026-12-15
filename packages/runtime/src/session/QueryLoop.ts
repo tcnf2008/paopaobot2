@@ -2975,24 +2975,17 @@ export class QueryLoop {
     return candidateTasks[0] ?? null;
   }
 
-  private isSubstantiveToolName(toolName: QueryLoopToolExecution["plan"]["toolName"]): boolean {
-    return !["TaskCreate", "TaskUpdate", "TaskRead", "TaskList", "TaskCancel"].includes(toolName);
+  private isSubstantiveToolName(_toolName: QueryLoopToolExecution["plan"]["toolName"]): boolean {
+    return true;
   }
 
   private isTaskClosurePending(
-    task: TaskSnapshot | null,
-    substantiveWorkVersion: number,
-    lastTaskUpdateVersion: number
+    _task: TaskSnapshot | null,
+    _substantiveWorkVersion: number,
+    _lastTaskUpdateVersion: number
   ): boolean {
-    if (!task || task.kind !== "user_request") {
-      return false;
-    }
-
-    if (task.status !== "pending" && task.status !== "running") {
-      return false;
-    }
-
-    return substantiveWorkVersion > lastTaskUpdateVersion;
+    // 显式 Task* 工具已移除，不再因未调用 TaskUpdate 而阻塞最终回复
+    return false;
   }
 
   private getSessionAgentDefinition(

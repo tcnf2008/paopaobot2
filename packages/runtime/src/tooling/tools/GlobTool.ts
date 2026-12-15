@@ -7,6 +7,7 @@ import { getSyncedEnvironment } from "../shellEnvironment.ts";
 import {
   coerceOptionalInteger,
   coerceOptionalString,
+  coerceRequiredString,
   compileGlobMatcher,
   ensurePathInsideWorkspace,
   listFilesRecursively,
@@ -44,10 +45,11 @@ export const GlobTool = buildTool({
   inputSchema: {
     type: "object",
     additionalProperties: false,
+    required: ["pattern"],
     properties: {
       pattern: {
         type: "string",
-        description: "可选的 glob 模式，例如 '*.ts' 或 '**/*.md'。"
+        description: "必填的 glob 模式，例如 '*.ts' 或 '**/*.md'。"
       },
       path: {
         type: "string",
@@ -79,7 +81,7 @@ export const GlobTool = buildTool({
   },
   normalizeInput(input, context): GlobToolInput {
     return {
-      pattern: coerceOptionalString(input.pattern, "pattern"),
+      pattern: coerceRequiredString(input.pattern, "pattern"),
       path: input.path
         ? ensurePathInsideWorkspace(
           context.workspaceRoot,

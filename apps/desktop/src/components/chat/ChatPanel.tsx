@@ -41,7 +41,6 @@ const EXPLORATION_TOOL_NAMES = new Set([
   "Glob",
   "WebFetch",
   "WebSearch",
-  "TaskRead",
   "MemoryRead",
   "MemorySearch"
 ]);
@@ -530,6 +529,26 @@ function buildPendingToolEntry(
     );
   }
 
+  if (toolName === "BashOutput") {
+    return createActivityEntry(
+      toolUse.id,
+      "正在查看后台进程",
+      inputSummary ? compactText(inputSummary, 90) : null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
+  if (toolName === "KillShell") {
+    return createActivityEntry(
+      toolUse.id,
+      "正在终止后台进程",
+      inputSummary ? compactText(inputSummary, 90) : null,
+      "running",
+      toolUse.createdAt
+    );
+  }
+
   if (toolName === "Subagent") {
     return createActivityEntry(
       toolUse.id,
@@ -550,10 +569,6 @@ function buildPendingToolEntry(
 
   if (toolName === "MemoryConsolidate") {
     return createActivityEntry(toolUse.id, "正在整理记忆", null, "running", toolUse.createdAt);
-  }
-
-  if (toolName === "TaskCancel") {
-    return createActivityEntry(toolUse.id, "正在取消任务", null, "running", toolUse.createdAt);
   }
 
   return createActivityEntry(
@@ -615,6 +630,28 @@ function buildToolResultEntry(
     );
   }
 
+  if (toolName === "BashOutput") {
+    const detail = getInputSummary(toolUse);
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "获取后台进程失败" : "已获取后台进程",
+      isError ? failureDetail : detail ? compactText(detail, 90) : null,
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
+  if (toolName === "KillShell") {
+    const detail = getInputSummary(toolUse);
+    return createActivityEntry(
+      toolResult.id,
+      isError ? "终止后台进程失败" : "已终止后台进程",
+      isError ? failureDetail : detail ? compactText(detail, 90) : null,
+      isError ? "error" : "neutral",
+      toolResult.createdAt
+    );
+  }
+
   if (toolName === "Subagent") {
     const detail = getInputSummary(toolUse);
     return createActivityEntry(
@@ -650,16 +687,6 @@ function buildToolResultEntry(
     return createActivityEntry(
       toolResult.id,
       isError ? "记忆整理失败" : "已整理记忆",
-      compactText(getTranscriptMessageText(toolResult), 90),
-      isError ? "error" : "neutral",
-      toolResult.createdAt
-    );
-  }
-
-  if (toolName === "TaskCancel") {
-    return createActivityEntry(
-      toolResult.id,
-      isError ? "任务取消失败" : "已取消任务",
       compactText(getTranscriptMessageText(toolResult), 90),
       isError ? "error" : "neutral",
       toolResult.createdAt
@@ -732,11 +759,6 @@ function buildExplorationAggregate(
 
   if (toolName === "MemoryRead") {
     aggregate.memoriesRead = 1;
-    return aggregate;
-  }
-
-  if (toolName === "TaskRead") {
-    aggregate.tasksChecked = 1;
     return aggregate;
   }
 

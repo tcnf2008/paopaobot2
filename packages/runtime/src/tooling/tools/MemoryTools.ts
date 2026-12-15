@@ -494,6 +494,7 @@ export const MemoryDeleteTool = buildTool({
 export const MemoryConsolidateTool = buildTool({
   name: "MemoryConsolidate",
   description: "对某个 memory 范围执行语义 consolidation；清理过期项并在有收益时 merge、rewrite 或 delete 相互重叠的持久 memories。",
+  hiddenFromModel: true,
   inputSchema: {
     type: "object",
     additionalProperties: false,

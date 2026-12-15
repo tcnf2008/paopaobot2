@@ -1,6 +1,9 @@
 import type { ToolName } from "@paopao/shared";
 import { splitLeadingCommand } from "./common.ts";
 import { BashTool } from "./tools/BashTool.ts";
+import { BashOutputTool } from "./tools/BashOutputTool.ts";
+import { KillShellTool } from "./tools/KillShellTool.ts";
+import { validateInputAgainstSchema } from "./schemaValidator.ts";
 import { EditTool } from "./tools/EditTool.ts";
 import { GrepTool } from "./tools/GrepTool.ts";
 import { GlobTool } from "./tools/GlobTool.ts";
@@ -13,11 +16,6 @@ import {
 } from "./tools/MemoryTools.ts";
 import { ReadTool } from "./tools/ReadTool.ts";
 import { SubagentTool } from "./tools/SubagentTool.ts";
-import { TaskCancelTool } from "./tools/TaskCancelTool.ts";
-import { TaskCreateTool } from "./tools/TaskCreateTool.ts";
-import { TaskListTool } from "./tools/TaskListTool.ts";
-import { TaskReadTool } from "./tools/TaskReadTool.ts";
-import { TaskUpdateTool } from "./tools/TaskUpdateTool.ts";
 import { SkillListTool } from "./tools/SkillListTool.ts";
 import { SkillLoadTool } from "./tools/SkillLoadTool.ts";
 import { SkillRunTool } from "./tools/SkillRunTool.ts";
@@ -53,13 +51,10 @@ const runtimeTools = [
   EditTool,
   WriteTool,
   BashTool,
+  BashOutputTool,
+  KillShellTool,
   WebSearchTool,
   SubagentTool,
-  TaskCreateTool,
-  TaskListTool,
-  TaskReadTool,
-  TaskUpdateTool,
-  TaskCancelTool,
   SkillListTool,
   SkillLoadTool,
   SkillRunTool,
@@ -106,7 +101,7 @@ export function getModelToolDefinitions(
   activatedDynamicToolNames?: ReadonlySet<string>
 ): ModelToolDefinition[] {
   const builtin = runtimeTools
-    .filter((tool) => !allowedToolNames || allowedToolNames.has(tool.name))
+    .filter((tool) => !tool.hiddenFromModel && (!allowedToolNames || allowedToolNames.has(tool.name)))
     .map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -156,6 +151,7 @@ export function createToolPlanFromInput(
   } & ToolPathScope
 ): ToolCallPlan {
   const tool = getToolByName(toolName);
+  validateInputAgainstSchema(tool.name, input, tool.inputSchema);
   const normalizedInput = tool.normalizeInput(input, {
     workspaceRoot: context.workspaceRoot,
     accessPermission: context.accessPermission ?? "workspace_only",

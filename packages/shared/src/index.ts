@@ -11,6 +11,8 @@ export type BuiltinToolName =
   | "Edit"
   | "Write"
   | "Bash"
+  | "BashOutput"
+  | "KillShell"
   | "Grep"
   | "Glob"
   | "MemoryRead"
@@ -19,11 +21,6 @@ export type BuiltinToolName =
   | "MemoryDelete"
   | "MemoryConsolidate"
   | "Subagent"
-  | "TaskCreate"
-  | "TaskList"
-  | "TaskRead"
-  | "TaskUpdate"
-  | "TaskCancel"
   | "SkillList"
   | "SkillLoad"
   | "SkillRun"
@@ -43,6 +40,8 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Edit",
   "Write",
   "Bash",
+  "BashOutput",
+  "KillShell",
   "Grep",
   "Glob",
   "MemoryRead",
@@ -51,11 +50,6 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "MemoryDelete",
   "MemoryConsolidate",
   "Subagent",
-  "TaskCreate",
-  "TaskList",
-  "TaskRead",
-  "TaskUpdate",
-  "TaskCancel",
   "SkillList",
   "SkillLoad",
   "SkillRun",

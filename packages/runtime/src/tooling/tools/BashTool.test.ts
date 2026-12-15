@@ -2,6 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { BashTool } from "./BashTool.ts";
+import { BashOutputTool } from "./BashOutputTool.ts";
+import { KillShellTool } from "./KillShellTool.ts";
+import { createToolPlanFromInput } from "../registry.ts";
 import type { ToolExecutionContext } from "../types.ts";
 
 const repoRoot = process.cwd();
@@ -100,5 +103,46 @@ describe("BashTool", () => {
       },
       /Command timed out after 100ms/
     );
+  });
+
+  it("rejects legacy action field and missing command with clear schema error", () => {
+    assert.throws(
+      () => {
+        createToolPlanFromInput(
+          "Bash",
+          { action: "ls -la", description: "列出目录" },
+          { workspaceRoot: repoRoot, accessPermission: "full_disk_access" }
+        );
+      },
+      /missing required field\(s\): command/
+    );
+  });
+
+  it("supports background process lifecycle via Bash + BashOutput + KillShell", async () => {
+    const context = {
+      ...createMockContext(),
+      sessionId: "test-bash-split-lifecycle"
+    };
+
+    const startResult = await BashTool.execute(
+      {
+        command: "node -e 'console.log(\"bg-ready\"); setInterval(() => {}, 1000)'",
+        run_in_background: true
+      },
+      context
+    );
+    const processId = String(startResult.llmContent.background_task_id);
+    assert.ok(processId);
+
+    const listResult = await BashOutputTool.execute({}, context);
+    assert.strictEqual(listResult.llmContent.mode, "list");
+    assert.ok(listResult.rawOutputText.includes(processId));
+
+    const outputResult = await BashOutputTool.execute({ process_id: processId }, context);
+    assert.strictEqual(outputResult.llmContent.mode, "get_output");
+    assert.strictEqual(outputResult.llmContent.process_id, processId);
+
+    const killResult = await KillShellTool.execute({ process_id: processId }, context);
+    assert.strictEqual(killResult.llmContent.success, true);
   });
 });
