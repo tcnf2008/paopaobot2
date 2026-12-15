@@ -459,8 +459,11 @@ export function findSafeCompactionBoundary(
   const targetIndex = Math.max(1, messages.length - desiredRetainCount);
   const { isCutoffAllowed } = buildCompactionSafetyMap(messages);
 
-  // 优先级 1：自 targetIndex 向前线性回溯，优先寻找最干净的 User 文本轮次边界
-  for (let i = targetIndex; i >= 1; i -= 1) {
+  // 优先级 1：自 targetIndex 向前线性回溯，优先寻找干净的 User 文本轮次边界。
+  // 限制最大回溯下界（至少压缩掉目标切点前 50% 的消息），避免长工具链场景回退到很久以前的
+  // 用户消息，导致只压缩了极少旧消息而把大量上下文留在保留区。
+  const minUserBoundaryIndex = Math.max(1, Math.ceil(targetIndex * 0.5));
+  for (let i = targetIndex; i >= minUserBoundaryIndex; i -= 1) {
     if (!isCutoffAllowed[i]) {
       continue;
     }

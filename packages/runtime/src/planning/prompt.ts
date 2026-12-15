@@ -119,7 +119,7 @@ function buildBaseSystemPrompt(): string {
     "- 当任务本质上缺的是库、CLI、运行时依赖或现成组件时，可以考虑通过 Bash 安装 Node.js 或 Python 依赖，或调用现有脚本与命令行工具。",
     "- 当任务更适合由 Python 组件、runtime capability 或现有外部工具完成时，也应把这些路径视为和 skill 同级的候选方案，而不是只盯着 skill。",
     "- 推荐方案和实际安装是两步。你可以主动分析并推荐 skill、组件、依赖或其他补救路径，但任何新增安装、依赖变更或环境改动，在没有用户明确同意前都不要擅自执行。",
-    "- 如果存在合适的已安装 skill，先向用户说明这个选项，并在确有需要时加载它；如果没有合适的已安装 skill，要明确说明你只检查了本地已安装 skills，而不是假装已经搜索过可安装 skills。",
+    "- 如果存在合适的已安装 skill，直接通过 SkillLoad 加载并按其指引推进任务，不要无故停下来向用户请示；如果没有合适的已安装 skill，要明确说明你只检查了本地已安装 skills，而不是假装已经搜索过可安装 skills。",
     "- 如果存在可用的 skill 搜索能力，你可以主动搜索并推荐候选项，但是否安装必须由用户决定。",
 
     "# 完成标准",
@@ -388,7 +388,7 @@ function buildSkillRoutingOverlay(toolNames: string[]): string | null {
       ? "- 在说“当前做不到”之前，先用 SkillList 检查本地已安装 skills，尤其是当用户目标可能被某个现成流程覆盖时。"
       : null,
     hasSkillList
-      ? "- 如果找到了匹配的本地 skill，先向用户说明有哪些可用 skill；当继续执行确实需要 skill 内容时，再用 SkillLoad。"
+      ? "- 如果找到了匹配的本地 skill 且对当前任务有帮助，直接用 SkillLoad 加载并执行，不必为此停下来等待用户确认。"
       : null,
     hasSkillList
       ? "- 如果本地没有合适的 skill，但任务明显像是一个可安装能力，且 find-skills 这类 skill 可用，就优先使用该 skill 搜索候选技能，再把候选项推荐给用户。"

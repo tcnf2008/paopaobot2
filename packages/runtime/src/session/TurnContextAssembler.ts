@@ -83,11 +83,18 @@ export type TurnContextAssemblerOptions = {
   getActivatedDynamicTools?: (sessionId: string) => ReadonlySet<string>;
 };
 
+export type TurnRunContextCache = {
+  memoryManifestSignature?: string;
+  relevantMemoryNote?: string | null;
+  skillDiscoveryNotes?: string[];
+};
+
 export type AssembleTurnPromptInput = {
   workspace: WorkspaceSnapshot;
   session: SessionSnapshot;
   iterationNo: number;
   isInitialTurnContext?: boolean;
+  runContextCache?: TurnRunContextCache;
   initialUserPrompt: string;
   activeTask: TaskSnapshot | null;
   visibleMessages: TranscriptMessageSnapshot[];
@@ -168,18 +175,66 @@ export class TurnContextAssembler {
 
     const isInitialIteration = input.isInitialTurnContext ?? input.iterationNo <= 1;
     const manifestNotes = this.getDurableMemoryManifestNotes(workspace.id, input.agentType);
+    const topicSignatures = this.getDurableMemoryLocations(input.agentType)
+      .map((location) => this.options.memoryStore.getTopicsSignature?.(workspace.id, location) ?? "")
+      .join("\n");
+    const memoryManifestSignature = `${manifestNotes.join("\n")}\n---\n${topicSignatures}`;
     const effectiveMemoryQuery = this.resolveEffectiveMemoryQuery(
       normalizedTranscript.messages,
       input.initialUserPrompt
     );
-    // 仅在每轮用户请求的首个推理迭代注入相关性召回记忆，避免长工具链中每轮在最新 tool_result 尾部重复追加数千字噪音
-    const relevantMemories = isInitialIteration
-      ? this.getRelevantDurableMemories(
+    // 在单次 run() 首轮召回相关性记忆并直接缓存渲染后的静态文本，后续迭代复用以保持顶部 system prefix
+    // 字节级稳定（避免动态 [already consulted] 标记或时间戳变化击穿 Prompt Caching）；
+    // 当同一次 run() 内发生 MemoryWrite/MemoryDelete 或直接改写记忆正文导致 manifest/topic 签名变化时自动刷新。
+    let relevantMemoryNote: string | null = null;
+    if (input.runContextCache) {
+      if (
+        input.runContextCache.relevantMemoryNote === undefined ||
+        input.runContextCache.memoryManifestSignature !== memoryManifestSignature
+      ) {
+        const recalled = this.getRelevantDurableMemories(
           workspace.id,
           effectiveMemoryQuery,
           input.agentType
-        )
-      : [];
+        );
+        input.runContextCache.memoryManifestSignature = memoryManifestSignature;
+        input.runContextCache.relevantMemoryNote =
+          recalled.length > 0 ? this.buildMemoryContextNote(recalled) : null;
+      }
+      relevantMemoryNote = input.runContextCache.relevantMemoryNote;
+    } else if (isInitialIteration) {
+      const recalled = this.getRelevantDurableMemories(
+        workspace.id,
+        effectiveMemoryQuery,
+        input.agentType
+      );
+      if (recalled.length > 0) {
+        const surfacedMemories = this.collectSurfacedMemoryPaths(normalizedTranscript.messages);
+        relevantMemoryNote = this.buildMemoryContextNote(recalled, surfacedMemories);
+      }
+    }
+
+    let skillDiscoveryNotes: string[];
+    if (input.runContextCache) {
+      if (input.runContextCache.skillDiscoveryNotes === undefined || hasNewConditionalActivation) {
+        input.runContextCache.skillDiscoveryNotes = this.buildSkillDiscoveryDigest(
+          workspace.rootPath,
+          skillSelection.candidates,
+          finalizedActiveSkills
+        );
+      }
+      skillDiscoveryNotes = input.runContextCache.skillDiscoveryNotes;
+    } else {
+      skillDiscoveryNotes =
+        isInitialIteration || hasNewConditionalActivation
+          ? this.buildSkillDiscoveryDigest(
+              workspace.rootPath,
+              skillSelection.candidates,
+              finalizedActiveSkills
+            )
+          : [];
+    }
+
     const globalInstructions = this.options.customInstructionsManager.loadInstructions();
     const workspaceRoots = workspace.folders?.length
       ? workspace.folders.map((folder) => folder.path)
@@ -195,14 +250,8 @@ export class TurnContextAssembler {
       normalizedTranscript,
       input.hadTrailingUserMessage,
       manifestNotes,
-      relevantMemories,
-      isInitialIteration || hasNewConditionalActivation
-        ? this.buildSkillDiscoveryDigest(
-            workspace.rootPath,
-            skillSelection.candidates,
-            finalizedActiveSkills
-          )
-        : [],
+      relevantMemoryNote,
+      skillDiscoveryNotes,
       this.buildActiveSkillContentNotes(
         workspace.rootPath,
         finalizedActiveSkills
@@ -253,29 +302,35 @@ export class TurnContextAssembler {
     normalization: ReturnType<typeof normalizeTranscriptForModel>,
     hadTrailingUserMessage: boolean,
     manifestNotes: string[],
-    relevantMemories: MemoryTopic[] = [],
+    relevantMemoryNote: string | null = null,
     skillDiscoveryNotes: string[] = [],
     activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
     browserSession: BrowserSessionSnapshot | null = null,
     includeDetailedBrowserPreview: boolean = true
   ): { staticNotes: string[]; dynamicNotes: string[] } {
-    // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定
+    // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定，
+    // 同时避免无实质变化的元数据触发尾部 <system-reminder> 在 OpenAI 协议下追加多余的 role="user" 消息。
     const staticNotes: string[] = [...manifestNotes];
+    if (session.title) {
+      staticNotes.push(`Session title: ${session.title}.`);
+    }
+    if (session.kind === "sidechain" && session.parentSessionId) {
+      staticNotes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
+    }
     // 已稳定激活（overview / full 级）的 Skill 内容放入静态前缀，避免每轮在缓存断点后全价重发
     if (activeSkillContentNotes.length > 0) {
       staticNotes.push(...activeSkillContentNotes);
     }
+    if (relevantMemoryNote) {
+      staticNotes.push(relevantMemoryNote);
+    }
+    if (skillDiscoveryNotes.length > 0) {
+      staticNotes.push(...skillDiscoveryNotes);
+    }
+
     // 每轮可能动态变化的运行时状态放入尾部 dynamicContextNotes
     const dynamicNotes: string[] = [];
-
-    if (session.title) {
-      dynamicNotes.push(`Session title: ${session.title}.`);
-    }
-
-    if (session.kind === "sidechain" && session.parentSessionId) {
-      staticNotes.push(`This is a sidechain session spawned from parent session ${session.parentSessionId}.`);
-    }
 
     if (activeTask) {
       dynamicNotes.push(
@@ -305,15 +360,6 @@ export class TurnContextAssembler {
       dynamicNotes.push(
         "The transcript was recovered from an interrupted state where the most recent durable message came from the user. Resume from the existing context instead of restarting the task."
       );
-    }
-
-    const surfacedMemories = this.collectSurfacedMemoryPaths(normalization.messages);
-    if (relevantMemories.length > 0) {
-      dynamicNotes.push(this.buildMemoryContextNote(relevantMemories, surfacedMemories));
-    }
-
-    if (skillDiscoveryNotes.length > 0) {
-      dynamicNotes.push(...skillDiscoveryNotes);
     }
 
     if (activeSkills.length > 0) {

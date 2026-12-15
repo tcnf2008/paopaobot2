@@ -30,8 +30,19 @@ function escapeXmlAttr(value: string): string {
 
 const DEFAULT_TOOL_RESULT_CHAR_BUDGET = 10_000;
 const DEFAULT_TOOL_RESULT_PREVIEW_CHARS = 1_000;
+const DEFAULT_COLLAPSE_PREVIEW_CHARS = 480;
 const DEFAULT_RECENT_TOOL_RESULT_COUNT = 8;
 const DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
+
+// 管理类/索引类轻量工具不挤占实质内容工具（Read/Grep/Bash/WebFetch 等）的近期保留窗口
+const BOOKKEEPING_TOOL_NAMES = new Set([
+  "TaskCreate",
+  "TaskList",
+  "TaskRead",
+  "TaskUpdate",
+  "TaskCancel",
+  "SkillList"
+]);
 
 export type TranscriptProtocolNormalization = {
   messages: QueryProtocolMessage[];
@@ -452,6 +463,11 @@ export function normalizeTranscriptForModel(
   messages: TranscriptMessageSnapshot[],
   options?: {
     issues?: TranscriptNormalizationIssue[];
+    /**
+     * 是否启用历史超长工具结果的微压缩（默认为 true 保持向后兼容；
+     * QueryLoop 在低 Token 水位时应显式传 false，避免未接近上下文上限就过早抹除已读代码并击穿 Prompt Caching）。
+     */
+    microcompactEnabled?: boolean;
     recentToolResultCount?: number;
     toolResultCharBudget?: number;
     collapseContext?: boolean;
@@ -469,31 +485,55 @@ export function normalizeTranscriptForModel(
   const seenToolUseIds = new Set<string>();
   const pendingToolUses = new Map<string, ToolUseMetadata>();
   const toolMessages = messages.filter((message) => isToolResultMessage(message));
+  const substantiveToolMessages = toolMessages.filter((message) => {
+    const toolName = getToolName(message);
+    return !toolName || !BOOKKEEPING_TOOL_NAMES.has(toolName);
+  });
+  const microcompactEnabled = options?.microcompactEnabled ?? true;
   const recentKeepCount = options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT;
   const stepSize = Math.max(1, Math.floor(options?.collapseStepSize ?? 1));
-  const rawMicrocompactCutoff = Math.max(0, toolMessages.length - recentKeepCount);
+  const rawMicrocompactCutoff = Math.max(0, substantiveToolMessages.length - recentKeepCount);
   const stableMicrocompactCutoff =
     stepSize > 1
       ? Math.floor(rawMicrocompactCutoff / stepSize) * stepSize
       : rawMicrocompactCutoff;
-  const recentToolResultIds = new Set(
-    toolMessages.slice(stableMicrocompactCutoff).map((message) => message.id)
-  );
+  // 按实质工具确定保留边界后，将该边界及之后的所有工具结果（含夹杂或最新的管理类工具如 SkillList/TaskList）
+  // 一并纳入近期保护集，避免管理类工具挤占实质工具窗口，同时防止刚执行的超长 SkillList/TaskList 被当场微压缩。
+  let protectedToolSlice: TranscriptMessageSnapshot[] = [];
+  if (recentKeepCount > 0) {
+    const recentSubstantive = substantiveToolMessages.slice(stableMicrocompactCutoff);
+    if (recentSubstantive.length > 0) {
+      const firstProtectedIndex = toolMessages.findIndex((m) => m.id === recentSubstantive[0].id);
+      protectedToolSlice = firstProtectedIndex >= 0 ? toolMessages.slice(firstProtectedIndex) : recentSubstantive;
+    } else if (toolMessages.length > 0) {
+      protectedToolSlice = toolMessages.slice(-recentKeepCount);
+    }
+  }
+  const recentToolResultIds = new Set(protectedToolSlice.map((message) => message.id));
 
   const collapseThreshold =
     options?.collapseThresholdToolCalls ??
     options?.recentToolResultCount ??
     DEFAULT_COLLAPSE_THRESHOLD_TOOL_CALLS;
-  const rawCollapseCutoff = Math.max(0, toolMessages.length - collapseThreshold);
+  const rawCollapseCutoff = Math.max(0, substantiveToolMessages.length - collapseThreshold);
   const stableCollapseCutoff =
     stepSize > 1
       ? Math.floor(rawCollapseCutoff / stepSize) * stepSize
       : rawCollapseCutoff;
-  const collapsibleToolResultIds = new Set(
-    stableCollapseCutoff > 0
-      ? toolMessages.slice(0, stableCollapseCutoff).map((m) => m.id)
-      : []
-  );
+  // 历史折叠边界同样以实质工具计数按步长推进，但处于该边界及之前的旧管理类工具（如历史 TaskUpdate/SkillList）
+  // 随实质工具一起纳入折叠集合，避免长任务中旧管理类工具永不折叠。
+  let collapsibleToolSlice: TranscriptMessageSnapshot[] = [];
+  if (stableCollapseCutoff > 0) {
+    const lastCollapsibleSubstantive = substantiveToolMessages[stableCollapseCutoff - 1];
+    const lastCollapsibleIndex = lastCollapsibleSubstantive
+      ? toolMessages.findIndex((m) => m.id === lastCollapsibleSubstantive.id)
+      : -1;
+    collapsibleToolSlice =
+      lastCollapsibleIndex >= 0
+        ? toolMessages.slice(0, lastCollapsibleIndex + 1)
+        : substantiveToolMessages.slice(0, stableCollapseCutoff);
+  }
+  const collapsibleToolResultIds = new Set(collapsibleToolSlice.map((m) => m.id));
 
   // 仅统计真实用户输入轮次，排除以 role="user" 落盘的 tool_result / 工具 error 消息，
   // 确保当前轮次的长工具调用链不会误把用户刚上传的截图当成历史轮次丢弃。
@@ -600,18 +640,20 @@ export function normalizeTranscriptForModel(
 
       pendingToolUses.delete(toolCallId);
       const isEligibleForCollapse = options?.collapseContext && collapsibleToolResultIds.has(message.id);
-      const shouldCompact = shouldMicrocompactToolResult(
-        message,
-        recentToolResultIds,
-        options?.toolResultCharBudget ?? DEFAULT_TOOL_RESULT_CHAR_BUDGET
-      );
+      const shouldCompact =
+        microcompactEnabled &&
+        shouldMicrocompactToolResult(
+          message,
+          recentToolResultIds,
+          options?.toolResultCharBudget ?? DEFAULT_TOOL_RESULT_CHAR_BUDGET
+        );
 
       let content: string;
       if (isEligibleForCollapse) {
         collapsedToolCalls += 1;
         const targetHint = buildTargetHint(pendingToolUse);
         const artifactPath = readArtifactPath(message);
-        const preview = truncateText(getTranscriptToolResultText(message), 240);
+        const preview = truncateText(getTranscriptToolResultText(message), DEFAULT_COLLAPSE_PREVIEW_CHARS);
         const isError =
           message.kind === "error" ||
           Boolean(getTranscriptMessageMetadata(message)?.is_error) ||

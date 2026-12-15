@@ -566,7 +566,7 @@ test("applyOpenAICompatibleThinkingPayload injects protocol-specific parameters 
   });
   assert.equal(openaiPayload.reasoning_effort, "high");
   assert.equal(openaiPayload.temperature, undefined);
-  assert.equal(openaiPayload.max_completion_tokens, 8_192);
+  assert.equal(openaiPayload.max_completion_tokens, 16_384);
   assert.equal(openaiPayload.max_tokens, undefined);
 
   const qwenPayload = applyOpenAICompatibleThinkingPayload(
@@ -705,4 +705,154 @@ test("toOpenAIMessages converts trailing dynamic system reminders without emitti
   assert.equal(afterTool.length, 5);
   assert.equal(afterTool[4]?.role, "user");
   assert.equal(afterTool[4]?.content, "<system-reminder>\nGuard note\n</system-reminder>");
+});
+
+test("applyOpenAICompatibleThinkingPayload raises default 8192 max_tokens for thinking models while respecting custom limits", () => {
+  const qwenHigh = applyOpenAICompatibleThinkingPayload(
+    {
+      model: "qwen3.6-plus",
+      temperature: 0.1,
+      max_tokens: 8_192,
+      messages: [{ role: "user", content: "hi" }]
+    },
+    {
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      model: "qwen3.6-plus",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "qwen_thinking",
+        supportedEfforts: ["off", "low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(qwenHigh.enable_thinking, true);
+  assert.ok((qwenHigh.max_tokens ?? 0) >= 16_384);
+
+  const customLimitPayload = applyOpenAICompatibleThinkingPayload(
+    {
+      model: "gpt-5",
+      temperature: 0.1,
+      max_tokens: 6_000,
+      messages: [{ role: "user", content: "hi" }]
+    },
+    {
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-5",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "openai_reasoning_effort",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(customLimitPayload.max_completion_tokens, 6_000);
+});
+
+test("provider falls back stepwise on output token range 400 and does not misclassify context length 400", async () => {
+  const originalFetch = globalThis.fetch;
+  const seenMaxTokens: number[] = [];
+  let callIndex = 0;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? "{}")) as { max_tokens?: number };
+    if (typeof parsed.max_tokens === "number") {
+      seenMaxTokens.push(parsed.max_tokens);
+    }
+    callIndex += 1;
+    if (callIndex === 1) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: "Invalid max_tokens: must be in range of [1, 16384]",
+            type: "invalid_request_error"
+          }
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(
+      [
+        'data: {"id":"chatcmpl_1","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}',
+        'data: {"id":"chatcmpl_1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+        "data: [DONE]"
+      ].join("\n\n") + "\n\n",
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.invalid/stepwise-cap/v1",
+      apiKey: "test-key",
+      model: "qwen-cap-16k",
+      timeoutMs: 5_000,
+      maxOutputTokens: 8_192,
+      thinkingConfig: {
+        enabled: true,
+        protocol: "qwen_thinking",
+        supportedEfforts: ["off", "low", "medium", "high", "max"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "max"
+    });
+
+    const text = await provider.generateText({
+      workspaceRoot: process.cwd(),
+      messages: [{ role: "user", content: "hello" }]
+    });
+    assert.equal(text, "ok");
+    // 首次按 effort=max 抬高到 32768，收到 range [1, 16384] 后精准降级到 16384 而非锁死 8192
+    assert.deepEqual(seenMaxTokens, [32_768, 16_384]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 验证 context length 超限 400（即使文案提及 max_tokens）不会被误判为输出上限 400 并触发降级重试
+  let contextOverflowCalls = 0;
+  globalThis.fetch = (async () => {
+    contextOverflowCalls += 1;
+    return new Response(
+      JSON.stringify({
+        error: {
+          message:
+            "This model's maximum context length is 128000 tokens. However, your messages plus max_tokens exceed the limit.",
+          code: "context_length_exceeded"
+        }
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.invalid/context-overflow/v1",
+      apiKey: "test-key",
+      model: "qwen-overflow-check",
+      timeoutMs: 5_000,
+      maxOutputTokens: 8_192,
+      thinkingConfig: {
+        enabled: true,
+        protocol: "qwen_thinking",
+        supportedEfforts: ["off", "low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    });
+
+    await assert.rejects(
+      () =>
+        provider.generateText({
+          workspaceRoot: process.cwd(),
+          messages: [{ role: "user", content: "hello" }]
+        }),
+      /maximum context length/i
+    );
+    assert.equal(contextOverflowCalls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

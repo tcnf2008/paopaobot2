@@ -314,3 +314,44 @@ test("repairTranscriptForRuntime writes recovered tool result under workspace.id
   assert.equal(repaired.appendedMessages.length, 1);
   assert.deepEqual(appendedCalls, [{ workspaceRef: "ws_custom_multifolder", sessionId: "session_1" }]);
 });
+
+test("findSafeCompactionBoundary does not backtrack to an ancient user turn across a long tool chain", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+  let seq = 1;
+
+  // 第 1 轮很短的对话（索引 0..3）
+  messages.push(
+    createMsg({ sequenceNo: seq++, role: "user", kind: "text", contentText: "turn 1" }),
+    createMsg({ sequenceNo: seq++, role: "assistant", kind: "text", contentText: "turn 1 reply" })
+  );
+
+  // 第 2 轮用户输入（索引 2），随后紧跟 40 轮工具调用（80 条消息）
+  const turn2UserIndex = messages.length;
+  messages.push(createMsg({ sequenceNo: seq++, role: "user", kind: "text", contentText: "turn 2 long task" }));
+  for (let i = 1; i <= 40; i += 1) {
+    messages.push(
+      createMsg({
+        sequenceNo: seq++,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: `step ${i}`,
+        contentJson: { toolCallId: `long_call_${i}`, toolName: "Read" }
+      }),
+      createMsg({
+        sequenceNo: seq++,
+        role: "tool",
+        kind: "tool_result",
+        contentText: `res ${i}`,
+        contentJson: { toolCallId: `long_call_${i}`, toolName: "Read" }
+      })
+    );
+  }
+
+  // 共 83 条消息，desiredRetainCount=12，targetIndex=71。
+  // 不应一路回溯到索引 2（只压缩 2 条消息），而应切在 targetIndex 附近的已闭合工具步边界。
+  const result = findSafeCompactionBoundary(messages, 12);
+  assert.equal(result.safe, true);
+  assert.ok(result.cutoffIndex > turn2UserIndex + 30, `expected cutoffIndex near targetIndex, got ${result.cutoffIndex}`);
+  assert.equal(result.reason, "aligned_tool_step_boundary");
+  assert.equal(isSafeCompactionCutoff(messages, result.cutoffIndex).safe, true);
+});

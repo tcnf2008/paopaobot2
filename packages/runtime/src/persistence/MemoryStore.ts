@@ -884,6 +884,14 @@ export class MemoryStore {
     return content;
   }
 
+  /**
+   * 返回指定作用域下所有记忆 topic 文件的轻量签名（文件名 + mtimeMs + size），
+   * 用于上层 Prompt 缓存判断记忆正文是否发生过变更，而无需读取文件内容。
+   */
+  getTopicsSignature(rootPath: string, location: MemoryLocation = { scope: "project" }): string {
+    return this.readTopicDirSignature(this.getDir(rootPath, location));
+  }
+
   listMemories(rootPath: string, location: MemoryLocation = { scope: "project" }): MemoryTopic[] {
     const key = this.memoryLocationKey(rootPath, location);
     const dir = this.getDir(rootPath, location);

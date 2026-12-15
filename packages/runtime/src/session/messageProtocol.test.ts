@@ -893,3 +893,160 @@ test("normalizeTranscriptForModel preserves latest user image across role=user t
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("normalizeTranscriptForModel preserves full tool results when microcompactEnabled is false and excludes bookkeeping tools from recent window", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+  const longCode = "export const value = 1;\n".repeat(600); // > 10,000 chars
+
+  messages.push(
+    makeMessage({
+      sequenceNo: 1,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "Reading core file",
+      contentJson: {
+        toolCallId: "read_1",
+        toolName: "Read",
+        input: { file_path: "/src/core.ts" }
+      }
+    }),
+    makeMessage({
+      sequenceNo: 2,
+      role: "tool",
+      kind: "tool_result",
+      contentText: longCode,
+      contentJson: { toolCallId: "read_1", toolName: "Read" }
+    })
+  );
+
+  // 追加 10 次 TaskUpdate（管理类工具）与 2 次 Grep（实质工具）
+  let seq = 3;
+  for (let i = 1; i <= 10; i += 1) {
+    messages.push(
+      makeMessage({
+        sequenceNo: seq++,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: "",
+        contentJson: { toolCallId: `task_${i}`, toolName: "TaskUpdate", input: { status: "running" } }
+      }),
+      makeMessage({
+        sequenceNo: seq++,
+        role: "tool",
+        kind: "tool_result",
+        contentText: "updated",
+        contentJson: { toolCallId: `task_${i}`, toolName: "TaskUpdate" }
+      })
+    );
+  }
+  for (let i = 1; i <= 2; i += 1) {
+    messages.push(
+      makeMessage({
+        sequenceNo: seq++,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: "",
+        contentJson: { toolCallId: `grep_${i}`, toolName: "Grep", input: { pattern: "value" } }
+      }),
+      makeMessage({
+        sequenceNo: seq++,
+        role: "tool",
+        kind: "tool_result",
+        contentText: "match",
+        contentJson: { toolCallId: `grep_${i}`, toolName: "Grep" }
+      })
+    );
+  }
+
+  // 即使开启 microcompact，因为 TaskUpdate 不计入实质工具窗口，read_1 仍在最近 8 个实质工具内，不应被截断
+  const withMicrocompact = normalizeTranscriptForModel(messages, {
+    microcompactEnabled: true,
+    recentToolResultCount: 8
+  });
+  assert.equal(withMicrocompact.compactedToolResults, 0);
+  const firstToolWithMicro = withMicrocompact.messages.find((m) => m.role === "tool");
+  assert.equal(firstToolWithMicro?.content, longCode);
+
+  // 关闭 microcompact 时，即使 recentToolResultCount=0 也不应截断历史长输出
+  const withoutMicrocompact = normalizeTranscriptForModel(messages, {
+    microcompactEnabled: false,
+    recentToolResultCount: 0
+  });
+  assert.equal(withoutMicrocompact.compactedToolResults, 0);
+  const firstToolWithoutMicro = withoutMicrocompact.messages.find((m) => m.role === "tool");
+  assert.equal(firstToolWithoutMicro?.content, longCode);
+});
+
+test("normalizeTranscriptForModel protects recent large bookkeeping tools from microcompact while collapsing older ones", () => {
+  const messages: TranscriptMessageSnapshot[] = [];
+  const hugeSkillList = "skill-item-entry\n".repeat(800); // > 10,000 chars
+  let seq = 1;
+
+  // 先写入 1 条旧 TaskUpdate + 5 次 Read（实质工具），随后最新 1 条超长 SkillList
+  messages.push(
+    makeMessage({
+      sequenceNo: seq++,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "",
+      contentJson: { toolCallId: "old_task_1", toolName: "TaskUpdate", input: { status: "running" } }
+    }),
+    makeMessage({
+      sequenceNo: seq++,
+      role: "tool",
+      kind: "tool_result",
+      contentText: "old task update",
+      contentJson: { toolCallId: "old_task_1", toolName: "TaskUpdate" }
+    })
+  );
+  for (let i = 1; i <= 5; i += 1) {
+    messages.push(
+      makeMessage({
+        sequenceNo: seq++,
+        role: "assistant",
+        kind: "tool_use",
+        contentText: "",
+        contentJson: { toolCallId: `read_${i}`, toolName: "Read", input: { file_path: `/src/f${i}.ts` } }
+      }),
+      makeMessage({
+        sequenceNo: seq++,
+        role: "tool",
+        kind: "tool_result",
+        contentText: `content_${i}`,
+        contentJson: { toolCallId: `read_${i}`, toolName: "Read" }
+      })
+    );
+  }
+  messages.push(
+    makeMessage({
+      sequenceNo: seq++,
+      role: "assistant",
+      kind: "tool_use",
+      contentText: "",
+      contentJson: { toolCallId: "skill_list_latest", toolName: "SkillList", input: {} }
+    }),
+    makeMessage({
+      sequenceNo: seq++,
+      role: "tool",
+      kind: "tool_result",
+      contentText: hugeSkillList,
+      contentJson: { toolCallId: "skill_list_latest", toolName: "SkillList" }
+    })
+  );
+
+  // collapseThresholdToolCalls=3 意味着实质工具 read_1、read_2 及之前的 old_task_1 会被折叠；
+  // 但最新执行的超长 SkillList 处于保留边界之后，不应被 microcompact 截断。
+  const normalized = normalizeTranscriptForModel(messages, {
+    microcompactEnabled: true,
+    collapseContext: true,
+    recentToolResultCount: 3,
+    collapseThresholdToolCalls: 3
+  });
+  assert.equal(normalized.compactedToolResults, 0);
+  const oldTaskMsg = normalized.messages.find((m) => m.role === "tool" && m.tool_call_id === "old_task_1");
+  const latestSkillListMsg = normalized.messages.find(
+    (m) => m.role === "tool" && m.tool_call_id === "skill_list_latest"
+  );
+  assert.match(String(oldTaskMsg?.content), /^<collapsed_tool_call /);
+  assert.equal(latestSkillListMsg?.content, hugeSkillList);
+});

@@ -59,7 +59,7 @@ import {
 } from "../tooling/registry.ts";
 import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
-import { TurnContextAssembler } from "./TurnContextAssembler.ts";
+import { TurnContextAssembler, type TurnRunContextCache } from "./TurnContextAssembler.ts";
 import type { LifecycleHookRegistry } from "../hooks/LifecycleHookRegistry.ts";
 import type { QueryTurnStreamEvent } from "../model/types.ts";
 import { classifyModelError } from "../model/errors.ts";
@@ -296,6 +296,7 @@ type TranscriptView = {
   visibleMessages: TranscriptMessageSnapshot[];
   visibleRepair: ReturnType<typeof repairTranscriptForRuntime>;
   normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
+  microcompacted: boolean;
   collapsed: boolean;
 };
 
@@ -380,6 +381,7 @@ export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
   static readonly COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
   static readonly COLLAPSE_STEP_SIZE = 6;
+  static readonly MICROCOMPACT_TRIGGER_RATIO = 0.65;
   static readonly COLLAPSE_TRIGGER_RATIO = 0.8;
   static readonly MAX_CONCURRENT_READ_ONLY_TOOLS = 6;
 
@@ -644,9 +646,11 @@ export class QueryLoop {
     let lengthContinuationCount = 0;
     let emptyResponseRetryCount = 0;
     let forceDisableThinkingForNextTurn = false;
+    let microcompactLatched = false;
     let collapseContextLatched = false;
     let emergencyCompactLevel: 0 | 1 | 2 = 0;
     let hasExecutedToolInRun = false;
+    const runContextCache: TurnRunContextCache = {};
     const recentReadCallSignatures: string[] = [];
     const runUsageMetrics = {
       modelCalls: 0,
@@ -703,6 +707,7 @@ export class QueryLoop {
           input.signal,
           {
             observedInputTokens: lastObservedInputTokens,
+            microcompactLatched,
             collapseContextLatched,
             modelTier: turnModelTier,
             emergencyCompactLevel
@@ -710,9 +715,15 @@ export class QueryLoop {
         );
         if (!reusedView) {
           lastObservedInputTokens = null;
+          microcompactLatched = false;
           collapseContextLatched = false;
-        } else if (reusedView.collapsed) {
-          collapseContextLatched = true;
+        } else {
+          if (reusedView.microcompacted) {
+            microcompactLatched = true;
+          }
+          if (reusedView.collapsed) {
+            collapseContextLatched = true;
+          }
         }
 
         const refreshedSession = this.getRequiredSession(input.workspace.id, input.sessionId);
@@ -742,27 +753,45 @@ export class QueryLoop {
             modelId: refreshedSession.modelId ?? null,
             modelTier: turnModelTier
           });
+          const microcompactTriggerTokens = Math.floor(
+            postCompactBudget.compactionTriggerTokens * QueryLoop.MICROCOMPACT_TRIGGER_RATIO
+          );
           const collapseTriggerTokens = Math.floor(
             postCompactBudget.compactionTriggerTokens * QueryLoop.COLLAPSE_TRIGGER_RATIO
           );
           if (emergencyCompactLevel > 0) {
             // 仅当常规压缩已真正把上下文降回触发阈值以下时，才退出紧急微压缩模式
             const probeNormal = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+              microcompactEnabled: false,
               collapseContext: false,
               emergencyCompactLevel: 0
             });
-            if (estimateQueryProtocolMessagesTokens(probeNormal.messages) < collapseTriggerTokens) {
+            const probeTokens = estimateQueryProtocolMessagesTokens(probeNormal.messages);
+            if (probeTokens < collapseTriggerTokens) {
               emergencyCompactLevel = 0;
-              normalizedTranscript = probeNormal;
+              const shouldMicrocompactAfterCompact = probeTokens >= microcompactTriggerTokens;
+              if (shouldMicrocompactAfterCompact) {
+                microcompactLatched = true;
+              }
+              normalizedTranscript = shouldMicrocompactAfterCompact
+                ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                    microcompactEnabled: true,
+                    collapseContext: false,
+                    emergencyCompactLevel: 0
+                  })
+                : probeNormal;
             } else {
+              microcompactLatched = true;
               collapseContextLatched = true;
               normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                microcompactEnabled: true,
                 collapseContext: true,
                 emergencyCompactLevel
               });
             }
           } else {
             const uncollapsedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+              microcompactEnabled: false,
               collapseContext: false,
               emergencyCompactLevel: 0
             });
@@ -770,15 +799,27 @@ export class QueryLoop {
               uncollapsedTranscript.messages
             );
             const shouldCollapseAfterCompact = postCompactTokens >= collapseTriggerTokens;
+            const shouldMicrocompactAfterCompact =
+              shouldCollapseAfterCompact || postCompactTokens >= microcompactTriggerTokens;
+            if (shouldMicrocompactAfterCompact) {
+              microcompactLatched = true;
+            }
             if (shouldCollapseAfterCompact) {
               collapseContextLatched = true;
             }
             normalizedTranscript = shouldCollapseAfterCompact
               ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                  microcompactEnabled: true,
                   collapseContext: true,
                   emergencyCompactLevel: 0
                 })
-              : uncollapsedTranscript;
+              : shouldMicrocompactAfterCompact
+                ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                    microcompactEnabled: true,
+                    collapseContext: false,
+                    emergencyCompactLevel: 0
+                  })
+                : uncollapsedTranscript;
           }
         }
 
@@ -816,6 +857,7 @@ export class QueryLoop {
           session: refreshedSession,
           iterationNo: iteration,
           isInitialTurnContext: !hasExecutedToolInRun,
+          runContextCache,
           initialUserPrompt: input.initialUserPrompt,
           activeTask,
           visibleMessages,
@@ -869,6 +911,8 @@ export class QueryLoop {
           if (fullBudgetCompactResult === null) {
             didFullBudgetCompactThisTurn = true;
             lastObservedInputTokens = null;
+            microcompactLatched = false;
+            collapseContextLatched = false;
             iteration -= 1;
             continue;
           }
@@ -1005,6 +1049,8 @@ export class QueryLoop {
               if (reactiveResult === null) {
                 reactiveCompactionCount += 1;
                 lastObservedInputTokens = null;
+                microcompactLatched = false;
+                collapseContextLatched = false;
                 didFullBudgetCompactThisTurn = true;
                 this.options.logger.warn(
                   {
@@ -1110,8 +1156,10 @@ export class QueryLoop {
         if (evaluation.transition === "continue_with_tool") {
           emptyResponseRetryCount = 0;
           hasExecutedToolInRun = true;
-          // 注意：若本轮已因空回复重试临时关闭 thinking，必须在当前 run() 的剩余工具链中保持关闭，
-          // 否则下一轮重新开启 thinking 会因前一条 assistant(tool_use) 缺少 thinking block 触发 Anthropic 400
+          // 成功恢复产出有效工具调用后，解除临时关闭 thinking 的标记：
+          // OpenAI 兼容模型可立即恢复思考；Anthropic 若本工具链中存在无签名 assistant 消息，
+          // anthropicProvider 内的 hasUnsignedAssistantInCurrentToolLoop 会自动安全跳过 thinking，避免 400。
+          forceDisableThinkingForNextTurn = false;
           const toolExecutionResult = await this.executeTurnOperations(
             input.workspace,
             refreshedSession,
@@ -1527,6 +1575,7 @@ export class QueryLoop {
   private normalizeVisibleMessagesForTurn(
     visibleRepair: ReturnType<typeof repairTranscriptForRuntime>,
     options: {
+      microcompactEnabled?: boolean;
       collapseContext: boolean;
       emergencyCompactLevel: 0 | 1 | 2;
     }
@@ -1536,6 +1585,7 @@ export class QueryLoop {
       // 同时移除历史图片 base64，最大限度挽救无法继续切分的 Context Overflow。
       return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
         issues: visibleRepair.issues,
+        microcompactEnabled: true,
         collapseContext: true,
         recentToolResultCount: 0,
         toolResultCharBudget: 1_500,
@@ -1548,6 +1598,7 @@ export class QueryLoop {
       // Level 1：更早的工具结果走 collapse，最近 2 条超 4,000 字符的大输出走 microcompact 保留预览与 artifact 路径
       return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
         issues: visibleRepair.issues,
+        microcompactEnabled: true,
         collapseContext: true,
         recentToolResultCount: 0,
         toolResultCharBudget: 4_000,
@@ -1557,6 +1608,7 @@ export class QueryLoop {
     }
     return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
       issues: visibleRepair.issues,
+      microcompactEnabled: options.microcompactEnabled ?? options.collapseContext,
       collapseContext: options.collapseContext,
       collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
       collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
@@ -1572,6 +1624,7 @@ export class QueryLoop {
     options?: {
       forceCompact?: boolean;
       observedInputTokens?: number | null;
+      microcompactLatched?: boolean;
       collapseContextLatched?: boolean;
       modelTier?: "primary" | "fast";
       emergencyCompactLevel?: 0 | 1 | 2;
@@ -1589,6 +1642,9 @@ export class QueryLoop {
       modelId: session.modelId ?? null,
       modelTier: options?.modelTier
     });
+    const microcompactTriggerTokens = Math.floor(
+      contextBudget.compactionTriggerTokens * QueryLoop.MICROCOMPACT_TRIGGER_RATIO
+    );
     const collapseTriggerTokens = Math.floor(
       contextBudget.compactionTriggerTokens * QueryLoop.COLLAPSE_TRIGGER_RATIO
     );
@@ -1598,28 +1654,86 @@ export class QueryLoop {
       Boolean(options?.forceCompact) ||
       Boolean(options?.collapseContextLatched);
     let shouldEnableCollapse = mustCollapse;
+    let shouldEnableMicrocompact = mustCollapse || Boolean(options?.microcompactLatched);
     let normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
+    let savedByCompressionTokens = 0;
+
     if (mustCollapse) {
       normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+        microcompactEnabled: true,
         collapseContext: true,
         emergencyCompactLevel: emergencyLevel
       });
+    } else if (options?.microcompactLatched) {
+      // 上一轮已处于 microcompact 模式，observedInputTokens 已包含 microcompact 后的真实体积：
+      // 以 microcompactOnly 作为本轮基线判断是否需要升级到 collapse，仅在发生模式升级时按增量扣减，
+      // 避免重复扣减存量 microcompact 收益导致水位低估。
+      const microcompactedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+        microcompactEnabled: true,
+        collapseContext: false,
+        emergencyCompactLevel: 0
+      });
+      const microcompactedTokens = estimateQueryProtocolMessagesTokens(
+        microcompactedTranscript.messages
+      );
+      const baselineEffectiveTokens = Math.max(
+        microcompactedTokens,
+        options?.observedInputTokens ?? 0
+      );
+      shouldEnableCollapse = baselineEffectiveTokens >= collapseTriggerTokens;
+      shouldEnableMicrocompact = true;
+      if (shouldEnableCollapse) {
+        normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+          microcompactEnabled: true,
+          collapseContext: true,
+          emergencyCompactLevel: 0
+        });
+        savedByCompressionTokens = Math.max(
+          0,
+          microcompactedTokens - estimateQueryProtocolMessagesTokens(normalizedTranscript.messages)
+        );
+      } else {
+        normalizedTranscript = microcompactedTranscript;
+      }
     } else {
-      // 先按不折叠模式估算实际水位；仅当达到触发阈值的 80% 时才启用历史工具结果折叠，
-      // 避免低水位时过早把历史 Read/Grep/SkillLoad 结果抹成 240 字符导致“边做边忘”。
+      // 先按无损（不微压缩、不折叠）模式估算实际水位：
+      // - 低于 65% 触发阈值：保留全部历史工具结果原文，避免“边做边忘”与前缀缓存击穿；
+      // - 达到 65% 触发阈值：开启历史超长工具结果微压缩；
+      // - 达到 80% 触发阈值：开启历史工具结果折叠，并按相对无损基线的增量节省折减上一轮观测值，让折叠缓冲真正生效。
       const uncollapsedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+        microcompactEnabled: false,
         collapseContext: false,
         emergencyCompactLevel: 0
       });
       const rawVisibleTokenCount = estimateQueryProtocolMessagesTokens(uncollapsedTranscript.messages);
       const rawEffectiveTokenCount = Math.max(rawVisibleTokenCount, options?.observedInputTokens ?? 0);
       shouldEnableCollapse = rawEffectiveTokenCount >= collapseTriggerTokens;
-      normalizedTranscript = shouldEnableCollapse
-        ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
-            collapseContext: true,
-            emergencyCompactLevel: 0
-          })
-        : uncollapsedTranscript;
+      shouldEnableMicrocompact =
+        shouldEnableCollapse || rawEffectiveTokenCount >= microcompactTriggerTokens;
+
+      if (shouldEnableCollapse) {
+        normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+          microcompactEnabled: true,
+          collapseContext: true,
+          emergencyCompactLevel: 0
+        });
+        savedByCompressionTokens = Math.max(
+          0,
+          rawVisibleTokenCount - estimateQueryProtocolMessagesTokens(normalizedTranscript.messages)
+        );
+      } else if (shouldEnableMicrocompact) {
+        normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+          microcompactEnabled: true,
+          collapseContext: false,
+          emergencyCompactLevel: 0
+        });
+        savedByCompressionTokens = Math.max(
+          0,
+          rawVisibleTokenCount - estimateQueryProtocolMessagesTokens(normalizedTranscript.messages)
+        );
+      } else {
+        normalizedTranscript = uncollapsedTranscript;
+      }
     }
     // This repair+normalize is exactly what run() needs to build the turn
     // prompt. Hand it back when we do not compact so the caller can reuse it
@@ -1629,10 +1743,15 @@ export class QueryLoop {
       visibleMessages,
       visibleRepair,
       normalizedTranscript,
+      microcompacted: shouldEnableMicrocompact,
       collapsed: shouldEnableCollapse
     };
     const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedTranscript.messages);
-    const effectiveTokenCount = Math.max(visibleTokenCount, options?.observedInputTokens ?? 0);
+    const adjustedObservedInputTokens =
+      options?.observedInputTokens != null
+        ? Math.max(0, options.observedInputTokens - savedByCompressionTokens)
+        : 0;
+    const effectiveTokenCount = Math.max(visibleTokenCount, adjustedObservedInputTokens);
 
     if (!options?.forceCompact && effectiveTokenCount <= contextBudget.compactionTriggerTokens) {
       return reusableView;
@@ -1673,14 +1792,18 @@ export class QueryLoop {
         }
       : null;
     const agentType = this.getSessionAgentType(workspace.id, session);
-    const sessionMemory = await this.updateSessionMemory(
-      workspace,
-      session,
-      messagesToCompact,
-      true,
-      agentType,
-      signal
-    );
+    // 仅在首次压缩时同步更新并复用 sessionMemory；若已存在历史 compaction，
+    // 直接进入二阶重总结融合，避免无意义地串行调用两次 LLM 后又丢弃 sessionMemory。
+    const sessionMemory = existingCompaction
+      ? null
+      : await this.updateSessionMemory(
+          workspace,
+          session,
+          messagesToCompact,
+          true,
+          agentType,
+          signal
+        );
     signal?.throwIfAborted();
     // 首次压缩可直接复用覆盖到切点的 sessionMemory；若已存在历史 compaction，则必须走二阶重总结融合
     const summaryText = await this.generateCompactionSummary(
@@ -1691,7 +1814,7 @@ export class QueryLoop {
       messagesToCompact,
       structuredSummary,
       existingCompaction,
-      existingCompaction ? null : sessionMemory,
+      sessionMemory,
       agentType,
       signal
     );
@@ -1856,6 +1979,12 @@ export class QueryLoop {
     const latestSequenceNo = messages.at(-1)?.sequenceNo ?? 0;
     const existingMemory = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
 
+    // 无论是否 force，若已有更新的 session memory（upToSequenceNo 更大），直接前置返回，
+    // 既防止旧切点回退覆盖，也避免白白调用一次 LLM 后再丢弃结果。
+    if (existingMemory && existingMemory.upToSequenceNo > latestSequenceNo) {
+      return existingMemory;
+    }
+
     if (!force) {
       if (existingMemory) {
         if (latestSequenceNo <= existingMemory.upToSequenceNo) {
@@ -1941,7 +2070,7 @@ export class QueryLoop {
               upToSequenceNo: latestSequenceNo
             })
           ],
-          maxOutputTokens: Math.min(2_048, budget.compactSummaryMaxTokens),
+          maxOutputTokens: Math.min(4_096, budget.compactSummaryMaxTokens),
           signal
         });
       } catch (error) {
@@ -1964,7 +2093,8 @@ export class QueryLoop {
         });
 
       const currentStored = this.options.sessionMemoryStore.readMemory(workspace.id, session.id);
-      if (!force && currentStored && currentStored.upToSequenceNo > latestSequenceNo) {
+      // 无论是否 force，均禁止用更早切点（sequenceNo 更小）的局部摘要回退覆盖更新的 session memory
+      if (currentStored && currentStored.upToSequenceNo > latestSequenceNo) {
         return currentStored;
       }
 

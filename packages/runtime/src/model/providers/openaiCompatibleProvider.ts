@@ -308,6 +308,37 @@ function isOpenAIReasoningModel(model: string): boolean {
   return /^(o1|o3|o4|gpt-5)/i.test(model.trim());
 }
 
+function resolveOpenAIThinkingOutputTarget(
+  effort: ThinkingEffort,
+  explicitBudget?: number | null
+): number {
+  const effortFloor =
+    effort === "max"
+      ? 32_768
+      : effort === "high"
+        ? 16_384
+        : effort === "medium"
+          ? 12_288
+          : 8_192;
+  if (explicitBudget && explicitBudget > 0) {
+    return Math.min(32_768, Math.max(effortFloor, explicitBudget + 4_096));
+  }
+  return effortFloor;
+}
+
+function raiseDefaultOutputLimitForThinking(
+  payload: ChatCompletionRequestPayload,
+  targetTokens: number
+): void {
+  // 仅当当前输出上限仍为默认值 8192 时自动抬高，避免思考 token 吃光输出预算导致空回复或截断工具 JSON，
+  // 同时尊重用户显式配置的非默认 maxOutputTokens。
+  if (payload.max_completion_tokens === 8_192 && targetTokens > 8_192) {
+    payload.max_completion_tokens = targetTokens;
+  } else if (payload.max_tokens === 8_192 && targetTokens > 8_192) {
+    payload.max_tokens = targetTokens;
+  }
+}
+
 export function applyOpenAICompatibleThinkingPayload(
   payload: ChatCompletionRequestPayload,
   config: Pick<OpenAICompatibleAgentTurnConfig, "baseUrl" | "model" | "thinkingConfig" | "thinkingEffort">
@@ -347,12 +378,23 @@ export function applyOpenAICompatibleThinkingPayload(
       if (budget && budget > 0) {
         nextPayload.thinking_budget = budget;
       }
+      raiseDefaultOutputLimitForThinking(
+        nextPayload,
+        resolveOpenAIThinkingOutputTarget(effort, budget)
+      );
     }
     return nextPayload;
   }
 
   if (effectiveProtocol === "glm_thinking") {
-    nextPayload.thinking = { type: !effort || effort === "off" ? "disabled" : "enabled" };
+    const enabled = Boolean(effort && effort !== "off");
+    nextPayload.thinking = { type: enabled ? "enabled" : "disabled" };
+    if (enabled && effort) {
+      raiseDefaultOutputLimitForThinking(
+        nextPayload,
+        resolveOpenAIThinkingOutputTarget(effort)
+      );
+    }
     return nextPayload;
   }
 
@@ -360,6 +402,10 @@ export function applyOpenAICompatibleThinkingPayload(
   if (effort && effort !== "off") {
     nextPayload.reasoning_effort = effort === "max" ? "high" : effort;
     delete nextPayload.temperature;
+    raiseDefaultOutputLimitForThinking(
+      nextPayload,
+      resolveOpenAIThinkingOutputTarget(effort)
+    );
   }
 
   return nextPayload;
@@ -931,6 +977,64 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   }
 
   private static readonly endpointsWithoutStreamOptions = new Set<string>();
+  private static readonly modelOutputTokenCaps = new Map<string, number>();
+  private static readonly MAX_CACHED_OUTPUT_CAPS = 256;
+
+  private static isContextLengthErrorText(errorText: string): boolean {
+    return /context[_ ]length|context[_ ]window|maximum context|too many tokens|prompt.*too long|input.*too long|exceeds.*context/i.test(
+      errorText
+    );
+  }
+
+  private static resolveFallbackOutputTokenCap(
+    errorText: string,
+    currentLimit: number
+  ): number | null {
+    if (currentLimit <= 8_192) {
+      return null;
+    }
+    const rangeMatch = /range of \[1,\s*(\d+)\]/i.exec(errorText);
+    if (rangeMatch) {
+      const parsedCap = Number.parseInt(rangeMatch[1], 10);
+      if (Number.isFinite(parsedCap) && parsedCap >= 8_192 && parsedCap < currentLimit) {
+        return parsedCap;
+      }
+    }
+    // 阶梯式降级：先尝试 16384，再回退到 8192，避免 32768 被拒时把支持 16384 的模型一刀切锁死到 8192
+    if (currentLimit > 16_384) {
+      return 16_384;
+    }
+    return 8_192;
+  }
+
+  private static clampPayloadOutputTokens(
+    payload: ChatCompletionRequestPayload,
+    cap: number
+  ): ChatCompletionRequestPayload {
+    return {
+      ...payload,
+      ...(payload.max_tokens !== undefined && payload.max_tokens > cap ? { max_tokens: cap } : {}),
+      ...(payload.max_completion_tokens !== undefined && payload.max_completion_tokens > cap
+        ? { max_completion_tokens: cap }
+        : {})
+    };
+  }
+
+  private static rememberModelOutputCap(cacheKey: string, cap: number): void {
+    const existing = OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.get(cacheKey);
+    const nextCap = existing !== undefined ? Math.min(existing, cap) : cap;
+    if (
+      !OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.has(cacheKey) &&
+      OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.size >=
+        OpenAICompatibleAgentTurnProvider.MAX_CACHED_OUTPUT_CAPS
+    ) {
+      const oldestKey = OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.keys().next().value;
+      if (oldestKey !== undefined) {
+        OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.delete(oldestKey);
+      }
+    }
+    OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.set(cacheKey, nextCap);
+  }
 
   private async *streamChatCompletion(
     payload: ChatCompletionRequestPayload,
@@ -943,14 +1047,25 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       ? AbortSignal.any([idleTimeout.signal, logContext.signal])
       : idleTimeout.signal;
     const requestUrl = buildChatCompletionsUrl(this.config.baseUrl);
+    const capCacheKey = `${requestUrl}::${payload.model}`;
+    const cachedOutputCap = OpenAICompatibleAgentTurnProvider.modelOutputTokenCaps.get(capCacheKey);
+    const effectivePayload: ChatCompletionRequestPayload =
+      cachedOutputCap !== undefined
+        ? OpenAICompatibleAgentTurnProvider.clampPayloadOutputTokens(payload, cachedOutputCap)
+        : payload;
     const includeStreamOptions = !OpenAICompatibleAgentTurnProvider.endpointsWithoutStreamOptions.has(requestUrl);
-    const buildBody = (withStreamOptions: boolean) =>
+    const buildBody = (
+      currentPayload: ChatCompletionRequestPayload,
+      withStreamOptions: boolean
+    ) =>
       JSON.stringify({
-        ...payload,
+        ...currentPayload,
         stream: true,
         ...(withStreamOptions ? { stream_options: { include_usage: true } } : {})
       });
-    let requestBodyJson = buildBody(includeStreamOptions);
+    let currentPayload = effectivePayload;
+    let currentWithStreamOptions = includeStreamOptions;
+    let requestBodyJson = buildBody(currentPayload, currentWithStreamOptions);
     aggregation.transportRequestBodyJson = requestBodyJson;
     this.logTransportRequest({
       requestId,
@@ -962,45 +1077,102 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     });
     let response: Response;
     try {
-      response = await fetch(requestUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.config.apiKey}`
-        },
-        body: requestBodyJson,
-        signal
-      });
-      if (!response.ok && response.status === 400 && includeStreamOptions) {
+      const postRequest = (body: string) =>
+        fetch(requestUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.config.apiKey}`
+          },
+          body,
+          signal
+        });
+      response = await postRequest(requestBodyJson);
+      for (let fallbackAttempt = 0; !response.ok && response.status === 400 && fallbackAttempt < 3; fallbackAttempt += 1) {
         const errorText = await response.text();
-        if (/stream_options|include_usage|unknown|unrecognized/i.test(errorText)) {
+        if (currentWithStreamOptions && /stream_options|include_usage|unknown|unrecognized/i.test(errorText)) {
           OpenAICompatibleAgentTurnProvider.endpointsWithoutStreamOptions.add(requestUrl);
-          requestBodyJson = buildBody(false);
+          currentWithStreamOptions = false;
+          requestBodyJson = buildBody(currentPayload, currentWithStreamOptions);
           aggregation.transportRequestBodyJson = requestBodyJson;
-          response = await fetch(requestUrl, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${this.config.apiKey}`
-            },
-            body: requestBodyJson,
-            signal
+          this.logger?.info(
+            { requestId, requestUrl, model: currentPayload.model, fallbackAttempt: fallbackAttempt + 1 },
+            "Retrying OpenAI-compatible stream without stream_options after 400"
+          );
+          this.logTransportRequest({
+            requestId,
+            requestUrl,
+            requestBodyJson,
+            stream: true,
+            sessionId: logContext.sessionId,
+            purpose: logContext.purpose
           });
-        } else {
-          aggregation.transportResponseStatus = response.status;
-          aggregation.transportResponseBodyText = errorText;
-          let parsed: OpenAICompatibleChatCompletionResponse | null = null;
-          try {
-            parsed = JSON.parse(errorText) as OpenAICompatibleChatCompletionResponse;
-          } catch {
-            parsed = null;
-          }
-          throw createModelRequestError({
-            statusCode: response.status,
-            errorCode: parsed?.error?.code ?? parsed?.error?.type ?? null,
-            message: parsed?.error?.message || `Model request failed with status ${response.status}.`
-          });
+          response = await postRequest(requestBodyJson);
+          continue;
         }
+        const currentOutputLimit = Math.max(
+          currentPayload.max_tokens ?? 0,
+          currentPayload.max_completion_tokens ?? 0
+        );
+        const fallbackCap =
+          currentOutputLimit > 8_192 &&
+          !OpenAICompatibleAgentTurnProvider.isContextLengthErrorText(errorText) &&
+          /max_tokens|max_completion_tokens|output.*token|range of \[1,/i.test(errorText)
+            ? OpenAICompatibleAgentTurnProvider.resolveFallbackOutputTokenCap(errorText, currentOutputLimit)
+            : null;
+        if (fallbackCap !== null) {
+          OpenAICompatibleAgentTurnProvider.rememberModelOutputCap(capCacheKey, fallbackCap);
+          currentPayload = OpenAICompatibleAgentTurnProvider.clampPayloadOutputTokens(
+            currentPayload,
+            fallbackCap
+          );
+          requestBodyJson = buildBody(currentPayload, currentWithStreamOptions);
+          aggregation.transportRequestBodyJson = requestBodyJson;
+          this.logger?.info(
+            {
+              requestId,
+              requestUrl,
+              model: currentPayload.model,
+              previousOutputLimit: currentOutputLimit,
+              fallbackOutputCap: fallbackCap,
+              fallbackAttempt: fallbackAttempt + 1
+            },
+            "Retrying OpenAI-compatible stream with lowered output token cap after 400"
+          );
+          this.logTransportRequest({
+            requestId,
+            requestUrl,
+            requestBodyJson,
+            stream: true,
+            sessionId: logContext.sessionId,
+            purpose: logContext.purpose
+          });
+          response = await postRequest(requestBodyJson);
+          continue;
+        }
+
+        aggregation.transportResponseStatus = response.status;
+        aggregation.transportResponseBodyText = errorText;
+        this.logTransportResponse({
+          requestId,
+          requestUrl,
+          responseStatus: response.status,
+          responseBodyText: errorText,
+          stream: true,
+          sessionId: logContext.sessionId,
+          purpose: logContext.purpose
+        });
+        let parsed: OpenAICompatibleChatCompletionResponse | null = null;
+        try {
+          parsed = JSON.parse(errorText) as OpenAICompatibleChatCompletionResponse;
+        } catch {
+          parsed = null;
+        }
+        throw createModelRequestError({
+          statusCode: response.status,
+          errorCode: parsed?.error?.code ?? parsed?.error?.type ?? null,
+          message: parsed?.error?.message || `Model request failed with status ${response.status}.`
+        });
       }
     } catch (error) {
       idleTimeout.dispose();
@@ -1035,7 +1207,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     }
 
     if (!response.body) {
-      const fallbackAggregation = await this.createAggregationFromNonStream(payload, logContext);
+      const fallbackAggregation = await this.createAggregationFromNonStream(currentPayload, logContext);
       for (const block of fallbackAggregation.blocks) {
         aggregation.blocks.push({ ...block });
       }
