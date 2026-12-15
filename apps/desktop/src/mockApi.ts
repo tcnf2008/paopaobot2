@@ -220,6 +220,76 @@ export const createMockApi = (): DesktopApi => {
       characterCount: 19
     }),
     resolveToolApproval: async () => {},
+    getMcpServers: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    upsertMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    deleteMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    toggleMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    trustMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    authenticateMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    clearMcpServerAuth: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    reloadMcpServer: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    reloadAllMcpServers: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
+    importMcpServersJson: async () => ({
+      workspaceId: null,
+      workspaceRoot: null,
+      globalConfigPath: "~/.paopao/mcp-servers.json",
+      workspaceConfigPath: null,
+      servers: []
+    }),
     onRuntimeEvent: (listener) => {
       listeners.push(listener);
       return () => {

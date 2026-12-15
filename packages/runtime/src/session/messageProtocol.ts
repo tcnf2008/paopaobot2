@@ -16,8 +16,17 @@ import type {
 import {
   getToolCallId,
   getToolName,
+  isToolResultMessage,
   type TranscriptNormalizationIssue
 } from "./transcriptProtocol.ts";
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 
 const DEFAULT_TOOL_RESULT_CHAR_BUDGET = 10_000;
 const DEFAULT_TOOL_RESULT_PREVIEW_CHARS = 1_000;
@@ -425,7 +434,7 @@ function extractToolResultImages(
           : ext === ".gif"
             ? "image/gif"
             : "image/png");
-    const dataBase64 = fs.readFileSync(filePath).toString("base64");
+    const dataBase64 = readCachedImageBase64(filePath, stat);
     return [
       {
         type: "image",
@@ -459,9 +468,7 @@ export function normalizeTranscriptForModel(
   const normalized: QueryProtocolMessage[] = [];
   const seenToolUseIds = new Set<string>();
   const pendingToolUses = new Map<string, ToolUseMetadata>();
-  const toolMessages = messages.filter(
-    (message) => message.role === "tool" || message.kind === "tool_result" || message.kind === "error"
-  );
+  const toolMessages = messages.filter((message) => isToolResultMessage(message));
   const recentKeepCount = options?.recentToolResultCount ?? DEFAULT_RECENT_TOOL_RESULT_COUNT;
   const stepSize = Math.max(1, Math.floor(options?.collapseStepSize ?? 1));
   const rawMicrocompactCutoff = Math.max(0, toolMessages.length - recentKeepCount);
@@ -488,7 +495,11 @@ export function normalizeTranscriptForModel(
       : []
   );
 
-  const allUserMessages = messages.filter((message) => message.role === "user");
+  // 仅统计真实用户输入轮次，排除以 role="user" 落盘的 tool_result / 工具 error 消息，
+  // 确保当前轮次的长工具调用链不会误把用户刚上传的截图当成历史轮次丢弃。
+  const allUserMessages = messages.filter(
+    (message) => message.role === "user" && !isToolResultMessage(message)
+  );
   const latestUserMessage = allUserMessages[allUserMessages.length - 1];
 
   const userMessagesWithImages = allUserMessages.filter(
@@ -556,12 +567,11 @@ export function normalizeTranscriptForModel(
           arguments: JSON.stringify(getTranscriptToolInput(message) ?? {})
         }
       };
-      // 同一轮多工具调用在 transcript 中会连续落盘为多条 assistant(tool_use) 消息；
-      // OpenAI 兼容协议要求相邻的 tool_calls 合并在单条 assistant 消息内，
-      // 紧随其后才是对应的多条 role="tool" 响应，避免触发 400 协议校验错误。
+      // 同一轮多工具调用（或前导 assistant 文本 + tool_use）在 transcript 中可能连续落盘为多条 assistant 消息；
+      // 合并到单条 assistant(tool_calls) 消息内，确保 thinking_blocks 保留且紧随其后是对应的 tool 响应，避免触发 400。
       const previous = normalized[normalized.length - 1];
-      if (previous && previous.role === "assistant" && Array.isArray(previous.tool_calls)) {
-        previous.tool_calls.push(nextToolCall);
+      if (previous && previous.role === "assistant") {
+        previous.tool_calls = [...(previous.tool_calls ?? []), nextToolCall];
         if (narration) {
           previous.content = previous.content ? `${previous.content}\n${narration}` : narration;
         }
@@ -580,7 +590,7 @@ export function normalizeTranscriptForModel(
       continue;
     }
 
-    if (message.role === "tool" || message.kind === "tool_result" || message.kind === "error") {
+    if (isToolResultMessage(message)) {
       const toolCallId = getToolCallId(message);
       const pendingToolUse = toolCallId ? pendingToolUses.get(toolCallId) : null;
       if (!toolCallId || !pendingToolUse) {
@@ -600,13 +610,16 @@ export function normalizeTranscriptForModel(
       if (isEligibleForCollapse) {
         collapsedToolCalls += 1;
         const targetHint = buildTargetHint(pendingToolUse);
+        const artifactPath = readArtifactPath(message);
         const preview = truncateText(getTranscriptToolResultText(message), 240);
         const isError =
           message.kind === "error" ||
           Boolean(getTranscriptMessageMetadata(message)?.is_error) ||
           Boolean(getTranscriptMessageMetadata(message)?.recovered);
         const status = isError ? "failed" : "completed";
-        content = `<collapsed_tool_call tool="${pendingToolUse.toolName ?? "tool"}" ${targetHint ? `hint="${targetHint}" ` : ""}status="${status}">${preview}</collapsed_tool_call>`;
+        const safeHintAttr = targetHint ? `hint="${escapeXmlAttr(targetHint)}" ` : "";
+        const artifactAttr = artifactPath ? ` artifact="${escapeXmlAttr(artifactPath)}"` : "";
+        content = `<collapsed_tool_call tool="${escapeXmlAttr(pendingToolUse.toolName ?? "tool")}" ${safeHintAttr}status="${status}"${artifactAttr}>${preview}</collapsed_tool_call>`;
       } else if (shouldCompact) {
         compactedToolResults += 1;
         content = compactToolResultContent(message, pendingToolUse, DEFAULT_TOOL_RESULT_PREVIEW_CHARS);
@@ -630,18 +643,41 @@ export function normalizeTranscriptForModel(
 
     if (message.role === "assistant") {
       const thinkingBlocks = extractProtocolThinkingBlocks(message);
+      const assistantText = sanitizeAssistantTextForDisplay(
+        mergeTextWithAttachmentSummary(getTranscriptMessageText(message) || null, message),
+        false
+      );
+      const previous = normalized[normalized.length - 1];
+      // 若当前仍有未闭合的 pendingToolUses 且前一条为 assistant(tool_calls)，将穿插的 assistant 文本合并进去，
+      // 防止在 assistant(tool_calls) 与后续 tool 响应之间插入孤立 assistant 消息破坏协议配对。
+      if (
+        pendingToolUses.size > 0 &&
+        previous &&
+        previous.role === "assistant" &&
+        Array.isArray(previous.tool_calls) &&
+        previous.tool_calls.length > 0
+      ) {
+        if (assistantText) {
+          previous.content = previous.content ? `${previous.content}\n${assistantText}` : assistantText;
+        }
+        if (thinkingBlocks?.length) {
+          previous.thinking_blocks = [...(previous.thinking_blocks ?? []), ...thinkingBlocks];
+        }
+        continue;
+      }
       normalized.push({
         role: "assistant",
-        content: sanitizeAssistantTextForDisplay(
-          mergeTextWithAttachmentSummary(getTranscriptMessageText(message) || null, message),
-          false
-        ),
+        content: assistantText,
         ...(thinkingBlocks ? { thinking_blocks: thinkingBlocks } : {})
       });
       continue;
     }
 
     if (message.role === "system") {
+      // 压缩落盘的 summary 展示型标记不注入模型对话（正式压缩上下文已由 buildCompactionPrelude 统一注入）
+      if (message.kind === "summary") {
+        continue;
+      }
       normalized.push({
         role: "system",
         content: mergeTextWithAttachmentSummary(getTranscriptMessageText(message), message)

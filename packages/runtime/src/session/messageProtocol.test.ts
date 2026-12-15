@@ -698,3 +698,198 @@ test("normalizeTranscriptForModel advances collapse boundary in cache-friendly s
   assert.equal(at17.collapsedToolCalls, 0);
   assert.equal(at18.collapsedToolCalls, 6);
 });
+
+test("normalizeTranscriptForModel filters system summary markers and preserves artifact path in collapsed tool results", () => {
+  const messages: TranscriptMessageSnapshot[] = [
+    {
+      id: "msg_sys_summary",
+      sessionId: "s_1",
+      sequenceNo: 1,
+      role: "system",
+      kind: "summary",
+      contentText: "已为模型上下文 compact transcript。",
+      createdAt: "2026-04-15T00:00:00.000Z"
+    },
+    {
+      id: "msg_u1",
+      sessionId: "s_1",
+      sequenceNo: 2,
+      role: "user",
+      kind: "text",
+      contentText: "check file",
+      createdAt: "2026-04-15T00:00:01.000Z"
+    },
+    {
+      id: "msg_use_1",
+      sessionId: "s_1",
+      sequenceNo: 3,
+      role: "assistant",
+      kind: "tool_use",
+      content: [{ type: "tool_use", id: "call_1", name: "Read", input: { file_path: "/repo/a.ts" } }],
+      contentText: "",
+      createdAt: "2026-04-15T00:00:02.000Z"
+    },
+    {
+      id: "msg_res_1",
+      sessionId: "s_1",
+      sequenceNo: 4,
+      role: "user",
+      kind: "tool_result",
+      content: [{ type: "tool_result", tool_use_id: "call_1", tool_name: "Read", content: "const a = 1;" }],
+      contentText: "const a = 1;",
+      metadata: {
+        toolCallId: "call_1",
+        toolName: "Read",
+        artifact: { path: "/tmp/artifacts/read_1.txt" }
+      },
+      createdAt: "2026-04-15T00:00:03.000Z"
+    },
+    {
+      id: "msg_use_2",
+      sessionId: "s_1",
+      sequenceNo: 5,
+      role: "assistant",
+      kind: "tool_use",
+      content: [{ type: "tool_use", id: "call_2", name: "Read", input: { file_path: "/repo/b.ts" } }],
+      contentText: "",
+      createdAt: "2026-04-15T00:00:04.000Z"
+    },
+    {
+      id: "msg_res_2",
+      sessionId: "s_1",
+      sequenceNo: 6,
+      role: "user",
+      kind: "tool_result",
+      content: [{ type: "tool_result", tool_use_id: "call_2", tool_name: "Read", content: "const b = 2;" }],
+      contentText: "const b = 2;",
+      createdAt: "2026-04-15T00:00:05.000Z"
+    }
+  ];
+
+  const normalized = normalizeTranscriptForModel(messages, {
+    collapseContext: true,
+    collapseThresholdToolCalls: 1
+  });
+
+  // system/summary 不应进入模型消息
+  assert.equal(normalized.messages.some((m) => m.role === "system"), false);
+  const firstToolMsg = normalized.messages.find((m) => m.role === "tool" && m.tool_call_id === "call_1");
+  assert.ok(firstToolMsg && firstToolMsg.role === "tool");
+  assert.match(firstToolMsg.content, /artifact="\/tmp\/artifacts\/read_1\.txt"/);
+});
+
+test("normalizeTranscriptForModel preserves latest user image across role=user tool_results and merges interleaved assistant text", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-msg-proto-"));
+  const imagePath = path.join(tempDir, "shot.png");
+  fs.writeFileSync(imagePath, Buffer.from("89504e470d0a1a0a", "hex"));
+
+  try {
+    const messages: TranscriptMessageSnapshot[] = [
+      {
+        id: "u_1",
+        sessionId: "s_1",
+        sequenceNo: 1,
+        role: "user",
+        kind: "text",
+        contentText: "请看这张截图",
+        attachments: [
+          {
+            assetId: "att_1",
+            workspaceId: "ws_1",
+            sessionId: "s_1",
+            name: "shot.png",
+            originalName: "shot.png",
+            attachmentType: "local_file",
+            attachmentUri: imagePath,
+            mimeType: "image/png",
+            extension: "png",
+            sizeBytes: 8,
+            sha256: null,
+            source: "user_upload",
+            previewKind: "image",
+            storagePath: imagePath,
+            textPreview: null,
+            createdAt: "2026-04-15T00:00:00.000Z"
+          }
+        ],
+        createdAt: "2026-04-15T00:00:00.000Z"
+      },
+      {
+        id: "a_use_1",
+        sessionId: "s_1",
+        sequenceNo: 2,
+        role: "assistant",
+        kind: "tool_use",
+        content: [{ type: "tool_use", id: "c1", name: "Read", input: { file_path: "/a.ts" } }],
+        contentText: "",
+        createdAt: "2026-04-15T00:00:01.000Z"
+      },
+      {
+        id: "a_mid_text",
+        sessionId: "s_1",
+        sequenceNo: 3,
+        role: "assistant",
+        kind: "text",
+        contentText: "继续读取下一个文件",
+        createdAt: "2026-04-15T00:00:02.000Z"
+      },
+      {
+        id: "a_use_2",
+        sessionId: "s_1",
+        sequenceNo: 4,
+        role: "assistant",
+        kind: "tool_use",
+        content: [{ type: "tool_use", id: "c2", name: "Read", input: { file_path: "/b.ts" } }],
+        contentText: "",
+        createdAt: "2026-04-15T00:00:03.000Z"
+      },
+      {
+        id: "tr_1",
+        sessionId: "s_1",
+        sequenceNo: 5,
+        role: "user",
+        kind: "tool_result",
+        content: [{ type: "tool_result", tool_use_id: "c1", tool_name: "Read", content: "A" }],
+        contentText: "A",
+        createdAt: "2026-04-15T00:00:04.000Z"
+      },
+      {
+        id: "tr_2",
+        sessionId: "s_1",
+        sequenceNo: 6,
+        role: "user",
+        kind: "tool_result",
+        content: [{ type: "tool_result", tool_use_id: "c2", tool_name: "Read", content: "B" }],
+        contentText: "B",
+        createdAt: "2026-04-15T00:00:05.000Z"
+      },
+      {
+        id: "a_err",
+        sessionId: "s_1",
+        sequenceNo: 7,
+        role: "assistant",
+        kind: "error",
+        contentText: "Non-tool runtime warning",
+        createdAt: "2026-04-15T00:00:06.000Z"
+      }
+    ];
+
+    const normalized = normalizeTranscriptForModel(messages, { maxRecentImageUserTurns: 2 });
+    // 用户图片在 2 条 role=user tool_result 之后仍应保留为 image block
+    const userMsg = normalized.messages[0];
+    assert.equal(userMsg?.role, "user");
+    assert.ok(Array.isArray(userMsg.content) && userMsg.content.some((p) => p.type === "image"));
+
+    // tool_use 之间夹杂的 assistant 文本应合并入同一条 assistant(tool_calls)，保证紧跟 tool 响应
+    const assistantCallMsg = normalized.messages[1];
+    assert.equal(assistantCallMsg?.role, "assistant");
+    assert.equal(assistantCallMsg.tool_calls?.length, 2);
+    assert.equal(normalized.messages[2]?.role, "tool");
+    assert.equal(normalized.messages[3]?.role, "tool");
+
+    // 非工具的 assistant/error 不应被误计为 orphan tool result
+    assert.equal(normalized.droppedOrphanToolResults, 0);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

@@ -36,6 +36,10 @@ import type {
   ImportSkillInput,
   ListAutomationsInput,
   ListWorkspaceDirectoryInput,
+  ImportMcpServersJsonInput,
+  McpServerActionInput,
+  ToggleMcpServerInput,
+  UpsertMcpServerInput,
   OpenAttachmentInput,
   OpenWorkspaceInFinderInput,
   ReloadSkillsInput,
@@ -154,13 +158,48 @@ function registerWindowLogging(window: BrowserWindow): void {
   });
 }
 
+const SENSITIVE_LOG_KEYS = new Set([
+  "headers",
+  "env",
+  "rawjson",
+  "authorization",
+  "apikey",
+  "token",
+  "accesstoken",
+  "refreshtoken",
+  "secret",
+  "clientsecret",
+  "password"
+]);
+
+function sanitizeLogValue(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (depth > 4) {
+    return "[TRUNCATED]";
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 10).map((item) => sanitizeLogValue(item, depth + 1));
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_LOG_KEYS.has(key.toLowerCase())) {
+      result[key] = "[REDACTED]";
+    } else {
+      result[key] = sanitizeLogValue(item, depth + 1);
+    }
+  }
+  return result;
+}
+
 function handleIpc<Args extends unknown[], Result>(
   channel: string,
   handler: (...args: Args) => Promise<Result> | Result
 ): void {
   ipcMain.handle(channel, async (_event, ...args: Args) => {
     try {
-      logger.debug({ channel, args }, "IPC request received");
+      logger.debug({ channel, args: sanitizeLogValue(args) }, "IPC request received");
       return await handler(...args);
     } catch (error) {
       logger.error({ channel, err: error }, "IPC request failed");
@@ -392,6 +431,12 @@ app.whenReady().then(async () => {
         if (resolved === "~" || resolved.startsWith(`~${path.sep}`) || resolved.startsWith("~/")) {
           resolved = path.join(os.homedir(), resolved.slice(1).replace(/^[/\\]/, ""));
         }
+        resolved = path.resolve(resolved);
+        // 若用户点击打开尚未创建的 mcp-servers.json，先初始化空配置文件再打开
+        if (!fs.existsSync(resolved) && path.basename(resolved) === "mcp-servers.json" && path.basename(path.dirname(resolved)) === ".paopao") {
+          fs.mkdirSync(path.dirname(resolved), { recursive: true });
+          fs.writeFileSync(resolved, '{\n  "mcpServers": {}\n}\n', { encoding: "utf8", mode: 0o600 });
+        }
         if (fs.existsSync(resolved)) {
           await shell.openPath(resolved);
         }
@@ -553,6 +598,51 @@ app.whenReady().then(async () => {
       ...input,
       destinationPath
     });
+  });
+
+  handleIpc("paopao:mcp-servers-get", (workspaceId?: string | null) => {
+    return runtime.getMcpServersForApp(workspaceId);
+  });
+
+  handleIpc("paopao:mcp-server-upsert", (input: UpsertMcpServerInput) => {
+    return runtime.upsertMcpServerForApp(input);
+  });
+
+  handleIpc("paopao:mcp-server-delete", (input: McpServerActionInput) => {
+    return runtime.deleteMcpServerForApp(input);
+  });
+
+  handleIpc("paopao:mcp-server-toggle", (input: ToggleMcpServerInput) => {
+    return runtime.toggleMcpServerForApp(input);
+  });
+
+  handleIpc("paopao:mcp-server-trust", (input: McpServerActionInput) => {
+    return runtime.trustMcpServerForApp(input);
+  });
+
+  handleIpc("paopao:mcp-server-authenticate", (input: McpServerActionInput) => {
+    return runtime.authenticateMcpServerForApp({
+      ...input,
+      openBrowser: async (authUrl) => {
+        await shell.openExternal(authUrl);
+      }
+    });
+  });
+
+  handleIpc("paopao:mcp-server-clear-auth", (input: McpServerActionInput) => {
+    return runtime.clearMcpServerAuthForApp(input);
+  });
+
+  handleIpc("paopao:mcp-server-reload", (input: McpServerActionInput) => {
+    return runtime.reloadMcpServerForApp(input);
+  });
+
+  handleIpc("paopao:mcp-servers-reload-all", (workspaceId?: string | null) => {
+    return runtime.reloadAllMcpServersForApp(workspaceId);
+  });
+
+  handleIpc("paopao:mcp-servers-import-json", (input: ImportMcpServersJsonInput) => {
+    return runtime.importMcpServersJsonForApp(input);
   });
 
   protocol.handle("paopao-attachment", async (request) => {

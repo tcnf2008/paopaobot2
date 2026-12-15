@@ -41,11 +41,26 @@ export const DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS = 12_000;
 export const DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS = 1_500;
 export const DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS = 500;
 
-// 针对代码阅读 Read 工具的分级放宽预算：20,000 tokens 或 55,000 字符（包容 ReadTool 内部 50,000 字符加告警后缀）
+// 针对代码阅读 Read / BrowserInspect 工具的分级放宽预算：20,000 tokens 或 55,000 字符（包容 ReadTool 内部 50,000 字符加告警后缀）
 export const READ_TOOL_BUDGET_MAX_TOKENS = 20_000;
 export const READ_TOOL_BUDGET_MAX_CHARS = 55_000;
 export const READ_TOOL_BUDGET_HEAD_CHARS = 25_000;
 export const READ_TOOL_BUDGET_TAIL_CHARS = 5_000;
+
+// 针对知识密集型工具（Subagent/SkillLoad/WebFetch/WebSearch/Grep）的放宽预算，
+// 避免中文场景（0.75 tokens/char）下 4,000 字即触发默认 3,000 tokens 截断导致核心信息被腰斩
+export const RICH_CONTENT_TOOL_BUDGET_MAX_TOKENS = 10_000;
+export const RICH_CONTENT_TOOL_BUDGET_MAX_CHARS = 32_000;
+export const RICH_CONTENT_TOOL_BUDGET_HEAD_CHARS = 12_000;
+export const RICH_CONTENT_TOOL_BUDGET_TAIL_CHARS = 3_000;
+
+const RICH_CONTENT_TOOL_NAMES = new Set([
+  "Subagent",
+  "SkillLoad",
+  "WebFetch",
+  "WebSearch",
+  "Grep"
+]);
 
 // 针对命令行 Bash 输出的专用预算配置：在编译报错、单元测试场景中，错误堆栈与断言失败几乎全部集中在末尾，因此给予尾部更大的保留配比（Tail 4,000 字符）
 export const BASH_TOOL_RESULT_BUDGET_MAX_TOKENS = 4_000;
@@ -156,15 +171,44 @@ export function applyToolResultBudget(input: {
   tailChars?: number;
 }): ToolResultBudgetOutcome {
   const isHighCapacityTool = input.toolName === "Read" || input.toolName === "BrowserInspect";
+  const isRichContentTool = RICH_CONTENT_TOOL_NAMES.has(input.toolName);
   const isBashTool = input.toolName === "Bash";
   const maxTokens =
-    input.maxTokens ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_TOKENS : isBashTool ? BASH_TOOL_RESULT_BUDGET_MAX_TOKENS : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
+    input.maxTokens ??
+    (isHighCapacityTool
+      ? READ_TOOL_BUDGET_MAX_TOKENS
+      : isRichContentTool
+        ? RICH_CONTENT_TOOL_BUDGET_MAX_TOKENS
+        : isBashTool
+          ? BASH_TOOL_RESULT_BUDGET_MAX_TOKENS
+          : DEFAULT_TOOL_RESULT_BUDGET_MAX_TOKENS);
   const maxChars =
-    input.maxChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_MAX_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_MAX_CHARS : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
+    input.maxChars ??
+    (isHighCapacityTool
+      ? READ_TOOL_BUDGET_MAX_CHARS
+      : isRichContentTool
+        ? RICH_CONTENT_TOOL_BUDGET_MAX_CHARS
+        : isBashTool
+          ? BASH_TOOL_RESULT_BUDGET_MAX_CHARS
+          : DEFAULT_TOOL_RESULT_BUDGET_MAX_CHARS);
   const headChars =
-    input.headChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_HEAD_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_HEAD_CHARS : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
+    input.headChars ??
+    (isHighCapacityTool
+      ? READ_TOOL_BUDGET_HEAD_CHARS
+      : isRichContentTool
+        ? RICH_CONTENT_TOOL_BUDGET_HEAD_CHARS
+        : isBashTool
+          ? BASH_TOOL_RESULT_BUDGET_HEAD_CHARS
+          : DEFAULT_TOOL_RESULT_BUDGET_HEAD_CHARS);
   const tailChars =
-    input.tailChars ?? (isHighCapacityTool ? READ_TOOL_BUDGET_TAIL_CHARS : isBashTool ? BASH_TOOL_RESULT_BUDGET_TAIL_CHARS : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
+    input.tailChars ??
+    (isHighCapacityTool
+      ? READ_TOOL_BUDGET_TAIL_CHARS
+      : isRichContentTool
+        ? RICH_CONTENT_TOOL_BUDGET_TAIL_CHARS
+        : isBashTool
+          ? BASH_TOOL_RESULT_BUDGET_TAIL_CHARS
+          : DEFAULT_TOOL_RESULT_BUDGET_TAIL_CHARS);
   const originalChars = input.rawOutputText.length;
   const estimatedTokens = estimateTextTokens(input.rawOutputText);
 
@@ -1089,8 +1133,11 @@ export class ToolExecutionPipeline {
 
       let result: Awaited<ReturnType<typeof executeToolPlan>>;
       try {
+        const toolPromise = executeToolPlan(execution.plan, executionContext);
+        // 防止超时或取消先返回后，后台仍在运行的工具延迟 reject 触发 unhandledRejection
+        toolPromise.catch(() => {});
         result = await Promise.race([
-          executeToolPlan(execution.plan, executionContext),
+          toolPromise,
           abortOrTimeoutPromise
         ]);
       } finally {

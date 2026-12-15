@@ -223,8 +223,8 @@ test("sanitizeAnthropicJsonForLog sanitizes base64 image data in transport JSON 
   assert.ok(sanitizedFormatted.includes('[omitted]'));
 });
 
-test("applyAnthropicThinkingPayload clamps budget_tokens below max_tokens and supports adaptive effort", () => {
-  const clamped = applyAnthropicThinkingPayload(
+test("applyAnthropicThinkingPayload raises max_tokens to preserve full thinking budget plus output reserve", () => {
+  const raised = applyAnthropicThinkingPayload(
     {
       model: "claude-sonnet-4-5",
       max_tokens: 8_192,
@@ -241,7 +241,8 @@ test("applyAnthropicThinkingPayload clamps budget_tokens below max_tokens and su
       thinkingEffort: "high"
     }
   );
-  assert.deepEqual(clamped.thinking, { type: "enabled", budget_tokens: 7_168 });
+  assert.deepEqual(raised.thinking, { type: "enabled", budget_tokens: 24_576 });
+  assert.equal(raised.max_tokens, 24_576 + 4_096);
 
   const adaptive = applyAnthropicThinkingPayload(
     {
@@ -262,6 +263,51 @@ test("applyAnthropicThinkingPayload clamps budget_tokens below max_tokens and su
   );
   assert.deepEqual(adaptive.thinking, { type: "adaptive" });
   assert.deepEqual(adaptive.output_config, { effort: "max" });
+
+  // 显式配置了模型上限（如 16384）时，不应突破该上限，而是反向裁剪思考预算
+  const capped = applyAnthropicThinkingPayload(
+    {
+      model: "claude-sonnet-4-5",
+      max_tokens: 16_384,
+      messages: [{ role: "user", content: [{ type: "text", text: "solve" }] }]
+    },
+    {
+      model: "claude-sonnet-4-5",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(capped.max_tokens, 16_384);
+  assert.deepEqual(capped.thinking, { type: "enabled", budget_tokens: 16_384 - 4_096 });
+
+  // 若当前工具循环中已有不含 thinking block 的 assistant 消息，必须跳过开启 thinking 避免 Anthropic 400
+  const skippedForProtocolSafety = applyAnthropicThinkingPayload(
+    {
+      model: "claude-sonnet-4-5",
+      max_tokens: 8_192,
+      messages: [
+        { role: "user", content: [{ type: "text", text: "read a.ts" }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }
+      ]
+    },
+    {
+      model: "claude-sonnet-4-5",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(skippedForProtocolSafety.thinking, undefined);
 });
 
 test("toAnthropicMessages preserves signed thinking_blocks ahead of assistant text and tool_use", () => {
@@ -440,4 +486,67 @@ test("AnthropicAgentTurnProvider classifies 400 context overflow as non-retryabl
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("applyAnthropicThinkingPayload raises adaptive max_tokens, caps opus-4-1 at 32K, and respects explicit smaller max_tokens", () => {
+  const adaptiveHigh = applyAnthropicThinkingPayload(
+    {
+      model: "claude-opus-4-6",
+      max_tokens: 8_192,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }]
+    },
+    {
+      model: "claude-opus-4-6",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_adaptive",
+        supportedEfforts: ["low", "medium", "high", "max"],
+        defaultEffort: "medium"
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(adaptiveHigh.max_tokens, 16_384);
+  assert.deepEqual(adaptiveHigh.thinking, { type: "adaptive" });
+
+  const opus41Max = applyAnthropicThinkingPayload(
+    {
+      model: "claude-opus-4-1-20250805",
+      max_tokens: 8_192,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }]
+    },
+    {
+      model: "claude-opus-4-1-20250805",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["low", "medium", "high", "max"],
+        defaultEffort: "medium",
+        budgetTokens: { max: 48_000 }
+      },
+      thinkingEffort: "max"
+    }
+  );
+  assert.equal(opus41Max.max_tokens, 32_000);
+  assert.deepEqual(opus41Max.thinking, { type: "enabled", budget_tokens: 27_904 });
+
+  const explicitSmall = applyAnthropicThinkingPayload(
+    {
+      model: "claude-sonnet-4-5",
+      max_tokens: 4_096,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }]
+    },
+    {
+      model: "claude-sonnet-4-5",
+      thinkingConfig: {
+        enabled: true,
+        protocol: "anthropic_budget",
+        supportedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        budgetTokens: { high: 16_000 }
+      },
+      thinkingEffort: "high"
+    }
+  );
+  assert.equal(explicitSmall.max_tokens, 4_096);
 });

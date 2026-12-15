@@ -353,3 +353,33 @@ test("applyTurnAggregateBudget respects CJK token density and water-filling quot
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("applyToolResultBudget gives rich-content tools (Subagent/SkillLoad/WebFetch/Grep) expanded budget for CJK outputs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rich-budget-test-"));
+  const storageLayout = new StorageLayout({
+    dataRoot: tmpDir,
+    skillsRoot: path.join(tmpDir, "skills"),
+    workspaceIdFromRoot: () => "ws_test"
+  });
+  let idCounter = 0;
+  const artifactStore = new ArtifactStore({
+    createId: (prefix) => `${prefix}_${++idCounter}`,
+    storageLayout
+  });
+
+  // 6,000 个中文字符约 4,500 tokens（超过默认 3,000 tokens 但在 10,000 tokens 放宽预算内）
+  const cjkReport = "子代理调研报告结论：".repeat(600);
+  for (const toolName of ["Subagent", "SkillLoad", "WebFetch", "Grep", "WebSearch"]) {
+    const outcome = applyToolResultBudget({
+      rawOutputText: cjkReport,
+      toolName,
+      artifactStore,
+      workspaceRoot: tmpDir,
+      sessionId: "s_rich"
+    });
+    assert.equal(outcome.isBudgetTruncated, false, `${toolName} should not truncate 6000 CJK chars`);
+    assert.equal(outcome.outputText, cjkReport);
+  }
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

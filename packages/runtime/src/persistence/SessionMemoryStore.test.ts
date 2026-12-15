@@ -54,3 +54,35 @@ test("SessionMemoryStore.truncateMemory cleans up stale memory file on sequence 
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("SessionMemoryStore persists and reads source marker (llm vs fallback)", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "session-memory-source-test-"));
+  try {
+    const storageLayout = new StorageLayout({
+      dataRoot: tempDir,
+      workspaceIdFromRoot: (root) => path.basename(root)
+    });
+    const store = new SessionMemoryStore({
+      nowIso: () => "2026-11-24T16:00:00.000Z",
+      storageLayout
+    });
+    const workspaceRoot = path.join(tempDir, "ws");
+    store.writeMemory(workspaceRoot, {
+      sessionId: "s_fallback",
+      upToSequenceNo: 8,
+      content: "# Current State\nFallback",
+      source: "fallback"
+    });
+    assert.equal(store.readMemory(workspaceRoot, "s_fallback")?.source, "fallback");
+
+    store.writeMemory(workspaceRoot, {
+      sessionId: "s_fallback",
+      upToSequenceNo: 12,
+      content: "# Current State\nLLM summary",
+      source: "llm"
+    });
+    assert.equal(store.readMemory(workspaceRoot, "s_fallback")?.source, "llm");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

@@ -8,6 +8,7 @@ export type McpServerStdioConfig = {
   cwd?: string;
   enabled?: boolean;
   autoApprove?: boolean;
+  trusted?: boolean;
   timeoutMs?: number;
 };
 

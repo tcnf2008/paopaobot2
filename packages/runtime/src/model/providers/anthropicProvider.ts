@@ -211,7 +211,7 @@ export function readAnthropicAgentTurnConfig(
     baseUrl: normalizeAnthropicBaseUrl(baseUrl),
     apiKey,
     model,
-    timeoutMs: Number.isFinite(timeoutValue) ? timeoutValue : 60_000,
+    timeoutMs: Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 60_000,
     maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192,
     enablePromptCaching,
     thinkingConfig: overrides.thinkingConfig,
@@ -281,17 +281,21 @@ export function toAnthropicMessages(
 
     if (message.role === "user") {
       if (typeof message.content === "string") {
-        pushContent("user", {
-          type: "text",
-          text: message.content
-        });
+        if (message.content.trim().length > 0) {
+          pushContent("user", {
+            type: "text",
+            text: message.content
+          });
+        }
       } else if (Array.isArray(message.content)) {
         for (const part of message.content) {
           if (part.type === "text") {
-            pushContent("user", {
-              type: "text",
-              text: part.text
-            });
+            if (part.text.trim().length > 0) {
+              pushContent("user", {
+                type: "text",
+                text: part.text
+              });
+            }
           } else if (part.type === "image") {
             pushContent("user", {
               type: "image",
@@ -333,7 +337,10 @@ export function toAnthropicMessages(
       for (const toolCall of message.tool_calls ?? []) {
         let parsedInput: Record<string, unknown> = {};
         try {
-          parsedInput = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+          const parsed = JSON.parse(toolCall.function.arguments) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            parsedInput = parsed as Record<string, unknown>;
+          }
         } catch {
           parsedInput = {};
         }
@@ -454,6 +461,65 @@ function extractThinkingTurnBlocks(
   return blocks;
 }
 
+function hasUnsignedAssistantInCurrentToolLoop(messages: AnthropicMessage[]): boolean {
+  // 找到最后一条真实用户输入（非 tool_result）的位置；其后的所有 assistant 消息在开启 thinking 时
+  // 必须以 thinking / redacted_thinking 开头，否则 Anthropic API 会返回 HTTP 400。
+  let lastRealUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "user" && !msg.content.some((block) => block.type === "tool_result")) {
+      lastRealUserIndex = i;
+      break;
+    }
+  }
+  for (let i = Math.max(0, lastRealUserIndex + 1); i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant") {
+      continue;
+    }
+    const firstBlock = msg.content[0];
+    if (!firstBlock || (firstBlock.type !== "thinking" && firstBlock.type !== "redacted_thinking")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveAnthropicMaxOutputCap(model: string, configuredMaxTokens: number): number {
+  const normalizedModel = model.trim();
+  const modelCeiling = /claude-opus-4(?:-(?:0|1)(?:-\d{8})?|-20250514)?$|claude-3-7/i.test(normalizedModel)
+    ? 32_000
+    : 64_000;
+  // 若用户显式配置了非默认（8192）的 maxOutputTokens，尊重用户配置且不超过模型安全上界；
+  // 若为默认值 8192，则允许按模型族安全上界（Opus 4 / 4.1 / Claude 3.7 为 32K，Sonnet 4+ 等为 64K）自动抬高。
+  if (configuredMaxTokens !== 8_192) {
+    return Math.min(modelCeiling, configuredMaxTokens);
+  }
+  return modelCeiling;
+}
+
+function mapAnthropicStreamErrorStatusCode(errorType: string | null | undefined): number | null {
+  switch (errorType) {
+    case "invalid_request_error":
+    case "request_too_large":
+      return 400;
+    case "authentication_error":
+      return 401;
+    case "permission_error":
+      return 403;
+    case "not_found_error":
+      return 404;
+    case "rate_limit_error":
+      return 429;
+    case "api_error":
+      return 500;
+    case "overloaded_error":
+      return 529;
+    default:
+      return null;
+  }
+}
+
 export function applyAnthropicThinkingPayload(
   payload: AnthropicMessagesRequest,
   config: Pick<AnthropicAgentTurnConfig, "model" | "thinkingConfig" | "thinkingEffort">,
@@ -464,12 +530,33 @@ export function applyAnthropicThinkingPayload(
     return payload;
   }
 
+  if (hasUnsignedAssistantInCurrentToolLoop(payload.messages)) {
+    logger?.warn(
+      { model: config.model, effort },
+      "Skipping Anthropic extended thinking because current tool loop contains assistant message without thinking block"
+    );
+    return payload;
+  }
+
   const nextPayload: AnthropicMessagesRequest = { ...payload };
   const rawProtocol = config.thinkingConfig.protocol;
   const effectiveProtocol =
     rawProtocol === "anthropic_adaptive" ? "anthropic_adaptive" : "anthropic_budget";
+  const maxTokens = nextPayload.max_tokens;
+  const effectiveCap = resolveAnthropicMaxOutputCap(config.model, maxTokens);
 
   if (effectiveProtocol === "anthropic_adaptive") {
+    const adaptiveMinTarget =
+      effort === "max"
+        ? 32_768
+        : effort === "high"
+          ? 16_384
+          : effort === "medium"
+            ? 12_288
+            : nextPayload.max_tokens;
+    if (nextPayload.max_tokens < adaptiveMinTarget) {
+      nextPayload.max_tokens = Math.min(effectiveCap, adaptiveMinTarget);
+    }
     nextPayload.thinking = { type: "adaptive" };
     nextPayload.output_config = {
       effort: effort === "minimal" ? "low" : effort
@@ -477,7 +564,6 @@ export function applyAnthropicThinkingPayload(
     return nextPayload;
   }
 
-  const maxTokens = nextPayload.max_tokens;
   if (maxTokens <= 1_024) {
     logger?.warn(
       { model: config.model, maxTokens, effort },
@@ -486,12 +572,14 @@ export function applyAnthropicThinkingPayload(
     return nextPayload;
   }
 
-  const rawBudget = resolveThinkingBudgetTokens(config.thinkingConfig, effort) ?? 4_096;
-  const clampedBudget = Math.max(1_024, Math.min(rawBudget, maxTokens - 1_024));
-  // 保证输出正文与 tool_use JSON 至少保留 4096 tokens，避免高思考预算挤压正文输出导致截断
+  // 保证输出正文与 tool_use JSON 至少保留 4096 tokens；先按目标思考档位确定 budget_tokens，
+  // 再在模型安全上界内同步抬高 max_tokens，避免被默认 8192 截死 high/max 思考预算或超出模型上限
   const minOutputReserve = 4_096;
+  const rawBudget = resolveThinkingBudgetTokens(config.thinkingConfig, effort) ?? 4_096;
+  const maxThinkingBudget = Math.max(1_024, effectiveCap - minOutputReserve);
+  const clampedBudget = Math.max(1_024, Math.min(rawBudget, maxThinkingBudget));
   if (nextPayload.max_tokens < clampedBudget + minOutputReserve) {
-    nextPayload.max_tokens = Math.min(64_000, clampedBudget + minOutputReserve);
+    nextPayload.max_tokens = Math.min(effectiveCap, clampedBudget + minOutputReserve);
   }
   nextPayload.thinking = {
     type: "enabled",
@@ -769,6 +857,8 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       ? AbortSignal.any([idleTimeout.signal, input.signal])
       : idleTimeout.signal;
 
+    const sanitizedRequestBodyJson = sanitizeAnthropicJsonForLog(requestBodyJson);
+    const enablePromptCaching = this.config.enablePromptCaching ?? true;
     this.logger?.info(
       {
         provider: "anthropic",
@@ -779,21 +869,24 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         requestUrl,
         stream: true,
         sessionId: input.sessionId ?? null,
-        requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+        requestBodyJson: sanitizedRequestBodyJson
       },
       "LLM request"
     );
 
     let response: Response;
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-api-key": this.config.apiKey,
+        "anthropic-version": "2023-06-01"
+      };
+      if (enablePromptCaching) {
+        headers["anthropic-beta"] = "prompt-caching-2024-07-31";
+      }
       response = await fetch(requestUrl, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": this.config.apiKey,
-          "anthropic-version": "2023-06-01",
-          "anthropic-beta": "prompt-caching-2024-07-31"
-        },
+        headers,
         body: requestBodyJson,
         signal
       });
@@ -857,7 +950,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     let stopReason: string | null = null;
     let rawUsage: NonNullable<AnthropicMessagesResponse["usage"]> = {};
     let buffer = "";
-    let transportResponseBodyText = "";
+    let receivedMessageStop = false;
     let streamFinished = false;
 
     const processSseData = (rawData: string): QueryTurnStreamEvent[] => {
@@ -865,6 +958,10 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       try {
         eventPayload = JSON.parse(rawData) as Record<string, unknown>;
       } catch {
+        this.logger?.warn(
+          { provider: "anthropic", model: this.config.model, snippet: rawData.slice(0, 200) },
+          "Ignoring malformed Anthropic SSE JSON payload"
+        );
         return [];
       }
 
@@ -874,9 +971,15 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       if (eventType === "error") {
         const errObj = eventPayload.error as { type?: string; message?: string } | undefined;
         throw createModelRequestError({
+          statusCode: mapAnthropicStreamErrorStatusCode(errObj?.type),
           errorCode: errObj?.type ?? null,
           message: errObj?.message || "Anthropic streaming request failed."
         });
+      }
+
+      if (eventType === "message_stop") {
+        receivedMessageStop = true;
+        return emitted;
       }
 
       if (eventType === "message_start") {
@@ -1039,7 +1142,6 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         if (done) {
           const tail = decoder.decode();
           if (tail) {
-            transportResponseBodyText += tail;
             buffer += tail;
           }
           break;
@@ -1047,7 +1149,6 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
 
         idleTimeout.refresh();
         const chunkText = decoder.decode(value, { stream: true });
-        transportResponseBodyText += chunkText;
         buffer += chunkText;
 
         while (true) {
@@ -1078,6 +1179,14 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
             yield { type: "stream_event", event };
           }
         }
+      }
+
+      if (!receivedMessageStop && stopReason === null && !signal.aborted) {
+        throw createModelRequestError({
+          statusCode: 502,
+          errorCode: "stream_truncated",
+          message: "Anthropic stream ended unexpectedly before message_stop or stop_reason."
+        });
       }
 
       streamFinished = true;
@@ -1133,7 +1242,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
           transcriptMessageCount: input.prompt.queryMessages.length,
           transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
           compacted: input.prompt.compacted,
-          transportRequestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+          transportRequestBodyJson: sanitizedRequestBodyJson
         },
         response: {
           finishReason,
@@ -1206,7 +1315,9 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
     purpose?: ModelTextGenerationPurpose;
     signal?: AbortSignal;
   }): Promise<string | null> {
-    const payload = toAnthropicMessages(input.messages);
+    const payload = toAnthropicMessages(input.messages, {
+      enablePromptCaching: this.config.enablePromptCaching ?? true
+    });
     const response = await this.createMessage(
       {
         model: this.config.model,
@@ -1267,14 +1378,18 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       "LLM request"
     );
 
+    const enablePromptCaching = this.config.enablePromptCaching ?? true;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "x-api-key": this.config.apiKey,
+      "anthropic-version": "2023-06-01"
+    };
+    if (enablePromptCaching) {
+      headers["anthropic-beta"] = "prompt-caching-2024-07-31";
+    }
     const response = await fetch(requestUrl, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": this.config.apiKey,
-        "anthropic-version": "2023-06-01",
-        "anthropic-beta": "prompt-caching-2024-07-31"
-      },
+      headers,
       body: requestBodyJson,
       signal: logContext.signal
         ? AbortSignal.any([AbortSignal.timeout(this.config.timeoutMs), logContext.signal])
@@ -1297,7 +1412,10 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         },
         "Anthropic returned non-JSON response"
       );
-      throw new Error(`Anthropic returned non-JSON response (status ${response.status}): ${bodyText.slice(0, 500)}`);
+      throw createModelRequestError({
+        statusCode: response.status,
+        message: `Anthropic returned non-JSON response (status ${response.status}): ${bodyText.slice(0, 500)}`
+      });
     }
 
     this.logger?.info(
@@ -1309,14 +1427,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         sessionId: logContext.sessionId ?? null,
         purpose: logContext.purpose ?? null,
         responseStatus: response.status,
-        promptCacheUsage: parsed.usage
-          ? {
-              inputTokens: parsed.usage.input_tokens,
-              outputTokens: parsed.usage.output_tokens,
-              cacheCreationInputTokens: parsed.usage.cache_creation_input_tokens ?? 0,
-              cacheReadInputTokens: parsed.usage.cache_read_input_tokens ?? 0
-            }
-          : null
+        promptCacheUsage: parsed.usage ? toAnthropicUsage(parsed.usage) : null
       },
       "LLM response"
     );

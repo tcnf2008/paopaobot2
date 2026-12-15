@@ -296,6 +296,7 @@ type TranscriptView = {
   visibleMessages: TranscriptMessageSnapshot[];
   visibleRepair: ReturnType<typeof repairTranscriptForRuntime>;
   normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
+  collapsed: boolean;
 };
 
 const CONTENT_FETCH_VERB_RE = /拉取|抓取|获取|读取|提取|总结|概括|整理|查看/u;
@@ -379,9 +380,10 @@ export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
   static readonly COLLAPSE_THRESHOLD_TOOL_CALLS = 12;
   static readonly COLLAPSE_STEP_SIZE = 6;
+  static readonly COLLAPSE_TRIGGER_RATIO = 0.8;
   static readonly MAX_CONCURRENT_READ_ONLY_TOOLS = 6;
 
-  static readonly MAX_COMPACTED_SUMMARY_TOKENS = 2_000;
+  static readonly MAX_COMPACTED_SUMMARY_TOKENS = 4_096;
 
   private static dedupeTail(items: string[], limit = 12): string[] {
     const seen = new Set<string>();
@@ -485,7 +487,8 @@ export class QueryLoop {
 
   static resolveCompactedSummaryText(
     newSummary: string,
-    existingCompaction: SessionCompactionSnapshot | null
+    existingCompaction: SessionCompactionSnapshot | null,
+    maxTokens: number = QueryLoop.MAX_COMPACTED_SUMMARY_TOKENS
   ): string {
     let finalSummary = newSummary.trim();
     if (existingCompaction) {
@@ -499,7 +502,7 @@ export class QueryLoop {
         }
       }
     }
-    return QueryLoop.enforceCompactionSummaryTokenLimit(finalSummary);
+    return QueryLoop.enforceCompactionSummaryTokenLimit(finalSummary, maxTokens);
   }
 
   /**
@@ -553,7 +556,7 @@ export class QueryLoop {
 
   private static readonly TASK_CLOSURE_REPAIR_MAX_ATTEMPTS = 2;
 
-  private static readonly REACTIVE_COMPACTION_MAX_ATTEMPTS = 2;
+  private static readonly REACTIVE_COMPACTION_MAX_ATTEMPTS = 3;
 
   private static readonly REACTIVE_COMPACTION_RETAIN_CANDIDATES = [6, 4, 2] as const;
 
@@ -640,6 +643,10 @@ export class QueryLoop {
     let taskClosureRepairNotes: string[] = [];
     let lengthContinuationCount = 0;
     let emptyResponseRetryCount = 0;
+    let forceDisableThinkingForNextTurn = false;
+    let collapseContextLatched = false;
+    let emergencyCompactLevel: 0 | 1 | 2 = 0;
+    let hasExecutedToolInRun = false;
     const recentReadCallSignatures: string[] = [];
     const runUsageMetrics = {
       modelCalls: 0,
@@ -682,6 +689,9 @@ export class QueryLoop {
           input.sessionId
         );
 
+        const turnAgentDefinition = this.getSessionAgentDefinition(input.workspace.id, session);
+        const turnModelTier = turnAgentDefinition?.modelTier ?? "primary";
+
         // compactTranscriptIfNeeded already repairs + normalizes the visible
         // transcript to estimate tokens. Reuse that work when it did not compact
         // instead of recomputing the same repair/normalize a second time.
@@ -692,11 +702,17 @@ export class QueryLoop {
           compaction,
           input.signal,
           {
-            observedInputTokens: lastObservedInputTokens
+            observedInputTokens: lastObservedInputTokens,
+            collapseContextLatched,
+            modelTier: turnModelTier,
+            emergencyCompactLevel
           }
         );
         if (!reusedView) {
           lastObservedInputTokens = null;
+          collapseContextLatched = false;
+        } else if (reusedView.collapsed) {
+          collapseContextLatched = true;
         }
 
         const refreshedSession = this.getRequiredSession(input.workspace.id, input.sessionId);
@@ -722,12 +738,48 @@ export class QueryLoop {
             sessionId: input.sessionId,
             messages: visibleMessages
           });
-          normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
-            issues: visibleRepair.issues,
-            collapseContext: true,
-            collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
-            collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
+          const postCompactBudget = this.options.modelGateway.getContextBudget({
+            modelId: refreshedSession.modelId ?? null,
+            modelTier: turnModelTier
           });
+          const collapseTriggerTokens = Math.floor(
+            postCompactBudget.compactionTriggerTokens * QueryLoop.COLLAPSE_TRIGGER_RATIO
+          );
+          if (emergencyCompactLevel > 0) {
+            // 仅当常规压缩已真正把上下文降回触发阈值以下时，才退出紧急微压缩模式
+            const probeNormal = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+              collapseContext: false,
+              emergencyCompactLevel: 0
+            });
+            if (estimateQueryProtocolMessagesTokens(probeNormal.messages) < collapseTriggerTokens) {
+              emergencyCompactLevel = 0;
+              normalizedTranscript = probeNormal;
+            } else {
+              collapseContextLatched = true;
+              normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                collapseContext: true,
+                emergencyCompactLevel
+              });
+            }
+          } else {
+            const uncollapsedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+              collapseContext: false,
+              emergencyCompactLevel: 0
+            });
+            const postCompactTokens = estimateQueryProtocolMessagesTokens(
+              uncollapsedTranscript.messages
+            );
+            const shouldCollapseAfterCompact = postCompactTokens >= collapseTriggerTokens;
+            if (shouldCollapseAfterCompact) {
+              collapseContextLatched = true;
+            }
+            normalizedTranscript = shouldCollapseAfterCompact
+              ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
+                  collapseContext: true,
+                  emergencyCompactLevel: 0
+                })
+              : uncollapsedTranscript;
+          }
         }
 
         this.updateSession(input.workspace, refreshedSession.id, {
@@ -763,6 +815,7 @@ export class QueryLoop {
           workspace: input.workspace,
           session: refreshedSession,
           iterationNo: iteration,
+          isInitialTurnContext: !hasExecutedToolInRun,
           initialUserPrompt: input.initialUserPrompt,
           activeTask,
           visibleMessages,
@@ -781,7 +834,8 @@ export class QueryLoop {
         const modelTarget: ModelInvocationTarget = {
           modelId: refreshedSession.modelId ?? null,
           modelTier: agentDefinition?.modelTier ?? "primary",
-          thinkingEffort: refreshedSession.thinkingEffort ?? null
+          thinkingEffort: refreshedSession.thinkingEffort ?? null,
+          ...(forceDisableThinkingForNextTurn ? { disableThinking: true } : {})
         };
         const contextBudget = this.options.modelGateway.getContextBudget(modelTarget);
         const contextUsage = estimateQueryTurnContextUsage({
@@ -804,6 +858,8 @@ export class QueryLoop {
             input.signal,
             {
               forceCompact: true,
+              modelTier: turnModelTier,
+              emergencyCompactLevel,
               retainCandidates: [
                 QueryLoop.COMPACTION_RETAIN_RECENT,
                 ...QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
@@ -921,38 +977,62 @@ export class QueryLoop {
           const classified = classifyModelError(error);
           if (
             classified.isContextOverflow &&
-            reactiveCompactionCount < QueryLoop.REACTIVE_COMPACTION_MAX_ATTEMPTS
+            (reactiveCompactionCount < QueryLoop.REACTIVE_COMPACTION_MAX_ATTEMPTS ||
+              emergencyCompactLevel < 2)
           ) {
-            const latestCompaction = this.options.transcriptStore.readCompaction(
-              input.workspace.id,
-              input.sessionId
-            );
-            const latestMessages = this.options.transcriptStore.listMessages(
-              input.workspace.id,
-              input.sessionId
-            );
-            const reactiveResult = await this.compactTranscriptIfNeeded(
-              input.workspace,
-              refreshedSession,
-              latestMessages,
-              latestCompaction,
-              input.signal,
-              {
-                forceCompact: true,
-                retainCandidates: QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+            if (reactiveCompactionCount < QueryLoop.REACTIVE_COMPACTION_MAX_ATTEMPTS) {
+              const latestCompaction = this.options.transcriptStore.readCompaction(
+                input.workspace.id,
+                input.sessionId
+              );
+              const latestMessages = this.options.transcriptStore.listMessages(
+                input.workspace.id,
+                input.sessionId
+              );
+              const reactiveResult = await this.compactTranscriptIfNeeded(
+                input.workspace,
+                refreshedSession,
+                latestMessages,
+                latestCompaction,
+                input.signal,
+                {
+                  forceCompact: true,
+                  modelTier: turnModelTier,
+                  emergencyCompactLevel,
+                  retainCandidates: QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+                }
+              );
+              if (reactiveResult === null) {
+                reactiveCompactionCount += 1;
+                lastObservedInputTokens = null;
+                didFullBudgetCompactThisTurn = true;
+                this.options.logger.warn(
+                  {
+                    err: error,
+                    sessionId: input.sessionId,
+                    reactiveCompactionCount
+                  },
+                  "Context overflow detected; compacted transcript reactively and retrying turn"
+                );
+                iteration -= 1;
+                continue;
               }
-            );
-            if (reactiveResult === null) {
-              reactiveCompactionCount += 1;
+            }
+            // 若保留区消息太少无法再切分（如仅 1~2 条超大 Read/截图消息）或切分额度已用尽，
+            // 独立升级应急微压缩（Level 1 -> Level 2）兜底保命
+            if (emergencyCompactLevel < 2) {
+              emergencyCompactLevel = (emergencyCompactLevel + 1) as 1 | 2;
+              collapseContextLatched = true;
               lastObservedInputTokens = null;
               didFullBudgetCompactThisTurn = true;
               this.options.logger.warn(
                 {
                   err: error,
                   sessionId: input.sessionId,
-                  reactiveCompactionCount
+                  reactiveCompactionCount,
+                  emergencyCompactLevel
                 },
-                "Context overflow detected; compacted transcript reactively and retrying turn"
+                "Context overflow with unsplitable tail; escalating emergency micro-compaction and retrying turn"
               );
               iteration -= 1;
               continue;
@@ -1028,6 +1108,10 @@ export class QueryLoop {
         });
 
         if (evaluation.transition === "continue_with_tool") {
+          emptyResponseRetryCount = 0;
+          hasExecutedToolInRun = true;
+          // 注意：若本轮已因空回复重试临时关闭 thinking，必须在当前 run() 的剩余工具链中保持关闭，
+          // 否则下一轮重新开启 thinking 会因前一条 assistant(tool_use) 缺少 thinking block 触发 Anthropic 400
           const toolExecutionResult = await this.executeTurnOperations(
             input.workspace,
             refreshedSession,
@@ -1035,14 +1119,26 @@ export class QueryLoop {
             input.promptId,
             input.signal
           );
-          for (const toolName of toolExecutionResult.executedToolNames) {
-            if (toolName === "TaskUpdate") {
-              lastTaskUpdateVersion = substantiveWorkVersion;
-              taskClosureRepairCount = 0;
-              taskClosureRepairNotes = [];
-            }
-            if (this.isSubstantiveToolName(toolName)) {
-              substantiveWorkVersion += 1;
+          const hasTaskUpdate = toolExecutionResult.executedToolNames.includes("TaskUpdate");
+          const hasNonReadOnlySubstantive = toolExecutionResult.executedToolNames.some(
+            (toolName) =>
+              this.isSubstantiveToolName(toolName) && !isConcurrentReadOnlyTool(toolName)
+          );
+          if (hasTaskUpdate && !hasNonReadOnlySubstantive) {
+            // 同轮已完成 TaskUpdate 且仅伴随只读检查时，不再因只读工具重新触发 TaskClosureRepair
+            lastTaskUpdateVersion = substantiveWorkVersion;
+            taskClosureRepairCount = 0;
+            taskClosureRepairNotes = [];
+          } else {
+            for (const toolName of toolExecutionResult.executedToolNames) {
+              if (toolName === "TaskUpdate") {
+                lastTaskUpdateVersion = substantiveWorkVersion;
+                taskClosureRepairCount = 0;
+                taskClosureRepairNotes = [];
+              }
+              if (this.isSubstantiveToolName(toolName)) {
+                substantiveWorkVersion += 1;
+              }
             }
           }
           if (toolExecutionResult.outcome === "requires_action") {
@@ -1061,6 +1157,7 @@ export class QueryLoop {
           ) {
             lastFailedToolSignature = null;
             consecutiveSameToolFailureCount = 0;
+            let setReadLoopWarning = false;
             // 检测“成功但无进展”的重复只读调用，防止空转至 1,000 轮
             const readOps = evaluation.operations.filter(
               (op): op is Extract<QueryLoopTurnOperation, { type: "tool_execution" }> =>
@@ -1099,6 +1196,7 @@ export class QueryLoop {
                 return;
               }
               if (sameSigCount >= 3) {
+                setReadLoopWarning = true;
                 doomLoopGuardNotes = [
                   [
                     "# No-Progress Read Loop Guard",
@@ -1134,10 +1232,10 @@ export class QueryLoop {
                     "- 请立即停止重复相同的失败路径，重新审视根因或切换执行策略；若确受环境/权限阻断，请直接向用户说明。"
                   ].join("\n")
                 ];
-              } else {
+              } else if (!setReadLoopWarning) {
                 doomLoopGuardNotes = [];
               }
-            } else {
+            } else if (!setReadLoopWarning) {
               doomLoopGuardNotes = [];
             }
           } else if (
@@ -1215,9 +1313,15 @@ export class QueryLoop {
 
         if (evaluation.transition === "retry_empty") {
           emptyResponseRetryCount += 1;
+          // 第 2 次重试时临时关闭 extended thinking，确保输出预算全部用于正文或工具调用
+          if (emptyResponseRetryCount >= 2) {
+            forceDisableThinkingForNextTurn = true;
+          }
           doomLoopGuardNotes = [
-            "# Empty Response Recovery",
-            "上一轮未输出任何有效正文或工具调用（可能思考耗尽了输出预算）。请精简思考过程，直接给出明确结论或发起下一步工具调用。"
+            [
+              "# Empty Response Recovery",
+              "上一轮未输出任何有效正文或工具调用（可能思考耗尽了输出预算）。请精简思考过程，直接给出明确结论或发起下一步工具调用。"
+            ].join("\n")
           ];
           continue;
         }
@@ -1326,9 +1430,18 @@ export class QueryLoop {
         return;
       }
       if (input.signal?.aborted) {
-        if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
-          return;
+        if (!this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
+          const abortedMessage = this.appendMessage(input.workspace, input.sessionId, {
+            role: "assistant",
+            kind: "status",
+            contentText: "Run cancelled.",
+            isSidechain: session.kind === "sidechain",
+            taskId: session.taskId ?? null,
+            promptId: input.promptId
+          });
+          this.finishSession(input.workspace, session, abortedMessage.createdAt, "idle");
         }
+        return;
       }
       this.options.logger.error({ err: error, sessionId: input.sessionId }, "Query loop failed");
       const failureMessage = this.appendMessage(input.workspace, input.sessionId, {
@@ -1411,6 +1524,45 @@ export class QueryLoop {
     return null;
   }
 
+  private normalizeVisibleMessagesForTurn(
+    visibleRepair: ReturnType<typeof repairTranscriptForRuntime>,
+    options: {
+      collapseContext: boolean;
+      emergencyCompactLevel: 0 | 1 | 2;
+    }
+  ): ReturnType<typeof normalizeTranscriptForModel> {
+    if (options.emergencyCompactLevel === 2) {
+      // Level 2：recentToolResultCount=0 确保连最新 1 条超大纯文本 tool_result 也会被 microcompact，
+      // 同时移除历史图片 base64，最大限度挽救无法继续切分的 Context Overflow。
+      return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+        issues: visibleRepair.issues,
+        collapseContext: true,
+        recentToolResultCount: 0,
+        toolResultCharBudget: 1_500,
+        collapseThresholdToolCalls: 1,
+        collapseStepSize: 1,
+        includeImages: false
+      });
+    }
+    if (options.emergencyCompactLevel === 1) {
+      // Level 1：更早的工具结果走 collapse，最近 2 条超 4,000 字符的大输出走 microcompact 保留预览与 artifact 路径
+      return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+        issues: visibleRepair.issues,
+        collapseContext: true,
+        recentToolResultCount: 0,
+        toolResultCharBudget: 4_000,
+        collapseThresholdToolCalls: 2,
+        collapseStepSize: 1
+      });
+    }
+    return normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
+      issues: visibleRepair.issues,
+      collapseContext: options.collapseContext,
+      collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
+      collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
+    });
+  }
+
   private async compactTranscriptIfNeeded(
     workspace: WorkspaceSnapshot,
     session: SessionSnapshot,
@@ -1420,6 +1572,9 @@ export class QueryLoop {
     options?: {
       forceCompact?: boolean;
       observedInputTokens?: number | null;
+      collapseContextLatched?: boolean;
+      modelTier?: "primary" | "fast";
+      emergencyCompactLevel?: 0 | 1 | 2;
       retainCandidates?: readonly number[];
     }
   ): Promise<TranscriptView | null> {
@@ -1430,22 +1585,54 @@ export class QueryLoop {
       sessionId: session.id,
       messages: visibleMessages
     });
-    const normalizedTranscript = normalizeTranscriptForModel(visibleRepair.runtimeMessages, {
-      issues: visibleRepair.issues,
-      collapseContext: true,
-      collapseThresholdToolCalls: QueryLoop.COLLAPSE_THRESHOLD_TOOL_CALLS,
-      collapseStepSize: QueryLoop.COLLAPSE_STEP_SIZE
+    const contextBudget = this.options.modelGateway.getContextBudget({
+      modelId: session.modelId ?? null,
+      modelTier: options?.modelTier
     });
+    const collapseTriggerTokens = Math.floor(
+      contextBudget.compactionTriggerTokens * QueryLoop.COLLAPSE_TRIGGER_RATIO
+    );
+    const emergencyLevel = options?.emergencyCompactLevel ?? 0;
+    const mustCollapse =
+      emergencyLevel > 0 ||
+      Boolean(options?.forceCompact) ||
+      Boolean(options?.collapseContextLatched);
+    let shouldEnableCollapse = mustCollapse;
+    let normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
+    if (mustCollapse) {
+      normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+        collapseContext: true,
+        emergencyCompactLevel: emergencyLevel
+      });
+    } else {
+      // 先按不折叠模式估算实际水位；仅当达到触发阈值的 80% 时才启用历史工具结果折叠，
+      // 避免低水位时过早把历史 Read/Grep/SkillLoad 结果抹成 240 字符导致“边做边忘”。
+      const uncollapsedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
+        collapseContext: false,
+        emergencyCompactLevel: 0
+      });
+      const rawVisibleTokenCount = estimateQueryProtocolMessagesTokens(uncollapsedTranscript.messages);
+      const rawEffectiveTokenCount = Math.max(rawVisibleTokenCount, options?.observedInputTokens ?? 0);
+      shouldEnableCollapse = rawEffectiveTokenCount >= collapseTriggerTokens;
+      normalizedTranscript = shouldEnableCollapse
+        ? this.normalizeVisibleMessagesForTurn(visibleRepair, {
+            collapseContext: true,
+            emergencyCompactLevel: 0
+          })
+        : uncollapsedTranscript;
+    }
     // This repair+normalize is exactly what run() needs to build the turn
     // prompt. Hand it back when we do not compact so the caller can reuse it
     // instead of recomputing. Returns null after compaction (the transcript
     // changed) so the caller recomputes from the new compaction snapshot.
-    const reusableView: TranscriptView = { visibleMessages, visibleRepair, normalizedTranscript };
+    const reusableView: TranscriptView = {
+      visibleMessages,
+      visibleRepair,
+      normalizedTranscript,
+      collapsed: shouldEnableCollapse
+    };
     const visibleTokenCount = estimateQueryProtocolMessagesTokens(normalizedTranscript.messages);
     const effectiveTokenCount = Math.max(visibleTokenCount, options?.observedInputTokens ?? 0);
-    const contextBudget = this.options.modelGateway.getContextBudget({
-      modelId: session.modelId ?? null
-    });
 
     if (!options?.forceCompact && effectiveTokenCount <= contextBudget.compactionTriggerTokens) {
       return reusableView;
@@ -1498,6 +1685,7 @@ export class QueryLoop {
     // 首次压缩可直接复用覆盖到切点的 sessionMemory；若已存在历史 compaction，则必须走二阶重总结融合
     const summaryText = await this.generateCompactionSummary(
       workspace.id,
+      workspace.rootPath,
       session.id,
       session.modelId ?? null,
       messagesToCompact,
@@ -1511,7 +1699,11 @@ export class QueryLoop {
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
-      summaryText: QueryLoop.resolveCompactedSummaryText(summaryText, existingCompaction),
+      summaryText: QueryLoop.resolveCompactedSummaryText(
+        summaryText,
+        existingCompaction,
+        contextBudget.compactSummaryMaxTokens
+      ),
       summaryVersion: 3,
       structuredSummary: existingStructuredSummary
         ? {
@@ -1573,6 +1765,7 @@ export class QueryLoop {
   }
 
   private async generateCompactionSummary(
+    workspaceId: string,
     workspaceRoot: string,
     sessionId: string,
     sessionModelId: string | null,
@@ -1584,7 +1777,11 @@ export class QueryLoop {
     signal?: AbortSignal
   ): Promise<string> {
     const lastSequenceNo = messagesToCompact.at(-1)?.sequenceNo ?? 0;
-    if (sessionMemory?.content && sessionMemory.upToSequenceNo >= lastSequenceNo) {
+    if (
+      sessionMemory?.content &&
+      sessionMemory.source !== "fallback" &&
+      sessionMemory.upToSequenceNo >= lastSequenceNo
+    ) {
       return [
         "Session memory 摘要：",
         sessionMemory.content
@@ -1599,7 +1796,10 @@ export class QueryLoop {
       collapseContext: true,
       includeImages: false
     });
-    const budget = this.options.modelGateway.getContextBudget({ modelId: sessionModelId });
+    const budget = this.options.modelGateway.getContextBudget({
+      modelId: sessionModelId,
+      modelTier: "fast"
+    });
     const summaryInputMessages = QueryLoop.trimMessagesForSummaryBudget(
       normalized.messages,
       Math.max(4_000, Math.floor(budget.contextWindowTokens * 0.75))
@@ -1607,13 +1807,13 @@ export class QueryLoop {
 
     try {
       const manifestNotes = this.turnContextAssembler.getDurableMemoryManifestNotes(
-        workspaceRoot,
+        workspaceId,
         agentType
       );
       const generatedSummary = await this.options.modelGateway.generateText({
         workspaceRoot,
         sessionId,
-        modelTarget: { modelId: sessionModelId, disableThinking: true },
+        modelTarget: { modelId: sessionModelId, modelTier: "fast", disableThinking: true },
         messages: [
           ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
           ...buildCompactSummaryPrompt({
@@ -1708,7 +1908,10 @@ export class QueryLoop {
         issues: repaired.issues,
         includeImages: false
       });
-      const budget = this.options.modelGateway.getContextBudget({ modelId: session.modelId ?? null });
+      const budget = this.options.modelGateway.getContextBudget({
+        modelId: session.modelId ?? null,
+        modelTier: "fast"
+      });
       const summaryInputMessages = QueryLoop.trimMessagesForSummaryBudget(
         normalized.messages,
         Math.max(4_000, Math.floor(budget.contextWindowTokens * 0.75))
@@ -1727,7 +1930,7 @@ export class QueryLoop {
           workspaceRoot: workspace.rootPath,
           sessionId: session.id,
           purpose: "session_memory",
-          modelTarget: { modelId: session.modelId ?? null, disableThinking: true },
+          modelTarget: { modelId: session.modelId ?? null, modelTier: "fast", disableThinking: true },
           messages: [
             ...manifestNotes.map((note) => ({ role: "system" as const, content: note })),
             ...buildSessionMemoryUpdatePrompt({
@@ -1751,8 +1954,9 @@ export class QueryLoop {
         );
       }
 
+      const llmSummary = content?.trim() || null;
       const memoryContent =
-        content?.trim() ||
+        llmSummary ||
         deriveFallbackSessionMemory({
           session,
           messages,
@@ -1767,7 +1971,8 @@ export class QueryLoop {
       return this.options.sessionMemoryStore.writeMemory(workspace.id, {
         sessionId: session.id,
         upToSequenceNo: latestSequenceNo,
-        content: memoryContent
+        content: memoryContent,
+        source: llmSummary ? "llm" : "fallback"
       });
     })();
 
@@ -1817,7 +2022,7 @@ export class QueryLoop {
     const assistantText = this.buildAssistantResponseText(input);
     const finishReason = input.decision?.finishReason ?? null;
     if (!assistantText) {
-      if ((input.emptyResponseRetryCount ?? 0) < 1) {
+      if ((input.emptyResponseRetryCount ?? 0) < 2) {
         return {
           transition: "retry_empty",
           trace
@@ -1863,15 +2068,22 @@ export class QueryLoop {
       );
     }
 
+    const looksLikeCompletionReport =
+      /(?:已完成|已修复|已更新|已创建|已解决|已提交|已保存|修改完成|修复完成|\b(?:done|completed|fixed|updated)\b)/iu.test(
+        assistantText
+      );
+    const hasExplicitBlockerPhrase =
+      /(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
+        assistantText
+      ) ||
+      /(?:请提供|需要你提供|需要您提供|无法继续|请问你是|请问您|哪一个文件|哪个文件|哪一个目录|请补充)/u.test(
+        assistantText
+      );
+    const hasPoliteConfirmationPhrase = /(?:请确认|请告知)/u.test(assistantText);
     const looksBlocked =
       assistantText.length <= 400 &&
       !/```/.test(assistantText) &&
-      (/(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
-        assistantText
-      ) ||
-        /(?:请提供|请确认|请告知|需要你提供|需要您提供|无法继续|请问你是|请问您|哪一个文件|哪个文件|哪一个目录|请补充)/u.test(
-          assistantText
-        ));
+      (hasExplicitBlockerPhrase || (hasPoliteConfirmationPhrase && !looksLikeCompletionReport));
     const thinkingBlocks = this.extractTranscriptThinkingBlocks(input.decision);
     const thought = input.decision?.thought ?? null;
 
@@ -2280,7 +2492,8 @@ export class QueryLoop {
       pendingExecutions.push(operation.execution);
     }
 
-    // 阶段 2：若本轮存在 tool_recovery，先写入所有 recovery error 结果，并跳过全部 pendingExecutions（不再重复写 tool_use）
+    // 阶段 2：若本轮存在 tool_recovery，先写入所有 recovery error 结果；
+    // 跳过有副作用的非只读工具，但允许同轮独立的只读并发安全工具继续执行，避免白白浪费一整轮往返。
     if (pendingRecoveries.length > 0) {
       for (const item of pendingRecoveries) {
         this.toolPipeline.recordRecoveredToolCallError(workspace, session, {
@@ -2289,24 +2502,33 @@ export class QueryLoop {
           promptId
         });
       }
-      for (const skippedExecution of pendingExecutions) {
-        this.toolPipeline.skipPreparedExecution(
-          workspace,
-          session,
-          skippedExecution,
-          promptId,
-          "error",
-          { appendToolUse: false }
-        );
-        committedToolCallIds.add(skippedExecution.toolCallId);
+      const readOnlyExecutions: QueryLoopToolExecution[] = [];
+      for (const execution of pendingExecutions) {
+        if (isConcurrentReadOnlyTool(execution.plan.toolName)) {
+          readOnlyExecutions.push(execution);
+        } else {
+          this.toolPipeline.skipPreparedExecution(
+            workspace,
+            session,
+            execution,
+            promptId,
+            "error",
+            { appendToolUse: false }
+          );
+          committedToolCallIds.add(execution.toolCallId);
+        }
       }
-      return {
-        outcome: "error",
-        executedToolNames,
-        failedToolSignature: recoveredFailureSignature,
-        failedToolTarget: recoveredFailureTarget,
-        hadSuccessfulExecution
-      };
+      if (readOnlyExecutions.length === 0) {
+        return {
+          outcome: "error",
+          executedToolNames,
+          failedToolSignature: recoveredFailureSignature,
+          failedToolTarget: recoveredFailureTarget,
+          hadSuccessfulExecution
+        };
+      }
+      pendingExecutions.length = 0;
+      pendingExecutions.push(...readOnlyExecutions);
     }
 
     try {
@@ -2486,18 +2708,27 @@ export class QueryLoop {
         index += 1;
       }
     } catch (error) {
-      if (signal?.aborted) {
-        // 用户主动取消时，立即为所有已落盘 tool_use 但未提交 tool_result 的调用补写 cancelled 结果，实时闭合 Transcript
-        for (const pending of pendingExecutions) {
-          if (!committedToolCallIds.has(pending.toolCallId)) {
+      // 无论是用户取消还是中途异常，均为已落盘 tool_use 但未提交 tool_result 的调用补写闭合结果，防止悬空 tool_use
+      for (const pending of pendingExecutions) {
+        if (!committedToolCallIds.has(pending.toolCallId)) {
+          if (signal?.aborted) {
             this.toolPipeline.recordCancelledExecution(
               workspace,
               session,
               pending,
               promptId
             );
-            committedToolCallIds.add(pending.toolCallId);
+          } else {
+            this.toolPipeline.skipPreparedExecution(
+              workspace,
+              session,
+              pending,
+              promptId,
+              "error",
+              { appendToolUse: false }
+            );
           }
+          committedToolCallIds.add(pending.toolCallId);
         }
       }
       throw error;

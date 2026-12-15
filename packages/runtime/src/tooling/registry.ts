@@ -87,6 +87,12 @@ export function registerDynamicTools(tools: readonly RuntimeToolAny[]): void {
   }
 }
 
+export function unregisterDynamicTools(toolNames: readonly string[]): void {
+  for (const toolName of toolNames) {
+    dynamicToolByName.delete(toolName);
+  }
+}
+
 export function clearDynamicTools(): void {
   dynamicToolByName.clear();
 }
@@ -134,7 +140,10 @@ export function getToolByName(toolName: ToolName): RuntimeToolAny {
 }
 
 export function isConcurrentReadOnlyTool(toolName: ToolName): boolean {
-  const tool = getToolByName(toolName);
+  const tool = toolByName.get(toolName) ?? dynamicToolByName.get(toolName);
+  if (!tool) {
+    return false;
+  }
   return tool.isReadOnly && tool.isConcurrencySafe && !tool.isDestructive;
 }
 
@@ -166,7 +175,7 @@ export function createToolPlanFromInput(
 }
 
 export function getToolInputSummary(toolName: ToolName, input: unknown): string {
-  const tool = toolByName.get(toolName);
+  const tool = toolByName.get(toolName) ?? dynamicToolByName.get(toolName);
   if (!tool) {
     return toolName;
   }

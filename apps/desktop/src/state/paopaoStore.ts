@@ -8,6 +8,11 @@ import type {
   AddWorkspaceFoldersInput,
   RemoveWorkspaceFolderInput,
   SetWorkspaceDefaultFolderInput,
+  ImportMcpServersJsonInput,
+  McpServerActionInput,
+  McpServersSnapshot,
+  ToggleMcpServerInput,
+  UpsertMcpServerInput,
   RenameWorkspaceInput,
   RuntimeEvent,
   RuntimeStreamDelta,
@@ -55,6 +60,8 @@ type PaopaoState = {
   tasks: TaskSnapshot[];
   messages: TranscriptMessageSnapshot[];
   skillLibrary: SkillLibrarySnapshot;
+  mcpServers: McpServersSnapshot | null;
+  mcpLoading: boolean;
   browserSession: BrowserSessionSnapshot | null;
   streamingText: string;
   streamingThought: string;
@@ -98,6 +105,8 @@ const INITIAL_STATE: PaopaoState = {
   skillLibrary: {
     skills: []
   },
+  mcpServers: null,
+  mcpLoading: false,
   browserSession: null,
   streamingText: "",
   streamingThought: "",
@@ -540,6 +549,17 @@ class PaopaoStore {
         return {
           ...current,
           skillLibrary: event.payload.skillLibrary
+        };
+      }
+
+      if (event.eventType === "mcp.servers.updated") {
+        if (event.workspaceId !== null && event.workspaceId !== current.workspace?.id) {
+          return current;
+        }
+
+        return {
+          ...current,
+          mcpServers: event.payload.mcpServers
         };
       }
 
@@ -1118,8 +1138,134 @@ class PaopaoStore {
           errorText: error instanceof Error ? error.message : "Failed to export skill."
         }));
       }
+    },
+    refreshMcpServers: async (workspaceId?: string | null): Promise<McpServersSnapshot | null> => {
+      const targetWorkspaceId = workspaceId !== undefined ? workspaceId : (this.state.workspace?.id ?? null);
+      this.setState((current) => ({
+        ...current,
+        mcpLoading: true,
+        errorText: null
+      }));
+      try {
+        const snapshot = await window.paopao.getMcpServers(targetWorkspaceId);
+        this.setState((current) => {
+          if ((current.workspace?.id ?? null) !== targetWorkspaceId) {
+            return { ...current, mcpLoading: false };
+          }
+          return {
+            ...current,
+            mcpServers: snapshot,
+            mcpLoading: false
+          };
+        });
+        return snapshot;
+      } catch (error) {
+        this.setState((current) => ({
+          ...current,
+          mcpLoading: false,
+          errorText: error instanceof Error ? error.message : "Failed to load MCP servers."
+        }));
+        return null;
+      }
+    },
+    upsertMcpServer: async (input: UpsertMcpServerInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.upsertMcpServer(input),
+        "Failed to save MCP server.",
+        true
+      );
+    },
+    deleteMcpServer: async (input: McpServerActionInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.deleteMcpServer(input),
+        "Failed to delete MCP server.",
+        true
+      );
+    },
+    toggleMcpServer: async (input: ToggleMcpServerInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.toggleMcpServer(input),
+        "Failed to toggle MCP server.",
+        false
+      );
+    },
+    trustMcpServer: async (input: McpServerActionInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.trustMcpServer(input),
+        "Failed to trust MCP server.",
+        false
+      );
+    },
+    authenticateMcpServer: async (input: McpServerActionInput): Promise<McpServersSnapshot> => {
+      // 浏览器登录可能持续数十秒，不置全局 mcpLoading，避免阻塞其他 MCP 卡片操作
+      return this.runMcpSnapshotAction(
+        () => window.paopao.authenticateMcpServer(input),
+        "Failed to authenticate MCP server.",
+        false
+      );
+    },
+    clearMcpServerAuth: async (input: McpServerActionInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.clearMcpServerAuth(input),
+        "Failed to clear MCP server auth.",
+        false
+      );
+    },
+    reloadMcpServer: async (input: McpServerActionInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.reloadMcpServer(input),
+        "Failed to reload MCP server.",
+        false
+      );
+    },
+    reloadAllMcpServers: async (workspaceId?: string | null): Promise<McpServersSnapshot> => {
+      const targetWorkspaceId = workspaceId !== undefined ? workspaceId : (this.state.workspace?.id ?? null);
+      return this.runMcpSnapshotAction(
+        () => window.paopao.reloadAllMcpServers(targetWorkspaceId),
+        "Failed to reload MCP servers.",
+        true
+      );
+    },
+    importMcpServersJson: async (input: ImportMcpServersJsonInput): Promise<McpServersSnapshot> => {
+      return this.runMcpSnapshotAction(
+        () => window.paopao.importMcpServersJson(input),
+        "Failed to import MCP servers JSON.",
+        true
+      );
     }
   };
+
+  private async runMcpSnapshotAction(
+    task: () => Promise<McpServersSnapshot>,
+    fallbackError: string,
+    useGlobalLoading: boolean
+  ): Promise<McpServersSnapshot> {
+    if (useGlobalLoading) {
+      this.setState((current) => ({ ...current, mcpLoading: true, errorText: null }));
+    } else {
+      this.setState((current) => ({ ...current, errorText: null }));
+    }
+    try {
+      const snapshot = await task();
+      this.setState((current) => {
+        const currentWorkspaceId = current.workspace?.id ?? null;
+        const snapshotMatchesWorkspace = (snapshot.workspaceId ?? null) === currentWorkspaceId;
+        return {
+          ...current,
+          ...(snapshotMatchesWorkspace ? { mcpServers: snapshot } : {}),
+          ...(useGlobalLoading ? { mcpLoading: false } : {})
+        };
+      });
+      return snapshot;
+    } catch (error) {
+      this.setState((current) => ({
+        ...current,
+        ...(useGlobalLoading ? { mcpLoading: false } : {}),
+        errorText: error instanceof Error ? error.message : fallbackError
+      }));
+      throw error;
+    }
+  }
 }
 
 export const paopaoStore = new PaopaoStore();

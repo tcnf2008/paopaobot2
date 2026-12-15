@@ -1,13 +1,16 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { StorageLayout } from "./storageLayout.ts";
 
 const SESSION_MEMORY_MARKER = "paopao-session-memory";
+const MAX_SESSION_MEMORY_CHARS = 32_000;
 
 export type SessionMemorySnapshot = {
   sessionId: string;
   upToSequenceNo: number;
   content: string;
   updatedAt: string;
+  source?: "llm" | "fallback";
 };
 
 type SessionMemoryStoreOptions = {
@@ -15,8 +18,11 @@ type SessionMemoryStoreOptions = {
   storageLayout: StorageLayout;
 };
 
-function buildMarker(snapshot: Pick<SessionMemorySnapshot, "sessionId" | "upToSequenceNo" | "updatedAt">): string {
-  return `<!-- ${SESSION_MEMORY_MARKER}: ${JSON.stringify(snapshot)} -->`;
+function buildMarker(
+  snapshot: Pick<SessionMemorySnapshot, "sessionId" | "upToSequenceNo" | "updatedAt" | "source">
+): string {
+  const safeJson = JSON.stringify(snapshot).replace(/-->/g, "--\\u003e");
+  return `<!-- ${SESSION_MEMORY_MARKER}: ${safeJson} -->`;
 }
 
 function parseMemoryFile(raw: string, sessionId: string): SessionMemorySnapshot {
@@ -27,14 +33,22 @@ function parseMemoryFile(raw: string, sessionId: string): SessionMemorySnapshot 
     const jsonText = firstLine.slice(markerPrefix.length, -3).trim();
     try {
       const metadata = JSON.parse(jsonText) as {
-        sessionId?: string;
-        upToSequenceNo?: number;
-        updatedAt?: string;
+        sessionId?: unknown;
+        upToSequenceNo?: unknown;
+        updatedAt?: unknown;
+        source?: unknown;
       };
+      const parsedSeq =
+        typeof metadata.upToSequenceNo === "number" && Number.isFinite(metadata.upToSequenceNo)
+          ? metadata.upToSequenceNo
+          : 0;
+      const parsedSource =
+        metadata.source === "llm" || metadata.source === "fallback" ? metadata.source : undefined;
       return {
-        sessionId: metadata.sessionId ?? sessionId,
-        upToSequenceNo: metadata.upToSequenceNo ?? 0,
-        updatedAt: metadata.updatedAt ?? "",
+        sessionId: typeof metadata.sessionId === "string" && metadata.sessionId ? metadata.sessionId : sessionId,
+        upToSequenceNo: parsedSeq,
+        updatedAt: typeof metadata.updatedAt === "string" ? metadata.updatedAt : "",
+        ...(parsedSource ? { source: parsedSource } : {}),
         content: lines.slice(1).join("\n").trim()
       };
     } catch {
@@ -55,13 +69,24 @@ export class SessionMemoryStore {
 
   readMemory(workspaceRef: string, sessionId: string): SessionMemorySnapshot | null {
     const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, sessionId);
-    if (!fs.existsSync(memoryPath)) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(memoryPath, "utf8");
+    } catch {
       return null;
     }
 
-    const raw = fs.readFileSync(memoryPath, "utf8");
     const parsed = parseMemoryFile(raw, sessionId);
-    return parsed.content ? parsed : null;
+    if (!parsed.content) {
+      return null;
+    }
+    if (parsed.content.length > MAX_SESSION_MEMORY_CHARS) {
+      return {
+        ...parsed,
+        content: parsed.content.slice(0, MAX_SESSION_MEMORY_CHARS).trim()
+      };
+    }
+    return parsed;
   }
 
   truncateMemory(workspaceRef: string, sessionId: string, upToSequenceNo: number): void {
@@ -71,9 +96,7 @@ export class SessionMemoryStore {
     }
     if (upToSequenceNo === 0 || existing.upToSequenceNo > upToSequenceNo) {
       const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, sessionId);
-      if (fs.existsSync(memoryPath)) {
-        fs.unlinkSync(memoryPath);
-      }
+      fs.rmSync(memoryPath, { force: true });
     }
   }
 
@@ -84,24 +107,42 @@ export class SessionMemoryStore {
       upToSequenceNo: number;
       content: string;
       updatedAt?: string;
+      source?: "llm" | "fallback";
     }
   ): SessionMemorySnapshot {
+    const trimmedContent = input.content.trim();
+    const boundedContent =
+      trimmedContent.length > MAX_SESSION_MEMORY_CHARS
+        ? trimmedContent.slice(0, MAX_SESSION_MEMORY_CHARS).trim()
+        : trimmedContent;
     const snapshot: SessionMemorySnapshot = {
       sessionId: input.sessionId,
       upToSequenceNo: input.upToSequenceNo,
-      content: input.content.trim(),
-      updatedAt: input.updatedAt ?? this.options.nowIso()
+      content: boundedContent,
+      updatedAt: input.updatedAt ?? this.options.nowIso(),
+      ...(input.source ? { source: input.source } : {})
     };
     const memoryPath = this.options.storageLayout.getSessionMemoryPath(workspaceRef, input.sessionId);
     this.options.storageLayout.ensureDir(memoryPath);
 
-    const tempPath = `${memoryPath}.tmp`;
-    fs.writeFileSync(
-      tempPath,
-      `${buildMarker(snapshot)}\n${snapshot.content}\n`,
-      "utf8"
-    );
-    fs.renameSync(tempPath, memoryPath);
+    // 使用进程与随机后缀临时文件，避免并发写入同一 session-memory.md 互相覆盖或触发 ENOENT
+    const tempPath = `${memoryPath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(
+        tempPath,
+        `${buildMarker({
+          sessionId: snapshot.sessionId,
+          upToSequenceNo: snapshot.upToSequenceNo,
+          updatedAt: snapshot.updatedAt,
+          ...(snapshot.source ? { source: snapshot.source } : {})
+        })}\n${snapshot.content}\n`,
+        "utf8"
+      );
+      fs.renameSync(tempPath, memoryPath);
+    } catch (error) {
+      fs.rmSync(tempPath, { force: true });
+      throw error;
+    }
     return snapshot;
   }
 }

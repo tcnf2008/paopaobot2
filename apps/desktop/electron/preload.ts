@@ -139,6 +139,36 @@ const api: DesktopApi = {
   exportSkill(input: ExportSkillInput) {
     return ipcRenderer.invoke("paopao:skills-export", input);
   },
+  getMcpServers(workspaceId?: string | null) {
+    return ipcRenderer.invoke("paopao:mcp-servers-get", workspaceId);
+  },
+  upsertMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-upsert", input);
+  },
+  deleteMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-delete", input);
+  },
+  toggleMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-toggle", input);
+  },
+  trustMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-trust", input);
+  },
+  authenticateMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-authenticate", input);
+  },
+  clearMcpServerAuth(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-clear-auth", input);
+  },
+  reloadMcpServer(input) {
+    return ipcRenderer.invoke("paopao:mcp-server-reload", input);
+  },
+  reloadAllMcpServers(workspaceId?: string | null) {
+    return ipcRenderer.invoke("paopao:mcp-servers-reload-all", workspaceId);
+  },
+  importMcpServersJson(input) {
+    return ipcRenderer.invoke("paopao:mcp-servers-import-json", input);
+  },
   onRuntimeEvent(listener: (event: RuntimeEvent) => void) {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: RuntimeEvent) => {
       listener(payload);

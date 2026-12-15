@@ -5730,9 +5730,9 @@ test("runtime resumes from compacted context and continues after workspace reope
     sawCompactedPrompt = input.prompt.compacted;
     sawCompactionPrelude = input.prompt.queryMessages.some(
       (message) =>
-        message.role === "system" &&
+        message.role === "user" &&
         typeof message.content === "string" &&
-        message.content.includes("compact transcript")
+        message.content.includes("已 compact 的历史工作与进展摘要：")
     );
 
     return {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { getTranscriptToolName } from "@paopao/shared";
 import type {
   ActiveSkillSnapshot,
   AppSettings,
@@ -86,6 +87,7 @@ export type AssembleTurnPromptInput = {
   workspace: WorkspaceSnapshot;
   session: SessionSnapshot;
   iterationNo: number;
+  isInitialTurnContext?: boolean;
   initialUserPrompt: string;
   activeTask: TaskSnapshot | null;
   visibleMessages: TranscriptMessageSnapshot[];
@@ -112,11 +114,15 @@ export class TurnContextAssembler {
     const browserSession = this.options.getBrowserSession(workspace.id, workspace.id, session.id);
     const activeFilePaths = this.extractActiveFilePaths(visibleMessages, compaction);
     const activeSkills = this.options.listActiveSkills(workspace.rootPath, session.id);
+    const activeSkillIdsBefore = new Set(activeSkills.map((skill) => skill.skillId));
     const matchedConditionalSkills = this.activateConditionalSkillsForTurn(
       workspace,
       session,
       activeFilePaths,
       activeSkills
+    );
+    const hasNewConditionalActivation = matchedConditionalSkills.some(
+      (skill) => !activeSkillIdsBefore.has(skill.id)
     );
     const activeSkillsAfterConditionalActivation = this.options.listActiveSkills(
       workspace.rootPath,
@@ -160,16 +166,20 @@ export class TurnContextAssembler {
       updatedActiveSkills
     );
 
+    const isInitialIteration = input.isInitialTurnContext ?? input.iterationNo <= 1;
     const manifestNotes = this.getDurableMemoryManifestNotes(workspace.id, input.agentType);
     const effectiveMemoryQuery = this.resolveEffectiveMemoryQuery(
       normalizedTranscript.messages,
       input.initialUserPrompt
     );
-    const relevantMemories = this.getRelevantDurableMemories(
-      workspace.id,
-      effectiveMemoryQuery,
-      input.agentType
-    );
+    // 仅在每轮用户请求的首个推理迭代注入相关性召回记忆，避免长工具链中每轮在最新 tool_result 尾部重复追加数千字噪音
+    const relevantMemories = isInitialIteration
+      ? this.getRelevantDurableMemories(
+          workspace.id,
+          effectiveMemoryQuery,
+          input.agentType
+        )
+      : [];
     const globalInstructions = this.options.customInstructionsManager.loadInstructions();
     const workspaceRoots = workspace.folders?.length
       ? workspace.folders.map((folder) => folder.path)
@@ -178,6 +188,7 @@ export class TurnContextAssembler {
       this.options.customInstructionsManager.loadProjectInstructions?.(workspaceRoots) ?? null;
     const customInstructions = [globalInstructions, projectInstructions].filter(Boolean).join("\n\n") || null;
 
+    const latestToolWasBrowser = this.wasLatestToolBrowserAction(visibleMessages);
     const { staticNotes, dynamicNotes } = this.buildContextNotes(
       session,
       activeTask,
@@ -185,18 +196,20 @@ export class TurnContextAssembler {
       input.hadTrailingUserMessage,
       manifestNotes,
       relevantMemories,
-      this.buildSkillDiscoveryDigest(
-        workspace.rootPath,
-        skillSelection.candidates,
-        finalizedActiveSkills
-      ),
+      isInitialIteration || hasNewConditionalActivation
+        ? this.buildSkillDiscoveryDigest(
+            workspace.rootPath,
+            skillSelection.candidates,
+            finalizedActiveSkills
+          )
+        : [],
       this.buildActiveSkillContentNotes(
         workspace.rootPath,
-        finalizedActiveSkills,
-        normalizedTranscript.messages
+        finalizedActiveSkills
       ),
       finalizedActiveSkills,
-      browserSession
+      browserSession,
+      isInitialIteration || latestToolWasBrowser
     );
 
     return buildQueryTurnPrompt({
@@ -244,11 +257,12 @@ export class TurnContextAssembler {
     skillDiscoveryNotes: string[] = [],
     activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
-    browserSession: BrowserSessionSnapshot | null = null
+    browserSession: BrowserSessionSnapshot | null = null,
+    includeDetailedBrowserPreview: boolean = true
   ): { staticNotes: string[]; dynamicNotes: string[] } {
     // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定
     const staticNotes: string[] = [...manifestNotes];
-    // 已稳定激活（full 级）的 Skill 内容放入静态前缀，避免每轮在缓存断点后全价重发
+    // 已稳定激活（overview / full 级）的 Skill 内容放入静态前缀，避免每轮在缓存断点后全价重发
     if (activeSkillContentNotes.length > 0) {
       staticNotes.push(...activeSkillContentNotes);
     }
@@ -307,7 +321,7 @@ export class TurnContextAssembler {
     }
 
     if (browserSession) {
-      dynamicNotes.push(this.buildBrowserSessionNote(browserSession));
+      dynamicNotes.push(this.buildBrowserSessionNote(browserSession, includeDetailedBrowserPreview));
     }
 
     if (
@@ -563,39 +577,16 @@ export class TurnContextAssembler {
     ].join("\n\n")];
   }
 
-  private collectRecentlyLoadedSkillIds(messages: QueryProtocolMessage[]): Set<string> {
-    const loaded = new Set<string>();
-    // 检查最近 8 条工具结果（未被折叠成 <collapsed_tool_call> 的 SkillLoad 返回）
-    const recentMessages = messages.slice(-16);
-    for (const message of recentMessages) {
-      if (message.role !== "tool" || typeof message.content !== "string") {
-        continue;
-      }
-      if (message.content.includes("<collapsed_tool_call")) {
-        continue;
-      }
-      const match = message.content.match(/"skill_id"\s*:\s*"([^"]+)"/);
-      if (match?.[1] && message.content.includes("skill_md_content")) {
-        loaded.add(match[1]);
-      }
-    }
-    return loaded;
-  }
-
   private buildActiveSkillContentNotes(
     workspaceRoot: string,
-    activeSkills: ActiveSkillSnapshot[],
-    normalizedMessages: QueryProtocolMessage[] = []
+    activeSkills: ActiveSkillSnapshot[]
   ): string[] {
     const notes: string[] = [];
-    const recentlyLoadedInToolResult = this.collectRecentlyLoadedSkillIds(normalizedMessages);
 
+    // 稳定地将已激活的 overview/full 级 Skill 放入 staticNotes，避免依赖 16 条消息滑动窗口
+    // 导致任务中途 staticNotes 突然增减而击穿 Anthropic/OpenAI Prompt Caching 前缀。
     for (const skill of activeSkills) {
       if (skill.loadLevel !== "overview" && skill.loadLevel !== "full") {
-        continue;
-      }
-      if (skill.loadLevel === "full" && recentlyLoadedInToolResult.has(skill.skillId)) {
-        // SkillLoad 工具结果仍在最近活跃上下文中，跳过重复全量注入
         continue;
       }
       const content = this.options.loadSkill(workspaceRoot, {
@@ -638,7 +629,24 @@ export class TurnContextAssembler {
     ].join("\n");
   }
 
-  private buildBrowserSessionNote(browserSession: BrowserSessionSnapshot): string {
+  private wasLatestToolBrowserAction(messages: TranscriptMessageSnapshot[]): boolean {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg) {
+        continue;
+      }
+      if (msg.kind === "tool_use" || msg.kind === "tool_result") {
+        const toolName = getTranscriptToolName(msg) ?? "";
+        return toolName.startsWith("Browser");
+      }
+    }
+    return false;
+  }
+
+  private buildBrowserSessionNote(
+    browserSession: BrowserSessionSnapshot,
+    includeDetailedPreview: boolean = true
+  ): string {
     const lines = [
       `status: ${browserSession.status}`,
       `live: ${browserSession.live}`,
@@ -648,8 +656,10 @@ export class TurnContextAssembler {
       browserSession.lastScreenshotPath
         ? `last_screenshot: ${browserSession.lastScreenshotPath}`
         : null,
-      browserSession.textPreview ? `text_preview: ${browserSession.textPreview}` : null,
-      browserSession.interactables.length > 0
+      includeDetailedPreview && browserSession.textPreview
+        ? `text_preview: ${browserSession.textPreview}`
+        : null,
+      includeDetailedPreview && browserSession.interactables.length > 0
         ? `interactables: ${browserSession.interactables
             .slice(0, 8)
             .map((element) => `${element.selector} (${element.tagName}) ${element.text}`.trim())

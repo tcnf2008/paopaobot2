@@ -169,14 +169,14 @@ test("QueryLoop ignores invalid retry counts", () => {
   assert.equal(QueryLoop.getModelRetryDelayMs(Number.NaN), null);
 });
 
-test("QueryLoop.enforceCompactionSummaryTokenLimit enforces 2000 tokens limit", () => {
+test("QueryLoop.enforceCompactionSummaryTokenLimit enforces 4096 tokens limit by default", () => {
   const shortSummary = "短期关键决策与状态";
   assert.equal(QueryLoop.enforceCompactionSummaryTokenLimit(shortSummary), shortSummary);
 
-  // 1 token approx 4 chars, 2500 tokens approx 10000 chars
-  const hugeSummary = "HEAD_START_" + "S".repeat(12_000) + "_TAIL_END";
+  // 1 token approx 4 chars, 5500 tokens approx 22000 chars
+  const hugeSummary = "HEAD_START_" + "S".repeat(22_000) + "_TAIL_END";
   const limited = QueryLoop.enforceCompactionSummaryTokenLimit(hugeSummary);
-  assert.ok(limited.length <= 8_500);
+  assert.ok(limited.length <= 17_000);
   assert.ok(limited.includes("已自动精炼修剪"));
   assert.ok(limited.startsWith("HEAD_START_"));
   assert.ok(limited.endsWith("_TAIL_END"));

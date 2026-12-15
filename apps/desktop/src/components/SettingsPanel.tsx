@@ -12,6 +12,7 @@ import {
   type ThinkingProtocol
 } from "@paopao/shared";
 import { usePaopaoActions, usePaopaoSelector } from "../state/paopaoStore";
+import { McpSettingsSection } from "./McpSettingsSection";
 
 type SettingsPanelProps = {
   onClose: () => void;
@@ -1148,6 +1149,7 @@ export function SettingsPanel({ onClose }: SettingsPanelProps) {
             ) : null}
           </div>
         </div>
+        <McpSettingsSection />
       </section>
     </div>
   );

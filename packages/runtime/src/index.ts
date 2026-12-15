@@ -34,6 +34,11 @@ import type {
   ImportSkillInput,
   ListWorkspaceDirectoryInput,
   ListWorkspaceDirectoryResult,
+  ImportMcpServersJsonInput,
+  McpServerActionInput,
+  McpServersSnapshot,
+  ToggleMcpServerInput,
+  UpsertMcpServerInput,
   OpenWorkspaceResult,
   OpenAttachmentInput,
   ReloadSkillsInput,
@@ -325,7 +330,10 @@ export class PaopaoRuntime {
     });
     this.mcpClientHost = new McpClientHost({
       dataRoot: this.dataRoot,
-      logger: this.logger.child({ component: "mcp-host" })
+      logger: this.logger.child({ component: "mcp-host" }),
+      onStateChanged: (workspaceRoot) => {
+        this.emitMcpServersUpdatedByRoot(workspaceRoot);
+      }
     });
     this.skillCatalogService = new SkillCatalogService({
       builtinRoots: builtinSkillsRoot && fs.existsSync(builtinSkillsRoot) ? [builtinSkillsRoot] : [],
@@ -1534,7 +1542,9 @@ export class PaopaoRuntime {
       );
     }
     const workspace = this.sessionStore.upsertWorkspace(normalizedRootPath);
-    void this.mcpClientHost.ensureLoaded(normalizedRootPath);
+    void this.mcpClientHost.ensureLoaded(normalizedRootPath).catch((error) => {
+      this.logger.warn({ err: error, workspaceRoot: normalizedRootPath }, "Failed to preload MCP servers on workspace open");
+    });
     const workspaceCache = this.ensureWorkspaceCache(normalizedRootPath);
     const currentSession =
       workspaceCache.sessions.find((session) => session.id === workspaceCache.currentSessionId) ??
@@ -3448,6 +3458,160 @@ export class PaopaoRuntime {
       createdAt: now,
       lastOpenedAt: now
     };
+  }
+
+  private resolveMcpContext(workspaceId?: string | null): {
+    workspaceId: string | null;
+    workspaceRoot: string | null;
+  } {
+    const activeWorkspaceId =
+      workspaceId !== undefined ? workspaceId : (this.workspaceRegistryStore.read().lastActiveWorkspaceId ?? null);
+    const workspaceRoot = activeWorkspaceId ? this.resolveWorkspaceRoot(activeWorkspaceId) : null;
+    return {
+      workspaceId: activeWorkspaceId ?? null,
+      workspaceRoot
+    };
+  }
+
+  private pruneActivatedDynamicTools(removedToolNames: readonly string[]): void {
+    if (removedToolNames.length === 0) {
+      return;
+    }
+    const removedSet = new Set(removedToolNames);
+    for (const activeSet of this.sessionActivatedDynamicTools.values()) {
+      for (const toolName of removedSet) {
+        activeSet.delete(toolName);
+      }
+    }
+  }
+
+  private emitMcpServersUpdatedByRoot(workspaceRoot: string | null): void {
+    const activeWorkspaceId = this.workspaceRegistryStore.read().lastActiveWorkspaceId ?? null;
+    const activeWorkspaceRoot = activeWorkspaceId ? this.resolveWorkspaceRoot(activeWorkspaceId) : null;
+    const normalizedActive = activeWorkspaceRoot ? path.resolve(activeWorkspaceRoot) : null;
+    const normalizedEventRoot = workspaceRoot ? path.resolve(workspaceRoot) : null;
+
+    // 仅当状态变更属于当前活跃工作区（或无工作区上下文的全局加载）时推送给前端，防止后台跨工作区任务污染前台列表
+    if (normalizedEventRoot !== null && normalizedActive !== null && normalizedEventRoot !== normalizedActive) {
+      return;
+    }
+
+    const targetWorkspaceId = normalizedEventRoot === normalizedActive ? activeWorkspaceId : null;
+    const mcpServers = this.mcpClientHost.getSnapshot(normalizedEventRoot, targetWorkspaceId);
+    this.emitEvent({
+      eventType: "mcp.servers.updated",
+      workspaceId: targetWorkspaceId,
+      payload: {
+        mcpServers
+      }
+    });
+  }
+
+  async getMcpServersForApp(workspaceId?: string | null): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(workspaceId);
+    await this.mcpClientHost.ensureLoaded(context.workspaceRoot);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async upsertMcpServerForApp(input: UpsertMcpServerInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.upsertServerConfig({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName,
+      previousServerName: input.previousServerName,
+      config: input.config
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async deleteMcpServerForApp(input: McpServerActionInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.deleteServerConfig({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async toggleMcpServerForApp(input: ToggleMcpServerInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.setServerEnabled({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName,
+      enabled: input.enabled
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async trustMcpServerForApp(input: McpServerActionInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.trustWorkspaceServer({
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async authenticateMcpServerForApp(
+    input: McpServerActionInput & {
+      openBrowser: (authUrl: string) => Promise<void> | void;
+    }
+  ): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.authenticateServer({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName,
+      openBrowser: input.openBrowser
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async clearMcpServerAuthForApp(input: McpServerActionInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.clearServerAuth({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async reloadMcpServerForApp(input: McpServerActionInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.reloadServer({
+      workspaceRoot: context.workspaceRoot,
+      serverName: input.serverName
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async reloadAllMcpServersForApp(workspaceId?: string | null): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.reloadAll(context.workspaceRoot);
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
+  }
+
+  async importMcpServersJsonForApp(input: ImportMcpServersJsonInput): Promise<McpServersSnapshot> {
+    const context = this.resolveMcpContext(input.workspaceId);
+    const { removedToolNames } = await this.mcpClientHost.importServersFromJson({
+      scope: input.scope,
+      workspaceRoot: context.workspaceRoot,
+      rawJson: input.rawJson
+    });
+    this.pruneActivatedDynamicTools(removedToolNames);
+    return this.mcpClientHost.getSnapshot(context.workspaceRoot, context.workspaceId);
   }
 
   private emitEvent(event: Omit<RuntimeEvent, "eventId" | "occurredAt">): void {

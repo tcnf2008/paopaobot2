@@ -1025,6 +1025,99 @@ export type SaveAttachmentInput = {
   assetId: string;
 };
 
+export type McpServerScope = "global" | "workspace";
+
+export type McpServerTransport = "stdio" | "http" | "sse";
+
+export type McpServerConnectionStatus =
+  | "connected"
+  | "connecting"
+  | "auth_required"
+  | "authenticating"
+  | "error"
+  | "disabled"
+  | "untrusted";
+
+export type McpServerStdioConfigInput = {
+  type?: "stdio";
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+  enabled?: boolean;
+  autoApprove?: boolean;
+  trusted?: boolean;
+  timeoutMs?: number;
+};
+
+export type McpServerHttpConfigInput = {
+  type: "http" | "sse";
+  url: string;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+  autoApprove?: boolean;
+  timeoutMs?: number;
+};
+
+export type McpServerConfigInput = McpServerStdioConfigInput | McpServerHttpConfigInput;
+
+export type McpToolSummarySnapshot = {
+  fullToolName: string;
+  remoteToolName: string;
+  description: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  autoApprove: boolean;
+};
+
+export type McpServerStatusSnapshot = {
+  serverName: string;
+  scope: McpServerScope;
+  transport: McpServerTransport;
+  status: McpServerConnectionStatus;
+  enabled: boolean;
+  autoApprove: boolean;
+  trusted: boolean;
+  overriddenByWorkspace?: boolean;
+  config: McpServerConfigInput;
+  tools: McpToolSummarySnapshot[];
+  hasOAuthToken?: boolean;
+  lastError?: string;
+  lastConnectedAt?: string;
+};
+
+export type McpServersSnapshot = {
+  workspaceId: string | null;
+  workspaceRoot: string | null;
+  globalConfigPath: string;
+  workspaceConfigPath: string | null;
+  servers: McpServerStatusSnapshot[];
+};
+
+export type UpsertMcpServerInput = {
+  scope: McpServerScope;
+  workspaceId?: string | null;
+  serverName: string;
+  previousServerName?: string;
+  config: McpServerConfigInput;
+};
+
+export type McpServerActionInput = {
+  scope: McpServerScope;
+  workspaceId?: string | null;
+  serverName: string;
+};
+
+export type ToggleMcpServerInput = McpServerActionInput & {
+  enabled: boolean;
+};
+
+export type ImportMcpServersJsonInput = {
+  scope: McpServerScope;
+  workspaceId?: string | null;
+  rawJson: string;
+};
+
 export type RuntimeStreamBlock =
   | {
       type: "text";
@@ -1209,6 +1302,15 @@ export type RuntimeEvent =
         automationId: string;
         run: AutomationRunSnapshot;
       };
+    }
+  | {
+      eventId: string;
+      eventType: "mcp.servers.updated";
+      workspaceId: string | null;
+      occurredAt: string;
+      payload: {
+        mcpServers: McpServersSnapshot;
+      };
     };
 
 export type WorkspaceEntrySnapshot = {
@@ -1281,6 +1383,16 @@ export interface DesktopApi {
   openInstructionsFile(): Promise<void>;
   readCustomInstructionsPreview(): Promise<CustomInstructionsPreviewSnapshot>;
   resolveToolApproval(input: ResolveToolApprovalInput): Promise<void>;
+  getMcpServers(workspaceId?: string | null): Promise<McpServersSnapshot>;
+  upsertMcpServer(input: UpsertMcpServerInput): Promise<McpServersSnapshot>;
+  deleteMcpServer(input: McpServerActionInput): Promise<McpServersSnapshot>;
+  toggleMcpServer(input: ToggleMcpServerInput): Promise<McpServersSnapshot>;
+  trustMcpServer(input: McpServerActionInput): Promise<McpServersSnapshot>;
+  authenticateMcpServer(input: McpServerActionInput): Promise<McpServersSnapshot>;
+  clearMcpServerAuth(input: McpServerActionInput): Promise<McpServersSnapshot>;
+  reloadMcpServer(input: McpServerActionInput): Promise<McpServersSnapshot>;
+  reloadAllMcpServers(workspaceId?: string | null): Promise<McpServersSnapshot>;
+  importMcpServersJson(input: ImportMcpServersJsonInput): Promise<McpServersSnapshot>;
   onRuntimeEvent(listener: (event: RuntimeEvent) => void): () => void;
 }
 

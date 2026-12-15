@@ -457,3 +457,66 @@ test("workspace project dream prompt uses hygiene thin-index semantics with less
   assert.match(messages[0]?.role === "system" ? messages[0].content : "", /MEMORY\.md is a thin index\./);
   assert.match(getQueryProtocolMessageText(messages[1]), /"type":"user\|feedback\|lesson\|project\|reference"/);
 });
+
+test("buildCompactSummaryPrompt and buildSessionMemoryUpdatePrompt serialize tool calls as plain text without raw tool protocol roles", () => {
+  const protocolMessagesWithTools = [
+    { role: "user" as const, content: "帮我检查配置文件" },
+    {
+      role: "assistant" as const,
+      content: "我来读取配置文件。",
+      tool_calls: [
+        {
+          id: "call_read_1",
+          type: "function" as const,
+          function: {
+            name: "Read",
+            arguments: JSON.stringify({ file_path: "/repo/config.json" })
+          }
+        }
+      ]
+    },
+    {
+      role: "tool" as const,
+      tool_call_id: "call_read_1",
+      content: "{\"port\": 8080}"
+    }
+  ];
+
+  const compactMessages = buildCompactSummaryPrompt({
+    messages: protocolMessagesWithTools,
+    structuredSummary: {
+      facts: [],
+      completedActions: [],
+      openQuestions: [],
+      filesTouched: ["/repo/config.json"],
+      taskState: [],
+      skillsUsed: [],
+      skillConstraints: [],
+      skillResourcesLoaded: []
+    },
+    existingCompaction: null
+  });
+
+  // 不允许出现 role="tool" 或 assistant.tool_calls，避免无 tools 定义时触发 Anthropic/OpenAI 400
+  assert.equal(compactMessages.some((m) => m.role === "tool"), false);
+  assert.equal(compactMessages.some((m) => m.role === "assistant" && Boolean(m.tool_calls?.length)), false);
+  const compactBody = getQueryProtocolMessageText(compactMessages[1]!);
+  assert.match(compactBody, /<transcript>/);
+  assert.match(compactBody, /\[tool_call name=Read id=call_read_1\]/);
+  assert.match(compactBody, /\[tool_result id=call_read_1\]/);
+  assert.match(compactBody, /"port": 8080/);
+
+  const memoryMessages = buildSessionMemoryUpdatePrompt({
+    session: { title: "Config check", kind: "primary" },
+    existingMemory: null,
+    projectMemoryManifest: null,
+    messages: protocolMessagesWithTools,
+    upToSequenceNo: 3
+  });
+  assert.equal(memoryMessages.some((m) => m.role === "tool"), false);
+  assert.equal(memoryMessages.some((m) => m.role === "assistant" && Boolean(m.tool_calls?.length)), false);
+  const memoryBody = getQueryProtocolMessageText(memoryMessages[1]!);
+  assert.match(memoryBody, /<transcript>/);
+  assert.match(memoryBody, /\[tool_call name=Read id=call_read_1\]/);
+  assert.match(memoryBody, /\[tool_result id=call_read_1\]/);
+});

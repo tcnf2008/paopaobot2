@@ -43,3 +43,24 @@ test("estimateTextTokens distinguishes ASCII from CJK/non-ASCII density", () => 
   const mixed = "const msg = '你好世界';";
   assert.ok(estimateTextTokens(mixed) > Math.ceil(mixed.length / 4));
 });
+
+test("estimateQueryProtocolMessageTokens includes attached screenshot images on tool messages", () => {
+  const toolMessageWithoutImage: QueryProtocolMessage = {
+    role: "tool",
+    tool_call_id: "call_shot_1",
+    content: "Screenshot captured."
+  };
+  const toolMessageWithImages: QueryProtocolMessage = {
+    ...toolMessageWithoutImage,
+    images: [
+      { type: "image", mimeType: "image/png", dataBase64: "AAAA", name: "shot1.png" },
+      { type: "image", mimeType: "image/png", dataBase64: "BBBB", name: "shot2.png" }
+    ]
+  };
+
+  assert.equal(
+    estimateQueryProtocolMessageTokens(toolMessageWithImages) -
+      estimateQueryProtocolMessageTokens(toolMessageWithoutImage),
+    2 * ESTIMATED_TOKENS_PER_IMAGE
+  );
+});

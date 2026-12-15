@@ -107,7 +107,12 @@ export function estimateQueryProtocolMessageTokens(message: QueryProtocolMessage
       return tokens;
     }
     case "tool":
-      return estimateTextTokens(message.content) + estimateTextTokens(message.tool_call_id) + 12;
+      return (
+        estimateTextTokens(message.content) +
+        estimateTextTokens(message.tool_call_id) +
+        (message.images?.length ?? 0) * ESTIMATED_TOKENS_PER_IMAGE +
+        12
+      );
     case "assistant": {
       const thinkingTokens = (message.thinking_blocks ?? []).reduce(
         (sum, block) => sum + estimateTextTokens(block.type === "thinking" ? block.thinking : block.data) + 4,

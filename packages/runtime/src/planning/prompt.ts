@@ -12,7 +12,7 @@ import type {
   TaskSnapshot,
   TranscriptMessageSnapshot
 } from "@paopao/shared";
-import { getModelToolDefinitions } from "../tooling/registry.ts";
+import { getModelToolDefinitions, isDynamicTool } from "../tooling/registry.ts";
 import type { ModelToolDefinition } from "../tooling/types.ts";
 import {
   listAgentDefinitions,
@@ -134,7 +134,7 @@ function buildBaseSystemPrompt(): string {
     "- 用户安装和自定义 skills 目录：~/.paopao/skills/"
   ];
 
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }
 
 function buildExecutionWorkflowOverlay(): string {
@@ -259,7 +259,7 @@ function buildRuntimeContractOverlay(input: {
     "- 不要用纯文本模拟工具调用。",
     "- 不要在 assistant 内容里暴露工具参数。",
     shellPlatformOverlay,
-    `- 可用工具：${input.toolNames.join(", ")}。`,
+    `- 可用基础工具：${input.toolNames.filter((name) => !isDynamicTool(name)).join(", ")}（通过 ToolSearch 动态激活的外部 MCP 工具以本轮工具定义列表为准）。`,
 
     "# Runtime 约束",
     "- transcript 是事实来源。你在 transcript 中看到的工具结果和恢复说明都属于持久状态，不是建议。",
@@ -271,7 +271,7 @@ function buildRuntimeContractOverlay(input: {
     "- 如果你已经判断下一步必须用工具完成，就直接发出工具调用；不要只写“现在让我去检查/读取/更新...”。"
   ];
 
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }
 
 function buildFileEditingDisciplineOverlay(toolNames: string[]): string | null {
@@ -516,7 +516,7 @@ function buildSessionTaskOverlay(
       : "这是主 session。请持续推进任务，直到完成或确实受阻。"
   ].filter(Boolean);
 
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }
 
 function buildDelegatedAgentOverlay(agentDefinition: AgentDefinition): string {
@@ -532,7 +532,7 @@ function buildDelegatedAgentOverlay(agentDefinition: AgentDefinition): string {
       : null
   ].filter(Boolean);
 
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }
 
 function buildCustomInstructionsOverlay(content?: string | null): string | null {
@@ -595,7 +595,7 @@ function buildQuerySystemPrompt(
     sections.push(buildDelegatedAgentOverlay(agentDefinition));
   }
 
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }
 
 function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryProtocolMessage {
@@ -690,7 +690,7 @@ export function buildQueryTurnPrompt(input: {
   // - OpenAI 协议透传在消息尾部，保持前面所有历史前缀 100% 命中 Prefix Cache 且不污染 user 角色；
   // - Anthropic 协议在 toAnthropicMessages 中将对话历史之后的尾部 system 映射至末条 user block，同样不击穿顶部 system 与历史断点缓存。
   const nonEmptyDynamicNotes = (input.dynamicContextNotes ?? [])
-    .map((note) => note.trim())
+    .map((note) => note.trim().replace(/<\/system-reminder>/gi, "<\\/system-reminder>"))
     .filter(Boolean);
   if (nonEmptyDynamicNotes.length > 0) {
     queryMessages.push({
@@ -725,7 +725,8 @@ export function buildQueryTurnPrompt(input: {
 }
 
 export function deriveCompactionSummary(messages: TranscriptMessageSnapshot[]): string {
-  const normalized = messages.map((message) => {
+  const recentMessages = messages.slice(-40);
+  const normalized = recentMessages.map((message) => {
     const header = `[${message.sequenceNo}] ${message.role}/${message.kind}`;
     const body = getTranscriptMessageText(message).trim().replace(/\s+/g, " ").slice(0, 280);
     return `${header}: ${body}`;
@@ -738,7 +739,7 @@ export function deriveCompactionSummary(messages: TranscriptMessageSnapshot[]): 
 }
 
 function takeUnique(items: string[], limit = 8): string[] {
-  return [...new Set(items.filter(Boolean))].slice(0, limit);
+  return [...new Set(items.filter(Boolean))].slice(-1 * limit);
 }
 
 export function deriveStructuredCompaction(messages: TranscriptMessageSnapshot[]) {
