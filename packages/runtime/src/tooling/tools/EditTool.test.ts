@@ -249,6 +249,136 @@ test("EditTool tests", async (t) => {
       },
       (err: any) => {
         assert.equal(err.code, "file_not_read");
+        assert.doesNotMatch(err.message, /fully read/);
+        return true;
+      }
+    );
+  });
+
+  await t.test("allows edit after partial read on small file (<= 200 lines)", async () => {
+    const filePath = path.join(tmpDir, "small_file.ts");
+    fs.writeFileSync(filePath, "const a = 1;\nconst b = 2;\nconst c = 3;", "utf8");
+
+    const readInput = ReadTool.normalizeInput(
+      { file_path: filePath, offset: 1, limit: 1 },
+      { workspaceRoot: tmpDir, accessPermission: "full_disk_access" }
+    );
+    const readOutput = await ReadTool.execute(readInput, createMockContext(tmpDir));
+
+    const transcriptMessages: TranscriptMessageSnapshot[] = [
+      createMockTranscriptMessage({
+        id: "msg_small_partial",
+        toolCallId: "c_small_partial",
+        toolName: "Read",
+        rawOutputText: readOutput.rawOutputText,
+        llmContent: readOutput.llmContent
+      })
+    ];
+
+    const context = createMockContext(tmpDir, transcriptMessages);
+    const editInput = EditTool.normalizeInput(
+      {
+        file_path: filePath,
+        old_string: "const b = 2;",
+        new_string: "const b = 20;"
+      },
+      context
+    );
+
+    await EditTool.execute(editInput, context);
+    assert.equal(fs.readFileSync(filePath, "utf8"), "const a = 1;\nconst b = 20;\nconst c = 3;");
+  });
+
+  await t.test("allows edit even when latest partial read inspected a different section", async () => {
+    const filePath = path.join(tmpDir, "multi_read.ts");
+    const lines = Array.from({ length: 250 }, (_, index) => `const line_${index} = ${index};`);
+    fs.writeFileSync(filePath, lines.join("\n"), "utf8");
+
+    const firstRead = await ReadTool.execute(
+      ReadTool.normalizeInput(
+        { file_path: filePath, offset: 150, limit: 20 },
+        { workspaceRoot: tmpDir, accessPermission: "full_disk_access" }
+      ),
+      createMockContext(tmpDir)
+    );
+    const secondRead = await ReadTool.execute(
+      ReadTool.normalizeInput(
+        { file_path: filePath, offset: 0, limit: 10 },
+        { workspaceRoot: tmpDir, accessPermission: "full_disk_access" }
+      ),
+      createMockContext(tmpDir)
+    );
+
+    const transcriptMessages: TranscriptMessageSnapshot[] = [
+      createMockTranscriptMessage({
+        id: "msg_r1",
+        toolCallId: "c_r1",
+        toolName: "Read",
+        rawOutputText: firstRead.rawOutputText,
+        llmContent: firstRead.llmContent
+      }),
+      createMockTranscriptMessage({
+        id: "msg_r2",
+        toolCallId: "c_r2",
+        toolName: "Read",
+        rawOutputText: secondRead.rawOutputText,
+        llmContent: secondRead.llmContent
+      })
+    ];
+
+    const context = createMockContext(tmpDir, transcriptMessages);
+    const editInput = EditTool.normalizeInput(
+      {
+        file_path: filePath,
+        old_string: "const line_155 = 155;",
+        new_string: "const line_155 = 999;"
+      },
+      context
+    );
+
+    await EditTool.execute(editInput, context);
+    assert.ok(fs.readFileSync(filePath, "utf8").includes("const line_155 = 999;"));
+  });
+
+  await t.test("throws file_modified_since_read when file changed after partial read", async () => {
+    const filePath = path.join(tmpDir, "stale_file.ts");
+    fs.writeFileSync(filePath, "const x = 1;\nconst y = 2;", "utf8");
+
+    const readOutput = await ReadTool.execute(
+      ReadTool.normalizeInput(
+        { file_path: filePath, offset: 0, limit: 1 },
+        { workspaceRoot: tmpDir, accessPermission: "full_disk_access" }
+      ),
+      createMockContext(tmpDir)
+    );
+
+    fs.writeFileSync(filePath, "const x = 1;\nconst y = 3;", "utf8");
+
+    const context = createMockContext(tmpDir, [
+      createMockTranscriptMessage({
+        id: "msg_stale",
+        toolCallId: "c_stale",
+        toolName: "Read",
+        rawOutputText: readOutput.rawOutputText,
+        llmContent: readOutput.llmContent
+      })
+    ]);
+
+    const editInput = EditTool.normalizeInput(
+      {
+        file_path: filePath,
+        old_string: "const x = 1;",
+        new_string: "const x = 10;"
+      },
+      context
+    );
+
+    await assert.rejects(
+      async () => {
+        await EditTool.execute(editInput, context);
+      },
+      (err: any) => {
+        assert.equal(err.code, "file_modified_since_read");
         return true;
       }
     );

@@ -2351,7 +2351,7 @@ test("Edit fails when the file has not been fully read in the session", async ()
   const toolError = findTranscriptToolMessage(selected.messages, "error");
   assert.ok(toolError);
   assert.equal(toolError?.contentJson?.code, "file_not_read");
-  assert.match(toolError?.contentText ?? "", /fully read/);
+  assert.match(toolError?.contentText ?? "", /File has not been read in this session/);
   assert.match(toolError?.contentText ?? "", /No previous Read result/);
 });
 
@@ -2846,7 +2846,7 @@ test("runtime executes consecutive concurrency-safe read-only tools in parallel"
   assert.equal(findTranscriptToolMessages(selected.messages, "tool_result", ["WebFetch"]).length, 2);
 });
 
-test("Edit rejects partial Read previews as edit preconditions", async () => {
+test("Edit allows partial Read previews as edit preconditions", async () => {
   const dataRoot = createTempDir("paopao-data-");
   const workspaceRoot = createTempDir("paopao-workspace-");
   const targetFile = path.join(workspaceRoot, "notes.txt");
@@ -2966,10 +2966,9 @@ test("Edit rejects partial Read previews as edit preconditions", async () => {
   assert.equal(readPayload?.llmContent?.file?.read_mode, "partial_preview");
   assert.equal(readPayload?.llmContent?.file?.is_full_file, false);
 
-  const toolError = findTranscriptToolMessage(selected.messages, "error");
-  assert.ok(toolError);
-  assert.equal(toolError?.contentJson?.code, "file_not_read");
-  assert.match(toolError?.contentText ?? "", /Last Read covered 1\/3 lines/);
+  const editResult = findTranscriptToolMessage(selected.messages, "tool_result", "Edit");
+  assert.ok(editResult);
+  assert.equal(fs.readFileSync(targetFile, "utf8"), "line 1\nline two\nline 3");
 });
 
 test("Read supports explicit full-file mode with read_all", async () => {

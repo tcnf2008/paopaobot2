@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { TranscriptMessageSnapshot } from "@paopao/shared";
 import { buildTool } from "../buildTool.ts";
 import {
   buildFileChangeDisplay,
@@ -55,30 +54,6 @@ function countMatches(source: string, needle: string): number {
     count += 1;
     position = nextIndex + needle.length;
   }
-}
-
-function findLatestFullRead(
-  messages: TranscriptMessageSnapshot[] | undefined,
-  filePath: string
-): ReadSnapshot | null {
-  return findLatestReadSnapshot(messages, filePath, (_fileRecord, fields) => fields.isFullFile);
-}
-
-function findLatestRead(
-  messages: TranscriptMessageSnapshot[] | undefined,
-  filePath: string
-): Omit<ReadSnapshot, "content"> | null {
-  return findLatestReadSnapshot(messages, filePath);
-}
-
-function formatReadProgress(readSnapshot: Omit<ReadSnapshot, "content"> | null): string {
-  if (!readSnapshot) {
-    return "No previous Read result for this file was found in the current session.";
-  }
-
-  const modeText =
-    readSnapshot.readMode === "unknown" ? "unknown mode" : readSnapshot.readMode;
-  return `Last Read covered ${readSnapshot.numLines}/${readSnapshot.totalLines} lines starting at line ${readSnapshot.startLine} (${modeText}).`;
 }
 
 function normalizeQuotes(str: string): string {
@@ -258,53 +233,20 @@ function validateReadPreconditions(
   context: ToolExecutionContext,
   currentContent: string
 ): ReadSnapshot {
-  // 1. 优先查找 Full Read
-  let readSnapshot = findLatestFullRead(context.transcriptMessages, input.file_path);
-
-  // 2. 如果没有 Full Read，检查是否有针对超大文件（行数 > 200 或字符 > 50,000）的定向读取，以解除超大文件死锁
+  // 1. 只要当前 session 内通过 Read（全量或局部）或 Edit/Write 读取/写入过该文件即可
+  const readSnapshot = findLatestReadSnapshot(context.transcriptMessages, input.file_path);
   if (!readSnapshot) {
-    const latestRead = findLatestRead(context.transcriptMessages, input.file_path);
-    if (!latestRead) {
-      throwEditError(
-        `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(null)}`,
-        "file_not_read",
-        {
-          file_path: input.file_path,
-          requires_full_read: true,
-          last_read: null
-        }
-      );
-    }
-
-    const currentLines = currentContent.split(/\r?\n/);
-    const isLargeFile = latestRead.totalLines > 200 || currentContent.length > 50_000;
-
-    // 对于超大文件，若最近定向读取的行范围覆盖了要编辑的 old_string，则解除全读死锁，允许安全局部修改
-    if (isLargeFile) {
-      const startLine = latestRead.startLine ?? 0;
-      const numLines = latestRead.numLines ?? 0;
-      const coveredSlice = currentLines.slice(startLine, startLine + numLines).join("\n");
-      const matchedInCoveredSlice = getActualMatchedString(coveredSlice, input.old_string);
-
-      if (matchedInCoveredSlice) {
-        readSnapshot = latestRead as ReadSnapshot;
+    throwEditError(
+      "File has not been read in this session. Use Read on the file before editing it. No previous Read result for this file was found in the current session.",
+      "file_not_read",
+      {
+        file_path: input.file_path,
+        last_read: null
       }
-    }
-
-    if (!readSnapshot) {
-      throwEditError(
-        `File has not been fully read in this session. Use Read on the file before editing it. ${formatReadProgress(latestRead)}`,
-        "file_not_read",
-        {
-          file_path: input.file_path,
-          requires_full_read: true,
-          last_read: latestRead
-        }
-      );
-    }
+    );
   }
 
-  // 3. 检查文件自读取后是否已被修改（通过 contentSha 进行抗篡改校验）
+  // 2. 检查文件自读取后是否已被修改（通过 contentSha 进行抗篡改校验）
   if (readSnapshot.contentSha !== undefined) {
     const currentSha = createHash("sha1").update(currentContent).digest("hex");
     if (currentSha !== readSnapshot.contentSha) {
@@ -317,7 +259,7 @@ function validateReadPreconditions(
         }
       );
     }
-  } else if (readSnapshot.readMode === "full_file" && "content" in readSnapshot && currentContent !== (readSnapshot as ReadSnapshot).content) {
+  } else if (readSnapshot.readMode === "full_file" && "content" in readSnapshot && currentContent !== readSnapshot.content) {
     // Fallback for older transcripts recorded before content_sha existed.
     throwEditError(
       "File has been modified since it was read. Read it again before attempting to edit it.",
