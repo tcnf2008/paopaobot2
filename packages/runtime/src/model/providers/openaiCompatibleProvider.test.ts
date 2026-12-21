@@ -15,11 +15,15 @@ function wait(ms: number): Promise<void> {
 
 function createLoggerSpy() {
   const infoLogs: Array<{ payload: Record<string, unknown>; message: string }> = [];
+  const debugLogs: Array<{ payload: Record<string, unknown>; message: string }> = [];
   const warnLogs: Array<{ payload: Record<string, unknown>; message: string }> = [];
 
   const logger = {
     info(payload: Record<string, unknown>, message: string) {
       infoLogs.push({ payload, message });
+    },
+    debug(payload: Record<string, unknown>, message: string) {
+      debugLogs.push({ payload, message });
     },
     warn(payload: Record<string, unknown>, message: string) {
       warnLogs.push({ payload, message });
@@ -29,6 +33,7 @@ function createLoggerSpy() {
   return {
     logger,
     infoLogs,
+    debugLogs,
     warnLogs
   };
 }
@@ -122,9 +127,10 @@ function createRequest(): QueryTurnProviderRequest {
   };
 }
 
-test("provider logs raw request and response for normal streamed responses", async () => {
+test("provider logs compact summary at info level and full payload only when PAOPAO_LOG_LLM_PAYLOAD=1", async () => {
   const originalFetch = globalThis.fetch;
-  const { logger, infoLogs, warnLogs } = createLoggerSpy();
+  const originalFlag = process.env.PAOPAO_LOG_LLM_PAYLOAD;
+  const { logger, infoLogs, debugLogs, warnLogs } = createLoggerSpy();
   const requestBodies: string[] = [];
 
   globalThis.fetch = async (_input, init) => {
@@ -140,6 +146,7 @@ test("provider logs raw request and response for normal streamed responses", asy
   };
 
   try {
+    delete process.env.PAOPAO_LOG_LLM_PAYLOAD;
     const provider = new OpenAICompatibleAgentTurnProvider(
       {
         baseUrl: "https://example.test/v2",
@@ -153,26 +160,39 @@ test("provider logs raw request and response for normal streamed responses", asy
     const decision = await provider.runTurn(createRequest());
 
     assert.equal(requestBodies.length, 1);
-    assert.equal(infoLogs.length, 3);
+    assert.equal(infoLogs.length, 2);
+    assert.equal(debugLogs.length, 0);
     assert.equal(infoLogs[0]?.message, "LLM request");
     assert.equal(infoLogs[1]?.message, "LLM response");
-    assert.equal(infoLogs[2]?.message, "LLM response merged");
     assert.equal(infoLogs[0]?.payload.sessionId, "session_test_123");
     assert.equal(infoLogs[1]?.payload.sessionId, "session_test_123");
-    assert.equal(infoLogs[2]?.payload.sessionId, "session_test_123");
     assert.equal(infoLogs[0]?.payload.purpose, null);
     assert.equal(infoLogs[1]?.payload.purpose, null);
-    assert.equal(infoLogs[2]?.payload.purpose, null);
     assert.equal(infoLogs[0]?.payload.requestUrl, "https://example.test/v2/chat/completions");
     assert.equal(infoLogs[1]?.payload.requestUrl, "https://example.test/v2/chat/completions");
+    assert.equal(typeof infoLogs[0]?.payload.requestBodyBytes, "number");
+    assert.equal(infoLogs[0]?.payload.requestBodyJson, undefined);
+    assert.equal(infoLogs[1]?.payload.responseBodyText, undefined);
+    assert.equal(infoLogs[1]?.payload.finishReason, "stop");
     assert.equal(warnLogs.length, 0);
-    assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"stream":true/);
-    assert.match(String(infoLogs[0]?.payload.requestBodyJson ?? ""), /"temperature":0.1/);
-    assert.match(String(infoLogs[1]?.payload.responseBodyText ?? ""), /分析完成/);
-    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "分析完成。");
     assert.equal(decision.trace.request.transportRequestBodyJson, undefined);
     assert.equal(decision.trace.response.transportResponseBodyText, undefined);
+
+    process.env.PAOPAO_LOG_LLM_PAYLOAD = "1";
+    await provider.runTurn(createRequest());
+    assert.equal(debugLogs.length, 3);
+    assert.equal(debugLogs[0]?.message, "LLM request payload");
+    assert.equal(debugLogs[1]?.message, "LLM response payload");
+    assert.equal(debugLogs[2]?.message, "LLM response merged");
+    assert.match(String(debugLogs[0]?.payload.requestBodyJson ?? ""), /"stream":true/);
+    assert.match(String(debugLogs[1]?.payload.responseBodyText ?? ""), /分析完成/);
+    assert.equal(getMergedResponse(debugLogs[2]?.payload)?.assistantText, "分析完成。");
   } finally {
+    if (originalFlag === undefined) {
+      delete process.env.PAOPAO_LOG_LLM_PAYLOAD;
+    } else {
+      process.env.PAOPAO_LOG_LLM_PAYLOAD = originalFlag;
+    }
     globalThis.fetch = originalFetch;
   }
 });
@@ -254,20 +274,16 @@ test("provider logs sessionId and purpose for streamed generateText requests", a
     });
 
     assert.equal(response, "session memory summary");
-    assert.equal(infoLogs.length, 3);
+    assert.equal(infoLogs.length, 2);
     assert.equal(infoLogs[0]?.message, "LLM request");
     assert.equal(infoLogs[1]?.message, "LLM response");
-    assert.equal(infoLogs[2]?.message, "LLM response merged");
     assert.equal(infoLogs[0]?.payload.sessionId, "session_memory_test");
     assert.equal(infoLogs[1]?.payload.sessionId, "session_memory_test");
-    assert.equal(infoLogs[2]?.payload.sessionId, "session_memory_test");
     assert.equal(infoLogs[0]?.payload.purpose, "session_memory");
     assert.equal(infoLogs[1]?.payload.purpose, "session_memory");
-    assert.equal(infoLogs[2]?.payload.purpose, "session_memory");
     assert.equal(infoLogs[0]?.payload.stream, true);
     assert.equal(infoLogs[1]?.payload.stream, true);
-    assert.equal(infoLogs[2]?.payload.stream, true);
-    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "session memory summary");
+    assert.equal(infoLogs[1]?.payload.finishReason, "stop");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -305,8 +321,13 @@ test("provider persists raw request and response in trace for malformed tool-lik
 
     assert.equal(requestBodies.length, 2);
     assert.match(requestBodies[1] ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
-    assert.equal(infoLogs.length, 6);
-    assert.equal(infoLogs[5]?.message, "LLM response merged");
+    const retryPayload = JSON.parse(requestBodies[1] ?? "{}") as { messages?: Array<{ role: string; content: string }> };
+    assert.equal(retryPayload.messages?.[0]?.role, "system");
+    assert.doesNotMatch(retryPayload.messages?.[0]?.content ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
+    assert.equal(retryPayload.messages?.at(-1)?.role, "user");
+    assert.match(retryPayload.messages?.at(-1)?.content ?? "", /你在上一轮尝试中用纯文本模拟了工具调用/);
+    assert.equal(infoLogs.length, 4);
+    assert.equal(infoLogs[3]?.message, "LLM response");
     assert.equal(warnLogs.length, 3);
     assert.match(decision.trace.request.transportRequestBodyJson ?? "", /"tools":\[/);
     assert.equal(decision.trace.response.transportResponseStatus, 200);
@@ -377,9 +398,10 @@ test("provider retries once when a stream simulates a tool call in plain text", 
   }
 });
 
-test("provider logs merged streamed tool call response", async () => {
+test("provider logs merged streamed tool call response at debug level when payload logging is enabled", async () => {
   const originalFetch = globalThis.fetch;
-  const { logger, infoLogs } = createLoggerSpy();
+  const originalFlag = process.env.PAOPAO_LOG_LLM_PAYLOAD;
+  const { logger, debugLogs } = createLoggerSpy();
 
   globalThis.fetch = async (_input, init) =>
     createStreamingResponse(
@@ -392,6 +414,7 @@ test("provider logs merged streamed tool call response", async () => {
     );
 
   try {
+    process.env.PAOPAO_LOG_LLM_PAYLOAD = "1";
     const provider = new OpenAICompatibleAgentTurnProvider(
       {
         baseUrl: "https://example.test/v2",
@@ -404,9 +427,9 @@ test("provider logs merged streamed tool call response", async () => {
 
     await provider.runTurn(createRequest());
 
-    assert.equal(infoLogs[2]?.message, "LLM response merged");
-    assert.equal(getMergedResponse(infoLogs[2]?.payload)?.assistantText, "继续阅读");
-    assert.deepEqual(getMergedResponse(infoLogs[2]?.payload)?.toolCalls, [
+    assert.equal(debugLogs[2]?.message, "LLM response merged");
+    assert.equal(getMergedResponse(debugLogs[2]?.payload)?.assistantText, "继续阅读");
+    assert.deepEqual(getMergedResponse(debugLogs[2]?.payload)?.toolCalls, [
       {
         id: "call_1",
         type: "function",
@@ -416,6 +439,70 @@ test("provider logs merged streamed tool call response", async () => {
         }
       }
     ]);
+  } finally {
+    if (originalFlag === undefined) {
+      delete process.env.PAOPAO_LOG_LLM_PAYLOAD;
+    } else {
+      process.env.PAOPAO_LOG_LLM_PAYLOAD = originalFlag;
+    }
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider throws retryable stream_truncated error when SSE ends without [DONE] or finish_reason", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      ['data: {"choices":[{"delta":{"content":"halfway"}}]}\n\n'].map((text) => ({ text })),
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "astron-code-latest",
+      timeoutMs: 5_000
+    });
+
+    await assert.rejects(
+      () => provider.runTurn(createRequest()),
+      (error: any) =>
+        error?.statusCode === 502 &&
+        error?.errorCode === "stream_truncated" &&
+        error?.isRetryable === true
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("provider extracts reasoningTokens from completion_tokens_details in streamed usage", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) =>
+    createStreamingResponse(
+      [
+        'data: {"choices":[{"delta":{"content":"done"}}]}\n\n',
+        'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":120,"completion_tokens":80,"completion_tokens_details":{"reasoning_tokens":50},"prompt_tokens_details":{"cached_tokens":60}}}\n\n',
+        "data: [DONE]\n\n"
+      ].map((text) => ({ text })),
+      init?.signal
+    );
+
+  try {
+    const provider = new OpenAICompatibleAgentTurnProvider({
+      baseUrl: "https://example.test/v2",
+      apiKey: "secret",
+      model: "o3-mini",
+      timeoutMs: 5_000
+    });
+    const decision = await provider.runTurn(createRequest());
+    assert.deepEqual(decision.usage, {
+      inputTokens: 120,
+      outputTokens: 80,
+      reasoningTokens: 50,
+      cacheReadInputTokens: 60
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -48,6 +48,7 @@ export type QueryTurnRequestSummary = {
 export type QueryTurnUsage = {
   inputTokens: number;
   outputTokens?: number;
+  reasoningTokens?: number;
   cacheCreationInputTokens?: number;
   cacheReadInputTokens?: number;
 };

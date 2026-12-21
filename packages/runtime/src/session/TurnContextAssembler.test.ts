@@ -154,3 +154,116 @@ test("TurnContextAssembler caches relevantMemoryNote across iterations and refre
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("TurnContextAssembler deduplicates unchanged dynamic notes across iterations in the same run", () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "paopao-tca-dedupe-"));
+  try {
+    const storageLayout = new StorageLayout({ dataRoot: tempRoot });
+    const memoryStore = new MemoryStore({ storageLayout });
+    const workspaceId = "ws_tca_dedupe";
+    const workspaceRoot = path.join(tempRoot, "repo");
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+
+    let browserTitle = "Page V1";
+    const assembler = new TurnContextAssembler({
+      memoryStore,
+      customInstructionsManager: new CustomInstructionsManager({ defaultDir: tempRoot }),
+      getBrowserSession: () => ({
+        sessionId: "sess_1",
+        workspaceId,
+        status: "ready",
+        live: true,
+        url: "https://example.test",
+        title: browserTitle,
+        textPreview: "hello",
+        interactables: [],
+        lastAction: "open",
+        lastScreenshotPath: null,
+        updatedAt: "2026-12-15T10:00:00.000Z"
+      }) as any,
+      listDiscoverableSkills: () => [],
+      findSkillsMatchingFilePaths: () => [],
+      selectSkills: () => ({ candidates: [], autoActivatedSkillIds: [] }),
+      loadSkill: () => null,
+      listActiveSkills: () => [],
+      activateSkill: () => {
+        throw new Error("not expected");
+      },
+      recordSkillLoad: () => null
+    });
+
+    const workspace: WorkspaceSnapshot = {
+      id: workspaceId,
+      name: "test",
+      rootPath: workspaceRoot,
+      folders: [],
+      defaultFolderId: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+      lastOpenedAt: "2026-12-15T10:00:00.000Z"
+    };
+    const session: SessionSnapshot = {
+      id: "sess_1",
+      workspaceId,
+      title: "Browser session",
+      titleSource: "manual",
+      kind: "primary",
+      parentSessionId: null,
+      taskId: null,
+      status: "idle",
+      createdAt: "2026-12-15T10:00:00.000Z",
+      updatedAt: "2026-12-15T10:00:00.000Z",
+      lastMessageAt: "2026-12-15T10:00:00.000Z",
+      messageCount: 1,
+      compactedMessageCount: 0,
+      latestUserPrompt: "check page",
+      latestToolCallId: null,
+      latestToolName: null
+    };
+    const runContextCache: TurnRunContextCache = {};
+    const baseInput = {
+      workspace,
+      session,
+      initialUserPrompt: "check page",
+      activeTask: null,
+      visibleMessages: [],
+      compaction: null,
+      normalizedTranscript: {
+        messages: [{ role: "user" as const, content: "check page" }],
+        droppedDuplicateToolUses: 0,
+        droppedOrphanToolResults: 0,
+        compactedToolResults: 0,
+        collapsedToolCalls: 0,
+        issues: []
+      },
+      hadTrailingUserMessage: false,
+      agentDefinition: null,
+      agentType: "general",
+      appSettings: { accessPermission: "read_only" } as unknown as AppSettings,
+      sessionWorkingDirectories: {
+        sessionDataDir: tempRoot,
+        sessionOutputDir: tempRoot,
+        sessionScratchDir: tempRoot,
+        allowedRoots: [workspaceRoot]
+      }
+    };
+
+    const getTrailingReminder = (prompt: ReturnType<TurnContextAssembler["assembleTurnPrompt"]>) => {
+      const last = prompt.queryMessages.at(-1);
+      return last?.role === "system" && typeof last.content === "string" && last.content.includes("<system-reminder>")
+        ? last.content
+        : "";
+    };
+
+    const p1 = assembler.assembleTurnPrompt({ ...baseInput, iterationNo: 1, runContextCache });
+    assert.match(getTrailingReminder(p1), /title: Page V1/);
+
+    const p2 = assembler.assembleTurnPrompt({ ...baseInput, iterationNo: 2, runContextCache });
+    assert.equal(getTrailingReminder(p2), "");
+
+    browserTitle = "Page V2";
+    const p3 = assembler.assembleTurnPrompt({ ...baseInput, iterationNo: 3, runContextCache });
+    assert.match(getTrailingReminder(p3), /title: Page V2/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

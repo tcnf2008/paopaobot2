@@ -31,9 +31,15 @@ export type AnthropicAgentTurnConfig = {
   timeoutMs: number;
   maxOutputTokens?: number;
   enablePromptCaching?: boolean;
+  sendPromptCacheBeta?: boolean;
   thinkingConfig?: ModelThinkingConfig;
   thinkingEffort?: ThinkingEffort | null;
 };
+
+function shouldLogFullLlmPayload(): boolean {
+  const flag = process.env.PAOPAO_LOG_LLM_PAYLOAD?.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
 
 export type AnthropicCacheControl = {
   type: "ephemeral";
@@ -201,6 +207,9 @@ export function readAnthropicAgentTurnConfig(
   const enablePromptCaching =
     overrides.enablePromptCaching ??
     (env.PAOPAO_ANTHROPIC_DISABLE_PROMPT_CACHE !== "true" && env.PAOPAO_ANTHROPIC_DISABLE_PROMPT_CACHE !== "1");
+  const sendPromptCacheBeta =
+    overrides.sendPromptCacheBeta ??
+    (env.PAOPAO_ANTHROPIC_DISABLE_CACHE_BETA !== "true" && env.PAOPAO_ANTHROPIC_DISABLE_CACHE_BETA !== "1");
 
   if (!baseUrl || !apiKey || !model) {
     return null;
@@ -214,6 +223,7 @@ export function readAnthropicAgentTurnConfig(
     timeoutMs: Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : 60_000,
     maxOutputTokens: Number.isFinite(maxOutputTokensValue) && maxOutputTokensValue > 0 ? maxOutputTokensValue : 8_192,
     enablePromptCaching,
+    sendPromptCacheBeta,
     thinkingConfig: overrides.thinkingConfig,
     thinkingEffort: overrides.thinkingEffort ?? null
   };
@@ -383,11 +393,17 @@ export function toAnthropicMessages(
     }
   }
 
-  // 若存在后续动态 system 备注，合并为一个不带 cache_control 的 block
+  // 若存在后续静态/低频 system 备注（如 memory manifest、已激活 skill 正文），合并为第二个 block；
+  // 当内容达到一定规模时也注入 cache_control（与 tools、system[0]、倒数第二个 user 合计不超过 4 个断点），
+  // 保障首轮长 Skill / Memory 上下文也能享受 Prompt Caching。
   if (systemParts.length > 0) {
+    const mergedSystemNotes = systemParts.join("\n\n");
     systemBlocks.push({
       type: "text",
-      text: systemParts.join("\n\n")
+      text: mergedSystemNotes,
+      ...(enableCache && mergedSystemNotes.length >= 512
+        ? { cache_control: { type: "ephemeral" as const } }
+        : {})
     });
   }
 
@@ -857,8 +873,9 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
       ? AbortSignal.any([idleTimeout.signal, input.signal])
       : idleTimeout.signal;
 
-    const sanitizedRequestBodyJson = sanitizeAnthropicJsonForLog(requestBodyJson);
     const enablePromptCaching = this.config.enablePromptCaching ?? true;
+    const sendPromptCacheBeta = this.config.sendPromptCacheBeta ?? true;
+    const logPayload = shouldLogFullLlmPayload();
     this.logger?.info(
       {
         provider: "anthropic",
@@ -869,10 +886,22 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         requestUrl,
         stream: true,
         sessionId: input.sessionId ?? null,
-        requestBodyJson: sanitizedRequestBodyJson
+        messageCount: payload.messages.length,
+        toolCount: payload.tools?.length ?? 0,
+        requestBodyBytes: requestBodyJson.length
       },
       "LLM request"
     );
+    if (logPayload) {
+      this.logger?.debug(
+        {
+          provider: "anthropic",
+          sessionId: input.sessionId ?? null,
+          requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+        },
+        "LLM request payload"
+      );
+    }
 
     let response: Response;
     try {
@@ -881,7 +910,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         "x-api-key": this.config.apiKey,
         "anthropic-version": "2023-06-01"
       };
-      if (enablePromptCaching) {
+      if (enablePromptCaching && sendPromptCacheBeta) {
         headers["anthropic-beta"] = "prompt-caching-2024-07-31";
       }
       response = await fetch(requestUrl, {
@@ -1242,7 +1271,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
           transcriptMessageCount: input.prompt.queryMessages.length,
           transcriptMessages: sanitizeMessagesForTrace(input.prompt.queryMessages),
           compacted: input.prompt.compacted,
-          transportRequestBodyJson: sanitizedRequestBodyJson
+          transportRequestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
         },
         response: {
           finishReason,
@@ -1363,6 +1392,7 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
   }> {
     const requestUrl = buildMessagesUrl(this.config.baseUrl);
     const requestBodyJson = JSON.stringify(payload);
+    const logPayload = shouldLogFullLlmPayload();
     this.logger?.info(
       {
         provider: "anthropic",
@@ -1373,18 +1403,31 @@ export class AnthropicAgentTurnProvider implements QueryTurnProvider {
         requestUrl,
         sessionId: logContext.sessionId ?? null,
         purpose: logContext.purpose ?? null,
-        requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+        messageCount: payload.messages.length,
+        requestBodyBytes: requestBodyJson.length
       },
       "LLM request"
     );
+    if (logPayload) {
+      this.logger?.debug(
+        {
+          provider: "anthropic",
+          sessionId: logContext.sessionId ?? null,
+          purpose: logContext.purpose ?? null,
+          requestBodyJson: sanitizeAnthropicJsonForLog(requestBodyJson)
+        },
+        "LLM request payload"
+      );
+    }
 
     const enablePromptCaching = this.config.enablePromptCaching ?? true;
+    const sendPromptCacheBeta = this.config.sendPromptCacheBeta ?? true;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "x-api-key": this.config.apiKey,
       "anthropic-version": "2023-06-01"
     };
-    if (enablePromptCaching) {
+    if (enablePromptCaching && sendPromptCacheBeta) {
       headers["anthropic-beta"] = "prompt-caching-2024-07-31";
     }
     const response = await fetch(requestUrl, {

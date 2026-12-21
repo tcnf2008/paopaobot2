@@ -237,3 +237,19 @@ test("QueryLoop.resolveCompactedSummaryText avoids duplicate concatenation when 
   const count = (resolved.match(/旧历史摘要：已初始化数据库/g) || []).length;
   assert.equal(count, 1);
 });
+
+test("QueryLoop.enforceCompactionSummaryTokenLimit prioritizes high-priority markdown sections", () => {
+  const filler = "常规探索过程日志，无关键结论。".repeat(80);
+  const summary = [
+    "# Goal\n完成 P2 性能优化与稳定性验证。",
+    `## Exploration Log\n${filler}`,
+    "## Open Questions\n确认线上缓存命中率是否稳定提升。"
+  ].join("\n\n");
+
+  const limited = QueryLoop.enforceCompactionSummaryTokenLimit(summary, 500);
+  assert.match(limited, /# Goal/);
+  assert.match(limited, /## Open Questions/);
+  assert.match(limited, /确认线上缓存命中率是否稳定提升/);
+  assert.doesNotMatch(limited, /## Exploration Log/);
+  assert.match(limited, /部分低优先级章节已按 500 tokens 预算精简/);
+});

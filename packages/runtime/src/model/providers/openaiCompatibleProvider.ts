@@ -56,6 +56,9 @@ type OpenAICompatibleChatCompletionResponse = {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    completion_tokens_details?: {
+      reasoning_tokens?: number;
+    };
     prompt_tokens_details?: {
       cached_tokens?: number;
     };
@@ -88,6 +91,9 @@ type OpenAICompatibleChatCompletionChunk = {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    completion_tokens_details?: {
+      reasoning_tokens?: number;
+    };
     prompt_tokens_details?: {
       cached_tokens?: number;
     };
@@ -446,11 +452,17 @@ type ProviderLogContext = {
 };
 
 const MODEL_TEMPERATURE = 0.1;
+const MAX_TRANSPORT_RESPONSE_LOG_CHARS = 256 * 1024;
 const SIMULATED_TOOL_CALL_RETRY_PROMPT = [
   "你在上一轮尝试中用纯文本模拟了工具调用。",
   "不要在 assistant 内容里描述工具调用。",
   "要么发出合法的结构化工具调用，要么正常直接回答。"
 ].join("\n");
+
+function shouldLogFullLlmPayload(): boolean {
+  const flag = process.env.PAOPAO_LOG_LLM_PAYLOAD?.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
 
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
@@ -647,7 +659,16 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       return;
     }
 
-    aggregation.transportResponseBodyText += chunkText;
+    if (aggregation.transportResponseBodyText.length >= MAX_TRANSPORT_RESPONSE_LOG_CHARS) {
+      return;
+    }
+
+    const remaining = MAX_TRANSPORT_RESPONSE_LOG_CHARS - aggregation.transportResponseBodyText.length;
+    if (chunkText.length <= remaining) {
+      aggregation.transportResponseBodyText += chunkText;
+    } else {
+      aggregation.transportResponseBodyText += `${chunkText.slice(0, remaining)}\n...[truncated]`;
+    }
   }
 
   private createStreamIdleTimeoutController(): StreamIdleTimeoutController {
@@ -697,6 +718,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
   }): void {
+    const logPayload = shouldLogFullLlmPayload();
     this.logger?.info(
       {
         requestId: input.requestId,
@@ -708,10 +730,21 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         stream: input.stream,
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
-        requestBodyJson: sanitizeJsonForLog(input.requestBodyJson)
+        requestBodyBytes: input.requestBodyJson.length
       },
       "LLM request"
     );
+    if (logPayload) {
+      this.logger?.debug(
+        {
+          requestId: input.requestId,
+          sessionId: input.sessionId ?? null,
+          purpose: input.purpose ?? null,
+          requestBodyJson: sanitizeJsonForLog(input.requestBodyJson)
+        },
+        "LLM request payload"
+      );
+    }
   }
 
   private logTransportResponse(input: {
@@ -722,7 +755,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     stream: boolean;
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
+    usage?: QueryTurnUsage | null;
+    finishReason?: string | null;
   }): void {
+    const logPayload = shouldLogFullLlmPayload();
     this.logger?.info(
       {
         requestId: input.requestId,
@@ -733,10 +769,24 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         sessionId: input.sessionId ?? null,
         purpose: input.purpose ?? null,
         responseStatus: input.responseStatus,
-        responseBodyText: input.responseBodyText
+        responseBodyBytes: input.responseBodyText.length,
+        finishReason: input.finishReason ?? null,
+        usage: input.usage ?? null
       },
       "LLM response"
     );
+    if (logPayload) {
+      this.logger?.debug(
+        {
+          requestId: input.requestId,
+          sessionId: input.sessionId ?? null,
+          purpose: input.purpose ?? null,
+          responseStatus: input.responseStatus,
+          responseBodyText: input.responseBodyText
+        },
+        "LLM response payload"
+      );
+    }
   }
 
   private logMergedStreamResponse(input: {
@@ -745,7 +795,10 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     sessionId?: string | null;
     purpose?: ModelTextGenerationPurpose;
   }): void {
-    this.logger?.info(
+    if (!shouldLogFullLlmPayload()) {
+      return;
+    }
+    this.logger?.debug(
       {
         requestId: input.requestId,
         model: this.config.model,
@@ -800,17 +853,31 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
   }
 
   private insertRetrySystemPrompt(messages: OpenAIChatMessage[]): OpenAIChatMessage[] {
-    const insertedMessages = [...messages];
-    let insertIndex = 0;
-    while (insertIndex < insertedMessages.length && insertedMessages[insertIndex]?.role === "system") {
-      insertIndex += 1;
+    // 尾部追加重试提示（合并到末条 user 消息或新增尾部 user 消息），
+    // 避免插入头部 system 区域击穿 Prefix Cache，同时兼容禁止中插 system 的网关。
+    const appendedMessages = messages.map((msg) => msg);
+    const reminder = `<system-reminder>\n${SIMULATED_TOOL_CALL_RETRY_PROMPT}\n</system-reminder>`;
+    const lastMessage = appendedMessages[appendedMessages.length - 1];
+    if (lastMessage && lastMessage.role === "user") {
+      if (typeof lastMessage.content === "string") {
+        appendedMessages[appendedMessages.length - 1] = {
+          role: "user",
+          content: lastMessage.content ? `${lastMessage.content}\n\n${reminder}` : reminder
+        };
+      } else {
+        appendedMessages[appendedMessages.length - 1] = {
+          role: "user",
+          content: [...lastMessage.content, { type: "text", text: reminder }]
+        };
+      }
+      return appendedMessages;
     }
 
-    insertedMessages.splice(insertIndex, 0, {
-      role: "system",
-      content: SIMULATED_TOOL_CALL_RETRY_PROMPT
+    appendedMessages.push({
+      role: "user",
+      content: reminder
     });
-    return insertedMessages;
+    return appendedMessages;
   }
 
   private ensureToolCallSlot(
@@ -865,9 +932,15 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       const cachedTokens =
         chunk.usage.prompt_tokens_details?.cached_tokens ??
         chunk.usage.prompt_cache_hit_tokens;
+      const rawReasoning = chunk.usage.completion_tokens_details?.reasoning_tokens;
+      const reasoningTokens =
+        typeof rawReasoning === "number" && Number.isFinite(rawReasoning) && rawReasoning >= 0
+          ? rawReasoning
+          : undefined;
       aggregation.usage = {
         inputTokens: chunk.usage.prompt_tokens,
         outputTokens: chunk.usage.completion_tokens,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(typeof cachedTokens === "number" ? { cacheReadInputTokens: cachedTokens } : {})
       };
     }
@@ -1238,6 +1311,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let receivedDone = false;
     let streamFinished = false;
 
     try {
@@ -1278,6 +1352,7 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
             continue;
           }
           if (data === "[DONE]") {
+            receivedDone = true;
             streamFinished = true;
             yield {
               type: "completed",
@@ -1314,7 +1389,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       const trailing = buffer.trim();
       if (trailing.startsWith("data:")) {
         const data = trailing.slice(5).trim();
-        if (data && data !== "[DONE]") {
+        if (data === "[DONE]") {
+          receivedDone = true;
+        } else if (data) {
           let parsedChunk: OpenAICompatibleChatCompletionChunk | null = null;
           try {
             parsedChunk = JSON.parse(data) as OpenAICompatibleChatCompletionChunk;
@@ -1340,6 +1417,14 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         }
       }
 
+      if (!receivedDone && aggregation.finishReason === null && !signal.aborted) {
+        throw createModelRequestError({
+          statusCode: 502,
+          errorCode: "stream_truncated",
+          message: "OpenAI-compatible stream ended unexpectedly before [DONE] or finish_reason."
+        });
+      }
+
       streamFinished = true;
       yield {
         type: "completed",
@@ -1362,7 +1447,9 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
         responseBodyText: aggregation.transportResponseBodyText,
         stream: true,
         sessionId: logContext.sessionId,
-        purpose: logContext.purpose
+        purpose: logContext.purpose,
+        usage: aggregation.usage,
+        finishReason: aggregation.finishReason
       });
       this.logMergedStreamResponse({
         requestId,
@@ -1400,9 +1487,15 @@ export class OpenAICompatibleAgentTurnProvider implements QueryTurnProvider {
       const cachedTokens =
         completion.parsed.usage.prompt_tokens_details?.cached_tokens ??
         completion.parsed.usage.prompt_cache_hit_tokens;
+      const rawReasoning = completion.parsed.usage.completion_tokens_details?.reasoning_tokens;
+      const reasoningTokens =
+        typeof rawReasoning === "number" && Number.isFinite(rawReasoning) && rawReasoning >= 0
+          ? rawReasoning
+          : undefined;
       aggregation.usage = {
         inputTokens: completion.parsed.usage.prompt_tokens,
         outputTokens: completion.parsed.usage.completion_tokens,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(typeof cachedTokens === "number" ? { cacheReadInputTokens: cachedTokens } : {})
       };
     }

@@ -550,3 +550,55 @@ test("applyAnthropicThinkingPayload raises adaptive max_tokens, caps opus-4-1 at
   );
   assert.equal(explicitSmall.max_tokens, 4_096);
 });
+
+test("toAnthropicMessages caches large secondary static system notes (>= 512 chars)", () => {
+  const largeNotes = "S".repeat(600);
+  const projected = toAnthropicMessages(
+    [
+      { role: "system", content: "base system prompt" },
+      { role: "system", content: largeNotes },
+      { role: "user", content: "hello" }
+    ],
+    { enablePromptCaching: true }
+  );
+
+  assert.equal(projected.system?.length, 2);
+  assert.deepEqual(projected.system?.[0]?.cache_control, { type: "ephemeral" });
+  assert.deepEqual(projected.system?.[1]?.cache_control, { type: "ephemeral" });
+});
+
+test("AnthropicAgentTurnProvider omits anthropic-beta cache header when sendPromptCacheBeta is false", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedHeaders: Record<string, string> = {};
+  globalThis.fetch = async (_input, init) => {
+    capturedHeaders = (init?.headers as Record<string, string>) ?? {};
+    return new Response(
+      JSON.stringify({
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        stop_reason: "end_turn"
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  try {
+    const provider = new AnthropicAgentTurnProvider({
+      baseUrl: "https://api.anthropic.com",
+      apiKey: "test-key",
+      model: "claude-sonnet-4-5",
+      timeoutMs: 5_000,
+      enablePromptCaching: true,
+      sendPromptCacheBeta: false
+    });
+    const text = await provider.generateText({
+      workspaceRoot: "/tmp/workspace",
+      messages: [{ role: "user", content: "ping" }]
+    });
+    assert.equal(text, "ok");
+    assert.equal(capturedHeaders["anthropic-beta"], undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

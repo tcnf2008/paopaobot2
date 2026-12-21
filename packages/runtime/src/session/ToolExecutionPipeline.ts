@@ -775,8 +775,13 @@ export class ToolExecutionPipeline {
     return sanitizeAssistantTextForDisplay(boundedText, true) ?? "";
   }
 
-  repairTranscript(workspace: WorkspaceSnapshot, sessionId: string) {
-    const messages = this.options.transcriptStore.listMessages(workspace.id, sessionId);
+  repairTranscript(
+    workspace: WorkspaceSnapshot,
+    sessionId: string,
+    existingMessages?: TranscriptMessageSnapshot[]
+  ) {
+    const messages =
+      existingMessages ?? this.options.transcriptStore.listMessages(workspace.id, sessionId);
     const repaired = repairTranscriptForRuntime({
       transcriptStore: this.options.transcriptStore,
       workspace,

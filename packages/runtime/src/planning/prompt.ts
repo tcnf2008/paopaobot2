@@ -568,6 +568,16 @@ function buildCompactionPrelude(compaction: SessionCompactionSnapshot): QueryPro
   };
 }
 
+function serializeToolDefinitionsCompact(tools: ModelToolDefinition[]): string {
+  return JSON.stringify(
+    tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.input_schema
+    }))
+  );
+}
+
 export function buildQueryTurnPrompt(input: {
   workspaceRoot: string;
   workspaceFolders?: Array<{ name: string; path: string; isDefaultCwd: boolean }>;
@@ -654,15 +664,7 @@ export function buildQueryTurnPrompt(input: {
     systemPrompt,
     iterationNo: input.iterationNo,
     tools,
-    toolDefinitionsJson: JSON.stringify(
-      tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        input_schema: tool.input_schema
-      })),
-      null,
-      2
-    ),
+    toolDefinitionsJson: serializeToolDefinitionsCompact(tools),
     availableToolNames,
     queryMessages,
     transcriptDebugText,

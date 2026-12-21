@@ -404,6 +404,26 @@ export class QueryLoop {
     return dedupedReversed.reverse();
   }
 
+  /**
+   * 保留头部核心早期条目 + 尾部最新条目（去重），避免超长任务中早期确立的目标、约束或未解决问题被挤出。
+   */
+  private static dedupeHeadTail(items: string[], headLimit = 4, tailLimit = 12): string[] {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of items) {
+      const value = raw?.trim();
+      if (!value || seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      unique.push(value);
+    }
+    if (unique.length <= headLimit + tailLimit) {
+      return unique;
+    }
+    return [...unique.slice(0, headLimit), ...unique.slice(-tailLimit)];
+  }
+
   private static async runWithConcurrencyLimit<T, R>(
     items: readonly T[],
     concurrency: number,
@@ -445,6 +465,9 @@ export class QueryLoop {
     return `${execution.plan.toolName}::${targetCandidate}`;
   }
 
+  private static readonly HIGH_PRIORITY_SUMMARY_SECTION_RE =
+    /(?:未解决|待办|风险|阻塞|约束|决策|目标|当前状态|文件|错误|open|todo|pending|risk|block|constraint|decision|goal|current state|files|errors|task)/iu;
+
   static enforceCompactionSummaryTokenLimit(
     summaryText: string,
     maxTokens: number = QueryLoop.MAX_COMPACTED_SUMMARY_TOKENS
@@ -454,6 +477,49 @@ export class QueryLoop {
     if (tokens <= maxTokens) {
       return trimmed;
     }
+
+    // 优先按 Markdown 标题（#/##/###）分节权重裁剪，避免无差别腰斩中间的关键决策/未解决问题章节
+    const sectionParts = trimmed.split(/(?=^#{1,3}\s+)/m).map((part) => part.trim()).filter(Boolean);
+    if (sectionParts.length >= 3) {
+      const scored = sectionParts.map((text, index) => {
+        const headingLine = text.split("\n", 1)[0] ?? "";
+        const isHighPriority =
+          index === 0 ||
+          index === sectionParts.length - 1 ||
+          QueryLoop.HIGH_PRIORITY_SUMMARY_SECTION_RE.test(headingLine);
+        const sectionTokens = estimateTextTokens(text);
+        return { index, text, isHighPriority, sectionTokens };
+      });
+      const selected = new Set<number>();
+      let usedTokens = 0;
+      const marker = `... [部分低优先级章节已按 ${maxTokens} tokens 预算精简] ...`;
+      const markerTokens = estimateTextTokens(marker);
+      const budgetWithMarker = Math.max(1, maxTokens - markerTokens - 4);
+
+      // 第一轮：优先纳入首节、末节与高权重章节
+      for (const item of scored) {
+        if (!item.isHighPriority) continue;
+        const sepTokens = selected.size > 0 ? 2 : 0;
+        if (usedTokens + sepTokens + item.sectionTokens <= budgetWithMarker) {
+          selected.add(item.index);
+          usedTokens += sepTokens + item.sectionTokens;
+        }
+      }
+      // 第二轮：按原顺序补充剩余章节
+      for (const item of scored) {
+        if (selected.has(item.index)) continue;
+        const sepTokens = selected.size > 0 ? 2 : 0;
+        if (usedTokens + sepTokens + item.sectionTokens <= budgetWithMarker) {
+          selected.add(item.index);
+          usedTokens += sepTokens + item.sectionTokens;
+        }
+      }
+      if (selected.size > 0 && selected.size < scored.length) {
+        const keptParts = scored.filter((item) => selected.has(item.index)).map((item) => item.text);
+        return `${keptParts.join("\n\n")}\n\n${marker}`;
+      }
+    }
+
     const charsPerToken = Math.max(1.2, trimmed.length / Math.max(1, tokens));
     const maxChars = Math.floor(maxTokens * charsPerToken);
     const targetHead = Math.floor(maxChars * 0.7);
@@ -562,6 +628,8 @@ export class QueryLoop {
 
   private static readonly REACTIVE_COMPACTION_RETAIN_CANDIDATES = [6, 4, 2] as const;
 
+  private static readonly FULL_BUDGET_COMPACT_MIN_NEW_MESSAGES = 6;
+
   private static readonly DOOM_LOOP_WARN_THRESHOLD = 3;
 
   private static readonly DOOM_LOOP_ABORT_THRESHOLD = 5;
@@ -634,7 +702,9 @@ export class QueryLoop {
     let modelRetryCount = 0;
     let reactiveCompactionCount = 0;
     let didFullBudgetCompactThisTurn = false;
+    let lastFullCompactMessageCount: number | null = null;
     let lastObservedInputTokens: number | null = null;
+    let lastPromptOverheadTokens: number | null = null;
     let lastFailedToolSignature: string | null = null;
     let consecutiveSameToolFailureCount = 0;
     const recentFailureTargetWindow: Array<string | null> = [];
@@ -655,7 +725,9 @@ export class QueryLoop {
     const runUsageMetrics = {
       modelCalls: 0,
       inputTokens: 0,
+      uncachedInputTokens: 0,
       outputTokens: 0,
+      reasoningTokens: 0,
       cacheReadInputTokens: 0,
       cacheCreationInputTokens: 0
     };
@@ -673,22 +745,28 @@ export class QueryLoop {
         if (this.finishSessionIfCancelled(input.workspace, session, input.promptId)) {
           return;
         }
-        const repairedMessages = this.toolPipeline.repairTranscript(input.workspace, input.sessionId);
+        const initialMessages = this.options.transcriptStore.listMessages(
+          input.workspace.id,
+          input.sessionId
+        );
+        const repairedMessages = this.toolPipeline.repairTranscript(
+          input.workspace,
+          input.sessionId,
+          initialMessages
+        );
+        const messages =
+          repairedMessages.appendedMessages.length > 0
+            ? [...initialMessages, ...repairedMessages.appendedMessages]
+            : initialMessages;
         if (repairedMessages.appendedMessages.length > 0) {
           this.updateSession(input.workspace, session.id, {
             status: "retrying",
             lastMessageAt: repairedMessages.appendedMessages.at(-1)?.createdAt ?? session.lastMessageAt,
-            messageCount:
-              repairedMessages.appendedMessages.at(-1)?.sequenceNo ??
-              this.options.transcriptStore.listMessages(input.workspace.id, input.sessionId).length
+            messageCount: repairedMessages.appendedMessages.at(-1)?.sequenceNo ?? messages.length
           });
         }
 
         const compaction = this.options.transcriptStore.readCompaction(
-          input.workspace.id,
-          input.sessionId
-        );
-        const messages = this.options.transcriptStore.listMessages(
           input.workspace.id,
           input.sessionId
         );
@@ -707,6 +785,7 @@ export class QueryLoop {
           input.signal,
           {
             observedInputTokens: lastObservedInputTokens,
+            estimatedOverheadTokens: lastPromptOverheadTokens ?? 0,
             microcompactLatched,
             collapseContextLatched,
             modelTier: turnModelTier,
@@ -714,7 +793,10 @@ export class QueryLoop {
           }
         );
         if (!reusedView) {
+          lastFullCompactMessageCount = messages.length;
+          runContextCache.lastDynamicNoteSignatures = undefined;
           lastObservedInputTokens = null;
+          lastPromptOverheadTokens = null;
           microcompactLatched = false;
           collapseContextLatched = false;
         } else {
@@ -885,36 +967,63 @@ export class QueryLoop {
           toolDefinitionsJson: prompt.toolDefinitionsJson,
           contextBudget
         });
+        const transcriptOnlyTokens = estimateQueryProtocolMessagesTokens(
+          normalizedTranscript.messages
+        );
+        lastPromptOverheadTokens = Math.max(0, contextUsage.usedTokens - transcriptOnlyTokens);
         // 全量预算水位检查：将 systemPrompt、toolDefinitionsJson、contextNotes（Skills/Memories）
         // 与 compactionPrelude 一并纳入触发判定，避免仅按对话历史估算而漏算固定/动态开销。
+        // 增加消息增量冷却：防止固定开销本身接近/超过阈值时，每执行一次工具就重复触发全量 LLM 摘要压缩。
+        const inFullBudgetCompactCooldown =
+          lastFullCompactMessageCount !== null &&
+          messages.length - lastFullCompactMessageCount < QueryLoop.FULL_BUDGET_COMPACT_MIN_NEW_MESSAGES;
         if (
           !didFullBudgetCompactThisTurn &&
           reusedView !== null &&
           contextUsage.usedTokens > contextBudget.compactionTriggerTokens
         ) {
-          const fullBudgetCompactResult = await this.compactTranscriptIfNeeded(
-            input.workspace,
-            refreshedSession,
-            messages,
-            refreshedCompaction,
-            input.signal,
-            {
-              forceCompact: true,
-              modelTier: turnModelTier,
-              emergencyCompactLevel,
-              retainCandidates: [
-                QueryLoop.COMPACTION_RETAIN_RECENT,
-                ...QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
-              ]
+          if (inFullBudgetCompactCooldown) {
+            this.options.logger.debug(
+              {
+                sessionId: input.sessionId,
+                iterationNo: iteration,
+                usedTokens: contextUsage.usedTokens,
+                compactionTriggerTokens: contextBudget.compactionTriggerTokens,
+                messagesSinceLastCompact: messages.length - (lastFullCompactMessageCount ?? 0),
+                minNewMessages: QueryLoop.FULL_BUDGET_COMPACT_MIN_NEW_MESSAGES
+              },
+              "Skipping proactive full-budget compaction during cooldown window"
+            );
+          } else {
+            const fullBudgetCompactResult = await this.compactTranscriptIfNeeded(
+              input.workspace,
+              refreshedSession,
+              messages,
+              refreshedCompaction,
+              input.signal,
+              {
+                forceCompact: true,
+                modelTier: turnModelTier,
+                emergencyCompactLevel,
+                retainCandidates: [
+                  QueryLoop.COMPACTION_RETAIN_RECENT,
+                  ...QueryLoop.REACTIVE_COMPACTION_RETAIN_CANDIDATES
+                ]
+              }
+            );
+            if (fullBudgetCompactResult === null) {
+              didFullBudgetCompactThisTurn = true;
+              lastFullCompactMessageCount = messages.length;
+              runContextCache.lastDynamicNoteSignatures = undefined;
+              lastObservedInputTokens = null;
+              lastPromptOverheadTokens = null;
+              microcompactLatched = false;
+              collapseContextLatched = false;
+              iteration -= 1;
+              continue;
             }
-          );
-          if (fullBudgetCompactResult === null) {
-            didFullBudgetCompactThisTurn = true;
-            lastObservedInputTokens = null;
-            microcompactLatched = false;
-            collapseContextLatched = false;
-            iteration -= 1;
-            continue;
+            // 未找到安全切点时也进入冷却，避免每轮在固定开销超标下重复执行切分评估
+            lastFullCompactMessageCount = messages.length;
           }
         }
         this.updateSession(input.workspace, refreshedSession.id, {
@@ -961,16 +1070,27 @@ export class QueryLoop {
             const cacheReadTokens = turnUsage?.cacheReadInputTokens ?? 0;
             const cacheCreationTokens = turnUsage?.cacheCreationInputTokens ?? 0;
             const outputTokens = turnUsage?.outputTokens ?? 0;
-            runUsageMetrics.modelCalls += 1;
-            runUsageMetrics.inputTokens += observedInput;
-            runUsageMetrics.outputTokens += outputTokens;
-            runUsageMetrics.cacheReadInputTokens += cacheReadTokens;
-            runUsageMetrics.cacheCreationInputTokens += cacheCreationTokens;
+            const rawReasoning = turnUsage?.reasoningTokens ?? 0;
+            const reasoningTokens =
+              typeof rawReasoning === "number" && Number.isFinite(rawReasoning) && rawReasoning >= 0
+                ? rawReasoning
+                : 0;
             // Anthropic usage.inputTokens 已包含 cacheRead + cacheCreation，取 max 避免重复累加分母
             const totalPromptTokens = Math.max(
               observedInput,
               cacheReadTokens + cacheCreationTokens
             );
+            const uncachedInputTokens = Math.max(
+              0,
+              totalPromptTokens - cacheReadTokens - cacheCreationTokens
+            );
+            runUsageMetrics.modelCalls += 1;
+            runUsageMetrics.inputTokens += totalPromptTokens;
+            runUsageMetrics.uncachedInputTokens += uncachedInputTokens;
+            runUsageMetrics.outputTokens += outputTokens;
+            runUsageMetrics.reasoningTokens += reasoningTokens;
+            runUsageMetrics.cacheReadInputTokens += cacheReadTokens;
+            runUsageMetrics.cacheCreationInputTokens += cacheCreationTokens;
             const cacheHitRate =
               totalPromptTokens > 0
                 ? Number(((cacheReadTokens / totalPromptTokens) * 100).toFixed(1))
@@ -979,12 +1099,16 @@ export class QueryLoop {
               {
                 sessionId: input.sessionId,
                 iterationNo: iteration,
-                inputTokens: observedInput,
+                totalPromptTokens,
+                uncachedInputTokens,
                 outputTokens,
+                reasoningTokens,
                 cacheReadInputTokens: cacheReadTokens,
                 cacheCreationInputTokens: cacheCreationTokens,
                 cacheHitRatePct: cacheHitRate,
                 cumulativeInputTokens: runUsageMetrics.inputTokens,
+                cumulativeUncachedInputTokens: runUsageMetrics.uncachedInputTokens,
+                cumulativeReasoningTokens: runUsageMetrics.reasoningTokens,
                 cumulativeCacheReadTokens: runUsageMetrics.cacheReadInputTokens
               },
               "Model turn usage recorded"
@@ -1048,7 +1172,10 @@ export class QueryLoop {
               );
               if (reactiveResult === null) {
                 reactiveCompactionCount += 1;
+                lastFullCompactMessageCount = latestMessages.length;
+                runContextCache.lastDynamicNoteSignatures = undefined;
                 lastObservedInputTokens = null;
+                lastPromptOverheadTokens = null;
                 microcompactLatched = false;
                 collapseContextLatched = false;
                 didFullBudgetCompactThisTurn = true;
@@ -1624,6 +1751,7 @@ export class QueryLoop {
     options?: {
       forceCompact?: boolean;
       observedInputTokens?: number | null;
+      estimatedOverheadTokens?: number;
       microcompactLatched?: boolean;
       collapseContextLatched?: boolean;
       modelTier?: "primary" | "fast";
@@ -1658,6 +1786,7 @@ export class QueryLoop {
     let normalizedTranscript: ReturnType<typeof normalizeTranscriptForModel>;
     let savedByCompressionTokens = 0;
 
+    const estimatedOverheadTokens = Math.max(0, options?.estimatedOverheadTokens ?? 0);
     if (mustCollapse) {
       normalizedTranscript = this.normalizeVisibleMessagesForTurn(visibleRepair, {
         microcompactEnabled: true,
@@ -1677,7 +1806,7 @@ export class QueryLoop {
         microcompactedTranscript.messages
       );
       const baselineEffectiveTokens = Math.max(
-        microcompactedTokens,
+        microcompactedTokens + estimatedOverheadTokens,
         options?.observedInputTokens ?? 0
       );
       shouldEnableCollapse = baselineEffectiveTokens >= collapseTriggerTokens;
@@ -1706,7 +1835,10 @@ export class QueryLoop {
         emergencyCompactLevel: 0
       });
       const rawVisibleTokenCount = estimateQueryProtocolMessagesTokens(uncollapsedTranscript.messages);
-      const rawEffectiveTokenCount = Math.max(rawVisibleTokenCount, options?.observedInputTokens ?? 0);
+      const rawEffectiveTokenCount = Math.max(
+        rawVisibleTokenCount + estimatedOverheadTokens,
+        options?.observedInputTokens ?? 0
+      );
       shouldEnableCollapse = rawEffectiveTokenCount >= collapseTriggerTokens;
       shouldEnableMicrocompact =
         shouldEnableCollapse || rawEffectiveTokenCount >= microcompactTriggerTokens;
@@ -1751,7 +1883,10 @@ export class QueryLoop {
       options?.observedInputTokens != null
         ? Math.max(0, options.observedInputTokens - savedByCompressionTokens)
         : 0;
-    const effectiveTokenCount = Math.max(visibleTokenCount, adjustedObservedInputTokens);
+    const effectiveTokenCount = Math.max(
+      visibleTokenCount + estimatedOverheadTokens,
+      adjustedObservedInputTokens
+    );
 
     if (!options?.forceCompact && effectiveTokenCount <= contextBudget.compactionTriggerTokens) {
       return reusableView;
@@ -1830,13 +1965,14 @@ export class QueryLoop {
       summaryVersion: 3,
       structuredSummary: existingStructuredSummary
         ? {
-          facts: QueryLoop.dedupeTail([...existingStructuredSummary.facts, ...structuredSummary.facts], 12),
+          facts: QueryLoop.dedupeHeadTail([...existingStructuredSummary.facts, ...structuredSummary.facts], 4, 12),
           completedActions: QueryLoop.dedupeTail(
             [...existingStructuredSummary.completedActions, ...structuredSummary.completedActions],
             12
           ),
-          openQuestions: QueryLoop.dedupeTail(
+          openQuestions: QueryLoop.dedupeHeadTail(
             [...existingStructuredSummary.openQuestions, ...structuredSummary.openQuestions],
+            4,
             12
           ),
           filesTouched: QueryLoop.dedupeTail(
@@ -1851,8 +1987,9 @@ export class QueryLoop {
             [...existingStructuredSummary.skillsUsed, ...structuredSummary.skillsUsed],
             12
           ),
-          skillConstraints: QueryLoop.dedupeTail(
+          skillConstraints: QueryLoop.dedupeHeadTail(
             [...existingStructuredSummary.skillConstraints, ...structuredSummary.skillConstraints],
+            4,
             12
           ),
           skillResourcesLoaded: QueryLoop.dedupeTail(

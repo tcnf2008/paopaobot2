@@ -87,6 +87,7 @@ export type TurnRunContextCache = {
   memoryManifestSignature?: string;
   relevantMemoryNote?: string | null;
   skillDiscoveryNotes?: string[];
+  lastDynamicNoteSignatures?: Record<string, string>;
 };
 
 export type AssembleTurnPromptInput = {
@@ -131,10 +132,9 @@ export class TurnContextAssembler {
     const hasNewConditionalActivation = matchedConditionalSkills.some(
       (skill) => !activeSkillIdsBefore.has(skill.id)
     );
-    const activeSkillsAfterConditionalActivation = this.options.listActiveSkills(
-      workspace.rootPath,
-      session.id
-    );
+    const activeSkillsAfterConditionalActivation = hasNewConditionalActivation
+      ? this.options.listActiveSkills(workspace.rootPath, session.id)
+      : activeSkills;
     const initialSkillSelection = this.selectSkillsForTurn(
       workspace,
       session,
@@ -144,9 +144,10 @@ export class TurnContextAssembler {
       activeSkillsAfterConditionalActivation,
       matchedConditionalSkills.map((skill) => skill.id)
     );
-    for (const candidate of initialSkillSelection.candidates.filter((candidate) =>
+    const autoActivatedCandidates = initialSkillSelection.candidates.filter((candidate) =>
       initialSkillSelection.autoActivatedSkillIds.includes(candidate.skillId)
-    )) {
+    );
+    for (const candidate of autoActivatedCandidates) {
       this.options.activateSkill({
         rootPath: workspace.rootPath,
         workspaceId: workspace.id,
@@ -156,16 +157,22 @@ export class TurnContextAssembler {
         selectionReasons: candidate.reasons
       });
     }
-    const updatedActiveSkills = this.options.listActiveSkills(workspace.rootPath, session.id);
-    const skillSelection = this.selectSkillsForTurn(
-      workspace,
-      session,
-      activeTask,
-      input.initialUserPrompt,
-      activeFilePaths,
-      updatedActiveSkills,
-      matchedConditionalSkills.map((skill) => skill.id)
-    );
+    const updatedActiveSkills =
+      autoActivatedCandidates.length > 0
+        ? this.options.listActiveSkills(workspace.rootPath, session.id)
+        : activeSkillsAfterConditionalActivation;
+    const skillSelection =
+      autoActivatedCandidates.length > 0
+        ? this.selectSkillsForTurn(
+            workspace,
+            session,
+            activeTask,
+            input.initialUserPrompt,
+            activeFilePaths,
+            updatedActiveSkills,
+            matchedConditionalSkills.map((skill) => skill.id)
+          )
+        : initialSkillSelection;
     const finalizedActiveSkills = this.syncActiveSkillLoadLevelsForTurn(
       workspace,
       session,
@@ -258,7 +265,8 @@ export class TurnContextAssembler {
       ),
       finalizedActiveSkills,
       browserSession,
-      isInitialIteration || latestToolWasBrowser
+      isInitialIteration || latestToolWasBrowser,
+      input.runContextCache
     );
 
     return buildQueryTurnPrompt({
@@ -307,7 +315,8 @@ export class TurnContextAssembler {
     activeSkillContentNotes: string[] = [],
     activeSkills: ActiveSkillSnapshot[] = [],
     browserSession: BrowserSessionSnapshot | null = null,
-    includeDetailedBrowserPreview: boolean = true
+    includeDetailedBrowserPreview: boolean = true,
+    runContextCache?: TurnRunContextCache
   ): { staticNotes: string[]; dynamicNotes: string[] } {
     // 静态/低频变动的上下文留在前置 system prefix 中，确保 Prompt Caching 前缀稳定，
     // 同时避免无实质变化的元数据触发尾部 <system-reminder> 在 OpenAI 协议下追加多余的 role="user" 消息。
@@ -329,11 +338,27 @@ export class TurnContextAssembler {
       staticNotes.push(...skillDiscoveryNotes);
     }
 
-    // 每轮可能动态变化的运行时状态放入尾部 dynamicContextNotes
+    // 每轮可能动态变化的运行时状态放入尾部 dynamicContextNotes；
+    // 同一 run() 内未发生实质变化的状态注记跳过重复注入，降低无缓存尾部输入 token 消耗。
     const dynamicNotes: string[] = [];
+    const pushDeduplicatedDynamicNote = (key: string, note: string) => {
+      if (!runContextCache) {
+        dynamicNotes.push(note);
+        return;
+      }
+      if (!runContextCache.lastDynamicNoteSignatures) {
+        runContextCache.lastDynamicNoteSignatures = {};
+      }
+      if (runContextCache.lastDynamicNoteSignatures[key] === note) {
+        return;
+      }
+      runContextCache.lastDynamicNoteSignatures[key] = note;
+      dynamicNotes.push(note);
+    };
 
     if (activeTask) {
-      dynamicNotes.push(
+      pushDeduplicatedDynamicNote(
+        "activeTask",
         [
           `Task id: ${activeTask.id}.`,
           `Task kind: ${activeTask.kind}.`,
@@ -363,11 +388,40 @@ export class TurnContextAssembler {
     }
 
     if (activeSkills.length > 0) {
-      dynamicNotes.push(this.buildActiveSkillsNote(activeSkills));
+      pushDeduplicatedDynamicNote("activeSkills", this.buildActiveSkillsNote(activeSkills));
     }
 
     if (browserSession) {
-      dynamicNotes.push(this.buildBrowserSessionNote(browserSession, includeDetailedBrowserPreview));
+      const browserStateSignature = JSON.stringify([
+        browserSession.status,
+        browserSession.live,
+        browserSession.title ?? "",
+        browserSession.url ?? "",
+        browserSession.lastAction ?? "",
+        browserSession.lastScreenshotPath ?? "",
+        browserSession.textPreview ?? "",
+        browserSession.interactables
+          .slice(0, 8)
+          .map((element) => [element.selector, element.tagName, element.text])
+      ]);
+      if (runContextCache) {
+        if (!runContextCache.lastDynamicNoteSignatures) {
+          runContextCache.lastDynamicNoteSignatures = {};
+        }
+        const prevBrowserSig = runContextCache.lastDynamicNoteSignatures["browserSession"];
+        const prevBrowserDetail = runContextCache.lastDynamicNoteSignatures["browserSessionDetail"] === "1";
+        const needsReinject =
+          prevBrowserSig !== browserStateSignature ||
+          (includeDetailedBrowserPreview && !prevBrowserDetail);
+        if (needsReinject) {
+          runContextCache.lastDynamicNoteSignatures["browserSession"] = browserStateSignature;
+          runContextCache.lastDynamicNoteSignatures["browserSessionDetail"] =
+            includeDetailedBrowserPreview || prevBrowserDetail ? "1" : "0";
+          dynamicNotes.push(this.buildBrowserSessionNote(browserSession, includeDetailedBrowserPreview));
+        }
+      } else {
+        dynamicNotes.push(this.buildBrowserSessionNote(browserSession, includeDetailedBrowserPreview));
+      }
     }
 
     if (
@@ -390,7 +444,10 @@ export class TurnContextAssembler {
       ].filter(Boolean);
 
       if (protocolNotes.length > 0) {
-        dynamicNotes.push(`Transcript protocol notes: ${protocolNotes.join(" ")}`);
+        pushDeduplicatedDynamicNote(
+          "protocolNotes",
+          `Transcript protocol notes: ${protocolNotes.join(" ")}`
+        );
       }
     }
 
@@ -488,6 +545,7 @@ export class TurnContextAssembler {
         .map((skill) => [skill.id, skill] as const)
     );
     const candidateMap = new Map(candidates.map((candidate) => [candidate.skillId, candidate] as const));
+    let updatedAny = false;
     for (const activeSkill of activeSkills) {
       const skill = skillMap.get(activeSkill.skillId);
       if (!skill) {
@@ -512,9 +570,10 @@ export class TurnContextAssembler {
         loadLevel: desiredLoadLevel,
         loadedSections: content.sections.map((section) => section.section)
       });
+      updatedAny = true;
     }
 
-    return this.options.listActiveSkills(workspace.rootPath, session.id);
+    return updatedAny ? this.options.listActiveSkills(workspace.rootPath, session.id) : activeSkills;
   }
 
   private determineDesiredSkillLoadLevel(
