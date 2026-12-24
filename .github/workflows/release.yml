@@ -5,7 +5,6 @@ on:
     tags: ['v*.*.*']
 permissions:
   contents: read
-concurrency: desktop-release
 jobs:
   build:
     strategy:
@@ -13,8 +12,8 @@ jobs:
       matrix:
         include:
           - {os: windows-latest, target: win, format: nsis, arch: x64, ext: exe}
-          - {os: macos-latest, target: mac, format: dmg, arch: arm64, ext: dmg}
-          - {os: macos-latest, target: mac, format: dmg, arch: x64, ext: dmg}
+          - {os: macos-15, target: mac, format: dmg, arch: arm64, ext: dmg}
+          - {os: macos-15, target: mac, format: dmg, arch: x64, ext: dmg}
           - {os: ubuntu-latest, target: linux, format: AppImage, arch: x64, ext: AppImage}
     runs-on: ${{ matrix.os }}
     env:
@@ -42,6 +41,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   publish:
+    concurrency: desktop-release
     needs: build
     runs-on: ubuntu-latest
     permissions:
