@@ -4,17 +4,16 @@ on:
   push:
     tags: ['v*.*.*']
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
         include:
           - {os: windows-latest, target: win, format: nsis, arch: x64, ext: exe}
-          - {os: macos-15-intel, target: mac, format: dmg, arch: arm64, ext: dmg}
-          - {os: macos-15-intel, target: mac, format: dmg, arch: x64, ext: dmg}
+          - {os: ubuntu-latest, target: mac, format: zip, arch: arm64, ext: zip}
+          - {os: ubuntu-latest, target: mac, format: zip, arch: x64, ext: zip}
           - {os: ubuntu-latest, target: linux, format: AppImage, arch: x64, ext: AppImage}
     runs-on: ${{ matrix.os }}
     env:
@@ -27,35 +26,75 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.22.1
-      - name: Verify version
-        shell: bash
-        run: |
-          tag="v$(node -p 'require("./apps/desktop/package.json").version')"
-          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]]
-          echo "TAG=$tag" >> "$GITHUB_ENV"
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - working-directory: apps/desktop
+      - if: matrix.target != 'mac'
+        working-directory: apps/desktop
         shell: bash
         run: |
           pnpm exec electron-builder --${{ matrix.target }} ${{ matrix.format }} --${{ matrix.arch }} --publish never \
             '-c.artifactName=PaopaoBot-${version}-${{ matrix.target }}-${{ matrix.arch }}.${ext}'
-      - name: Publish installer
-        shell: bash
+      - if: matrix.target == 'mac'
+        working-directory: apps/desktop
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # Stage the bundled JavaScript and production modules without a Mac runner.
+          pnpm exec electron-builder --linux --dir --x64 --publish never
+          resources=release/linux-unpacked/resources
+          test -s "$resources/app.asar"
+          if find "$resources" -name '*.node' | grep -q .; then
+            echo 'Native modules require a macOS build'
+            exit 1
+          fi
+          version=$(jq -r .version package.json)
+          electron=$(node -p 'require("electron/package.json").version')
+          mkdir stage
+          echo '{"name":"paopaobot","main":"index.js"}' > stage/package.json
+          touch stage/index.js
+          pnpm dlx @electron/packager@18.3.6 stage PaopaoBot --platform=darwin --arch="$ARCH" \
+            --electron-version="$electron" --app-version="$version" --app-bundle-id=com.paopao.bot \
+            --icon=build/icon.icns --out=release --no-prune
+          bundle="release/PaopaoBot-darwin-$ARCH/PaopaoBot.app/Contents/Resources"
+          mv "$bundle/app" stage-placeholder
+          cp -a "$resources"/app.asar* "$resources/builtin-skills" "$bundle/"
+          cd "release/PaopaoBot-darwin-$ARCH"
+          file PaopaoBot.app/Contents/MacOS/PaopaoBot
+          zip -qry "../PaopaoBot-$version-mac-$ARCH.zip" PaopaoBot.app
+          unzip -tq "../PaopaoBot-$version-mac-$ARCH.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}-${{ matrix.arch }}
+          path: apps/desktop/release/PaopaoBot-*.${{ matrix.ext }}
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    concurrency: desktop-release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: installers
+      - working-directory: installers
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd apps/desktop/release
-          file="PaopaoBot-${TAG#v}-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}"
-          test -s "$file"
-          node -e 'const f=process.argv[1]; console.log(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(f)).digest("hex")+"  "+f)' "$file" > "$file.sha256"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "泡泡Bot $TAG" \
-              --notes '安装包按平台陆续上传。Windows 选择 exe，Mac M 系列选择 arm64.dmg，Intel 选择 x64.dmg，Linux x64 选择 AppImage 并赋予执行权限。sha256 文件用于校验。Windows 和 macOS 未经开发者证书签名，macOS 未公证。' \
-              || gh release view "$TAG" >/dev/null
-          fi
-          # Never mix binaries from different commits in one release.
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-          [[ "$sha" == "$GITHUB_SHA" ]]
-          gh release upload "$TAG" "$file" "$file.sha256"
+          version=$(jq -r .version ../apps/desktop/package.json)
+          tag="v$version"
+          [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == "refs/tags/$tag" ]]
+          for suffix in win-x64.exe mac-arm64.zip mac-x64.zip linux-x64.AppImage; do
+            test -s "PaopaoBot-$version-$suffix"
+          done
+          sha256sum PaopaoBot-* > SHA256SUMS.txt
+          gh release create "$tag" --target "$GITHUB_SHA" --title "泡泡Bot $tag" \
+            --notes 'Windows 选择 exe。Mac M 系列选择 arm64.zip，Intel 选择 x64.zip。Mac 解压后将 .app 拖入 Applications。Linux x64 选择 AppImage，赋予执行权限后运行。Windows 和 macOS 安装包未经开发者证书签名，macOS 未公证。' \
+            PaopaoBot-* SHA256SUMS.txt
