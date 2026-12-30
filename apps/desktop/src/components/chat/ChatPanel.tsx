@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import {
@@ -34,7 +34,7 @@ const FileChangeDiff = lazy(() =>
   }))
 );
 
-const AUTO_SCROLL_THRESHOLD_PX = 80;
+const BOTTOM_TOLERANCE_PX = 1;
 const EXPLORATION_TOOL_NAMES = new Set([
   "Read",
   "Grep",
@@ -1554,16 +1554,11 @@ export function ChatPanel({
     overscan: 6
   });
 
-  function scrollToLatest(behavior: ScrollBehavior = "auto"): void {
-    if (renderListItems.length === 0) {
-      return;
-    }
+  // 流式行可能比视口还高，追加到末尾的内容不应推走正在阅读的文字。
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    item.key !== "streaming-preview" && item.start < (instance.scrollOffset ?? 0);
 
-    rowVirtualizer.scrollToIndex(renderListItems.length - 1, {
-      align: "end",
-      behavior
-    });
-  }
+  const totalSize = rowVirtualizer.getTotalSize();
 
   function syncPinnedState(nextValue: boolean): void {
     pinnedToBottomRef.current = nextValue;
@@ -1573,12 +1568,7 @@ export function ChatPanel({
     }
   }
 
-  useEffect(() => {
-    const element = messageListRef.current;
-    if (!element) {
-      return;
-    }
-
+  useLayoutEffect(() => {
     previousRunningTurnsRef.current = {};
     pinnedToBottomRef.current = true;
     setExpandedTurns({});
@@ -1586,10 +1576,15 @@ export function ChatPanel({
     setIsPinnedToBottom(true);
     setHasUnseenUpdates(false);
     setCopiedSessionId(null);
-    requestAnimationFrame(() => {
-      scrollToLatest();
-    });
   }, [session?.id]);
+
+  // 仅在虚拟列表提交新高度后跟随，避免跨帧定位覆盖用户的滚动。
+  useLayoutEffect(() => {
+    const element = messageListRef.current;
+    if (element && pinnedToBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [session?.id, totalSize, isPinnedToBottom]);
 
   useEffect(() => {
     const runningTurns = Object.fromEntries(
@@ -1635,15 +1630,7 @@ export function ChatPanel({
   }, [renderItems]);
 
   useEffect(() => {
-    if (pinnedToBottomRef.current) {
-      requestAnimationFrame(() => {
-        scrollToLatest();
-      });
-      setHasUnseenUpdates(false);
-      return;
-    }
-
-    if (messages.length > 0 || hasLiveStreamingContent) {
+    if (!pinnedToBottomRef.current && (messages.length > 0 || hasLiveStreamingContent)) {
       setHasUnseenUpdates(true);
     }
   }, [
@@ -1656,16 +1643,6 @@ export function ChatPanel({
     hasLiveStreamingContent
   ]);
 
-  useEffect(() => {
-    if (!pinnedToBottomRef.current) {
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      scrollToLatest();
-    });
-  }, [expandedTurns]);
-
   function handleMessageListScroll(): void {
     const element = messageListRef.current;
     if (!element) {
@@ -1673,7 +1650,7 @@ export function ChatPanel({
     }
 
     const distanceToBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
-    syncPinnedState(distanceToBottom <= AUTO_SCROLL_THRESHOLD_PX);
+    syncPinnedState(distanceToBottom <= BOTTOM_TOLERANCE_PX);
   }
 
   function toggleTurn(turnId: string): void {
@@ -2041,7 +2018,16 @@ export function ChatPanel({
         </div>
       </div>
 
-      <div ref={messageListRef} className="message-list" onScroll={handleMessageListScroll}>
+      <div
+        ref={messageListRef}
+        className="message-list"
+        onScroll={handleMessageListScroll}
+        onWheel={({ deltaY, currentTarget }) => {
+          if (deltaY < 0 && currentTarget.scrollTop > 0 && pinnedToBottomRef.current) {
+            syncPinnedState(false);
+          }
+        }}
+      >
         {renderListItems.length === 0 ? (
           <div className="empty-state premium-empty">
             <div className="sparkle-icon">✨</div>
@@ -2057,7 +2043,8 @@ export function ChatPanel({
           <div
             className="message-list-virtual"
             style={{
-              height: `${rowVirtualizer.getTotalSize()}px`,
+              height: `${totalSize}px`,
+              flexShrink: 0,
               position: "relative",
               width: "100%"
             }}
@@ -2092,10 +2079,7 @@ export function ChatPanel({
           <button
             type="button"
             className="jump-to-latest"
-            onClick={() => {
-              syncPinnedState(true);
-              scrollToLatest("smooth");
-            }}
+            onClick={() => syncPinnedState(true)}
           >
             回到最新
           </button>
