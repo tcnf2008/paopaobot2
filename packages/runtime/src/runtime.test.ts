@@ -3863,7 +3863,8 @@ test("runtime compacts long transcript context using a model-generated summary",
       "utf8"
     )
   );
-  assert.equal(compaction.summaryVersion, 3);
+  assert.equal(compaction.summaryVersion, 4);
+  assert.ok(compaction.contextAnchors.length > 0);
   assert.match(compaction.summaryText, /Session memory 摘要：[\s\S]*Session memory captured completed earlier requests/);
   assert.doesNotMatch(compaction.summaryText, /Legacy compact summary/);
   assert.ok(compaction.structuredSummary.facts.length > 0);

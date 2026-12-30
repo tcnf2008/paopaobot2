@@ -1,3 +1,5 @@
+import { describeAction, readOpenQuestions } from "./structuredCompaction.ts";
+import { buildAnchors, parseSummary } from "./contextAnchors.ts";
 import {
   getTranscriptMessageText,
   getTranscriptToolInput,
@@ -1954,27 +1956,29 @@ export class QueryLoop {
       signal
     );
     signal?.throwIfAborted();
+    const parsed = parseSummary(summaryText);
+    const cutoff = messagesToCompact.at(-1)!.sequenceNo;
+    const prefix = messages.filter(m => m.sequenceNo <= cutoff);
+    const openQuestions = readOpenQuestions(parsed.text) ?? existingStructuredSummary?.openQuestions ?? [];
+    const contextAnchors = buildAnchors(prefix, existingCompaction?.contextAnchors ?? [],
+      parsed.quotes, contextBudget.contextWindowTokens);
+    const actions = [...(existingStructuredSummary?.actions ?? []), ...structuredSummary.actions].slice(-12);
     const compaction: SessionCompactionSnapshot = {
       sessionId: session.id,
       upToSequenceNo: messagesToCompact[messagesToCompact.length - 1].sequenceNo,
       summaryText: QueryLoop.resolveCompactedSummaryText(
-        summaryText,
+        parsed.text,
         existingCompaction,
         contextBudget.compactSummaryMaxTokens
       ),
-      summaryVersion: 3,
+      summaryVersion: 4,
+      contextAnchors,
       structuredSummary: existingStructuredSummary
         ? {
           facts: QueryLoop.dedupeHeadTail([...existingStructuredSummary.facts, ...structuredSummary.facts], 4, 12),
-          completedActions: QueryLoop.dedupeTail(
-            [...existingStructuredSummary.completedActions, ...structuredSummary.completedActions],
-            12
-          ),
-          openQuestions: QueryLoop.dedupeHeadTail(
-            [...existingStructuredSummary.openQuestions, ...structuredSummary.openQuestions],
-            4,
-            12
-          ),
+          actions,
+          completedActions: actions.filter(a => a.status === "succeeded").map(describeAction),
+          openQuestions,
           filesTouched: QueryLoop.dedupeTail(
             [...existingStructuredSummary.filesTouched, ...structuredSummary.filesTouched],
             12
@@ -1997,7 +2001,7 @@ export class QueryLoop {
             12
           )
         }
-        : structuredSummary,
+        : { ...structuredSummary, openQuestions },
       createdAt: new Date().toISOString()
     };
     this.options.transcriptStore.writeCompaction(workspace.id, compaction);

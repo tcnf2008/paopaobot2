@@ -16,6 +16,8 @@ export type BuiltinToolName =
   | "Grep"
   | "Glob"
   | "MemoryRead"
+  | "ContextRead"
+  | "ContextSearch"
   | "MemorySearch"
   | "MemoryWrite"
   | "MemoryDelete"
@@ -45,6 +47,8 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Grep",
   "Glob",
   "MemoryRead",
+  "ContextRead",
+  "ContextSearch",
   "MemorySearch",
   "MemoryWrite",
   "MemoryDelete",
@@ -787,13 +791,30 @@ export type TranscriptFileChangeDisplay = {
 
 export type TranscriptDisplayPayload = TranscriptFileChangeDisplay;
 
+export type ContextAnchor = {
+  sourceMessageId: string;
+  sourceSequenceNo: number;
+  kind: "objective" | "constraint" | "correction" | "decision";
+  content: string;
+  supersededBy?: string;
+};
+
+export type CompactionAction = {
+  toolName: string;
+  status: "succeeded" | "failed" | "cancelled" | "unknown";
+  description: string;
+  evidence: { sequenceNo: number; messageId: string; toolCallId: string; artifactId?: string };
+};
+
 export type SessionCompactionSnapshot = {
+  contextAnchors?: ContextAnchor[];
   sessionId: string;
   upToSequenceNo: number;
   summaryText: string;
   summaryVersion: number;
   structuredSummary: {
     facts: string[];
+    actions?: CompactionAction[];
     completedActions: string[];
     openQuestions: string[];
     filesTouched: string[];

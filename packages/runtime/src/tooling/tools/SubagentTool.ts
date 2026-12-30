@@ -237,6 +237,7 @@ export const SubagentTool = buildTool({
         latestSummary: sidechain.summary
       },
       llmContent: {
+        status: sidechain.status,
         child_session_id: sidechain.childSessionId,
         agent_type: agentType,
         task_id: sidechain.taskId,

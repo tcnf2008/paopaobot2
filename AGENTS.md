@@ -44,6 +44,7 @@
 
 - **文件与命令**：`Read`、`Edit`、`Write`、`Bash`、`Grep`、`Glob`
 - **Web 能力**：`WebFetch`、`WebSearch`
+- **当前会话历史**：`ContextSearch`、`ContextRead`，仅查询当前会话可见正文。V4 压缩快照保存历史用户原文节选及工具执行证据，旧快照按需升级。
 - **记忆系统**：`MemoryRead`、`MemorySearch`、`MemoryWrite`、`MemoryConsolidate`
 - **任务系统**：`TaskCreate`、`TaskList`、`TaskRead`、`TaskUpdate`、`TaskCancel`
 - **技能系统**：`SkillList`、`SkillLoad`、`SkillRun`

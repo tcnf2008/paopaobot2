@@ -38,7 +38,11 @@ import type {
 } from "./types.ts";
 export type { ToolCallPlan } from "./types.ts";
 
+import { ContextReadTool, ContextSearchTool } from "./tools/ContextTools.ts";
+
 const runtimeTools = [
+  ContextReadTool,
+  ContextSearchTool,
   ReadTool,
   GrepTool,
   GlobTool,

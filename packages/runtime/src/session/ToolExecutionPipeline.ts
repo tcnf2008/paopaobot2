@@ -934,7 +934,7 @@ export class ToolExecutionPipeline {
         }
       }
 
-      // transcriptMessages is only consumed by Edit/Write (to check "must read
+      // transcriptMessages is consumed by context history tools and Edit/Write (to check "must read
       // before edit"). Loading the full transcript for every tool execution is
       // wasteful -- load it lazily on first access instead.
       const transcriptStore = this.options.transcriptStore;
@@ -1320,6 +1320,7 @@ export class ToolExecutionPipeline {
         toolCallId: execution.toolCallId,
         toolName: execution.plan.toolName,
         display: result.display ?? null,
+        requiresAction: Boolean(result.contextModifier?.requiresAction),
         budgetTruncated: budget.isBudgetTruncated,
         originalChars: budget.originalChars,
         estimatedTokens: budget.estimatedTokens,
@@ -1343,6 +1344,7 @@ export class ToolExecutionPipeline {
         toolCallId: execution.toolCallId,
         toolName: execution.plan.toolName,
         display: result.display ?? null,
+        requiresAction: Boolean(result.contextModifier?.requiresAction),
         budgetTruncated: budget.isBudgetTruncated,
         originalChars: budget.originalChars,
         estimatedTokens: budget.estimatedTokens,

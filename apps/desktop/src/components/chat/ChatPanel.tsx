@@ -41,6 +41,8 @@ const EXPLORATION_TOOL_NAMES = new Set([
   "Glob",
   "WebFetch",
   "WebSearch",
+  "ContextRead",
+  "ContextSearch",
   "MemoryRead",
   "MemorySearch"
 ]);
@@ -93,6 +95,7 @@ type ExplorationAggregate = {
   searchHits: number;
   filesFound: number;
   webPages: number;
+  historyRead: number;
   memoriesRead: number;
   tasksChecked: number;
   hint: string | null;
@@ -726,6 +729,7 @@ function buildExplorationAggregate(
     searchHits: 0,
     filesFound: 0,
     webPages: 0,
+    historyRead: 0,
     memoriesRead: 0,
     tasksChecked: 0,
     hint: getInputSummary(toolUse ?? message)
@@ -747,13 +751,18 @@ function buildExplorationAggregate(
     return aggregate;
   }
 
-  if (toolName === "WebSearch" || toolName === "MemorySearch") {
+  if (toolName === "WebSearch" || toolName === "MemorySearch" || toolName === "ContextSearch") {
     aggregate.searches = 1;
     return aggregate;
   }
 
   if (toolName === "WebFetch") {
     aggregate.webPages = 1;
+    return aggregate;
+  }
+
+  if (toolName === "ContextRead") {
+    aggregate.historyRead = 1;
     return aggregate;
   }
 
@@ -782,6 +791,7 @@ function appendExplorationAggregate(
     searchHits: current.searchHits + next.searchHits,
     filesFound: current.filesFound + next.filesFound,
     webPages: current.webPages + next.webPages,
+    historyRead: current.historyRead + next.historyRead,
     memoriesRead: current.memoriesRead + next.memoriesRead,
     tasksChecked: current.tasksChecked + next.tasksChecked,
     hint: current.hint ?? next.hint
@@ -808,6 +818,9 @@ function buildExplorationEntry(
   }
   if (aggregate.webPages > 0) {
     parts.push(`查看 ${aggregate.webPages} 个网页`);
+  }
+  if (aggregate.historyRead > 0) {
+    parts.push(`读取 ${aggregate.historyRead} 条会话历史`);
   }
   if (aggregate.memoriesRead > 0) {
     parts.push(`读取 ${aggregate.memoriesRead} 条记忆`);
