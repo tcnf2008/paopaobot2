@@ -16,7 +16,6 @@ export type QueryLoopTransition =
   | "query_model"
   | "continue_with_tool"
   | "respond_to_user"
-  | "await_user"
   | "spawn_subagent"
   | "recover_retry"
   | "error"
@@ -70,11 +69,6 @@ export type QueryLoopTurnEvaluation =
       operations: QueryLoopTurnOperation[];
     }
   | {
-      transition: "repair_task_closure";
-      repairNote: string;
-      trace: QueryTurnTrace | null;
-    }
-  | {
       transition: "continue_length";
       assistantText: string;
       thought?: string | null;
@@ -93,13 +87,6 @@ export type QueryLoopTurnEvaluation =
       trace: QueryTurnTrace | null;
     }
   | {
-      transition: "await_user";
-      assistantText: string;
-      thought?: string | null;
-      thinkingBlocks?: TranscriptThinkingContentBlock[];
-      trace: QueryTurnTrace | null;
-    }
-  | {
       transition: "error";
       errorText: string;
       trace: QueryTurnTrace | null;
@@ -108,17 +95,6 @@ export type QueryLoopTurnEvaluation =
 export type EvaluateTurnInput = {
   decision: QueryTurnDecision | null;
   fallbackPlan: ToolCallPlan | null;
-  lastUserPrompt: string;
-  iterationNo: number;
-  workspaceRoot: string;
-  accessPermission: import("@paopao/shared").AppAccessPermission;
-  session: SessionSnapshot;
-  activeTask: import("@paopao/shared").TaskSnapshot | null;
-  hadSubstantiveWorkThisRun: boolean;
-  substantiveWorkVersion: number;
-  lastTaskUpdateVersion: number;
-  taskClosureRepairCount: number;
   lengthContinuationCount?: number;
   emptyResponseRetryCount?: number;
-  visibleMessages?: TranscriptMessageSnapshot[];
 };

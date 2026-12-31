@@ -956,6 +956,7 @@ export class ToolExecutionPipeline {
         sessionScratchDir: sessionWorkingDirectories.sessionScratchDir,
         appSettings: this.options.getAppSettings(),
         sessionId: session.id,
+        promptId,
         signal: effectiveSignal,
         agentType,
         memoryStore: this.options.memoryStore,

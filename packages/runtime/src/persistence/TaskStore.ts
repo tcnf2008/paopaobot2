@@ -17,6 +17,9 @@ type TaskStoreOptions = {
 };
 
 type CreateTaskInput = {
+  planPromptId?: string;
+  status?: TaskStatus;
+  latestSummary?: string | null;
   workspaceId: string;
   sessionId: string;
   parentTaskId?: string | null;
@@ -40,7 +43,7 @@ type UpdateTaskInput = {
 export class TaskStore {
   constructor(private readonly options: TaskStoreOptions) {}
 
-  // getTask (called by updateTask and getActiveTaskForTurn every turn) used to
+  // getTask (called by updateTask) used to
   // readdirSync the whole project dir + read each candidate file, and listTasks
   // scanned every session's tasks dir on every call. Cache the full task list
   // per workspace; getTask reuses it. createTask/updateTask update the cache in
@@ -116,6 +119,7 @@ export class TaskStore {
       sessionId: input.sessionId,
       parentTaskId: input.parentTaskId ?? null,
       childSessionId: input.childSessionId ?? null,
+      planPromptId: input.planPromptId,
       kind: input.kind,
       title: input.title.trim() || "Task",
       input: input.input.trim(),
@@ -125,8 +129,8 @@ export class TaskStore {
         prompt: input.input.trim(),
         nowIso: now
       }),
-      latestSummary: null,
-      status: "pending",
+      latestSummary: input.latestSummary ?? null,
+      status: input.status ?? "pending",
       errorText: null,
       resolution: null,
       createdAt: now,
@@ -223,6 +227,21 @@ export class TaskStore {
     writeJsonAtomic(taskPath, next);
     this.setCachedTask(rootPath, next);
     return next;
+  }
+
+  getPlan(rootPath: string, sessionId: string, promptId: string | null): TaskSnapshot | null {
+    if (!promptId) return null;
+    return this.listTasks(rootPath).find(task =>
+      task.sessionId === sessionId && task.planPromptId === promptId
+    ) ?? null;
+  }
+
+  deleteTruncatedPlans(rootPath: string, sessionId: string, keptPromptIds: Set<string>): void {
+    for (const task of this.listTasks(rootPath)) {
+      if (task.sessionId === sessionId && task.planPromptId && !keptPromptIds.has(task.planPromptId)) {
+        this.deleteTaskFile(rootPath, task);
+      }
+    }
   }
 
   deleteTasksForSession(rootPath: string, sessionId: string): void {

@@ -40,7 +40,10 @@ export type { ToolCallPlan } from "./types.ts";
 
 import { ContextReadTool, ContextSearchTool } from "./tools/ContextTools.ts";
 
+import { UpdatePlanTool } from "./tools/UpdatePlanTool.ts";
+
 const runtimeTools = [
+  UpdatePlanTool,
   ContextReadTool,
   ContextSearchTool,
   ReadTool,

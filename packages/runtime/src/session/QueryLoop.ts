@@ -55,11 +55,10 @@ import type {
   SubagentHandoff
 } from "../agents/SubagentTypes.ts";
 import {
-  createToolPlanFromInput,
   isConcurrentReadOnlyTool,
   planToolPrompt
 } from "../tooling/registry.ts";
-import type { SessionWorkingDirectories, ToolCallPlan } from "../tooling/types.ts";
+import type { SessionWorkingDirectories } from "../tooling/types.ts";
 import { ToolExecutionPipeline } from "./ToolExecutionPipeline.ts";
 import { TurnContextAssembler, type TurnRunContextCache } from "./TurnContextAssembler.ts";
 import type { LifecycleHookRegistry } from "../hooks/LifecycleHookRegistry.ts";
@@ -301,83 +300,6 @@ type TranscriptView = {
   microcompacted: boolean;
   collapsed: boolean;
 };
-
-const CONTENT_FETCH_VERB_RE = /拉取|抓取|获取|读取|提取|总结|概括|整理|查看/u;
-const CONTENT_FETCH_TARGET_RE = /网页|网站|页面|首页|主页|内容|正文|文章|文档/u;
-const BROWSER_INTERACTION_INTENT_RE =
-  /打开|点击|登录|输入|填写|提交|滚动|截图|浏览器|操作|交互|表单|按键|选择|browser|open|click|scroll|screenshot|inspect|navigate|interactive/iu;
-const HOMEPAGE_HINT_RE = /首页|主页|官网/u;
-
-export function inferWebFetchExtractionMode(
-  url: string,
-  prompt: string
-): "article" | "portal" {
-  if (HOMEPAGE_HINT_RE.test(prompt)) {
-    return "portal";
-  }
-
-  try {
-    const parsed = new URL(url);
-    const pathname = parsed.pathname.trim();
-    if (!pathname || pathname === "/") {
-      return "portal";
-    }
-  } catch {
-    // Ignore malformed URLs here and let tool normalization surface the real error.
-  }
-
-  return "article";
-}
-
-export function shouldRewriteBrowserOpenToWebFetch(
-  plan: ToolCallPlan,
-  prompt: string,
-  context?: {
-    iterationNo?: number;
-    hasAttemptedWebFetch?: boolean;
-    assistantText?: string;
-    hasOtherBrowserToolsPlanned?: boolean;
-  }
-): boolean {
-  if (plan.toolName !== "BrowserOpen") {
-    return false;
-  }
-
-  // 1. 如果已进入后续多轮迭代（模型在根据上一步执行反馈自主调整策略），不要强行改写
-  if (typeof context?.iterationNo === "number" && context.iterationNo > 1) {
-    return false;
-  }
-
-  // 2. 如果历史记录中已经尝试过 WebFetch，绝不再次改写回 WebFetch，避免死循环
-  if (context?.hasAttemptedWebFetch) {
-    return false;
-  }
-
-  // 3. 如果本轮决策中还规划了其他浏览器交互工具（如 BrowserInspect/BrowserAction），说明是一组连贯交互，不予改写
-  if (context?.hasOtherBrowserToolsPlanned) {
-    return false;
-  }
-
-  // 4. 如果模型在本次思考/说明中明确表达了使用浏览器的意图，尊重模型的决策
-  if (context?.assistantText && BROWSER_INTERACTION_INTENT_RE.test(context.assistantText)) {
-    return false;
-  }
-
-  const url = typeof plan.input.url === "string" ? plan.input.url : null;
-  if (!url || !/^https?:\/\//i.test(url)) {
-    return false;
-  }
-
-  const normalizedPrompt = prompt.replace(/\s+/g, "");
-  if (BROWSER_INTERACTION_INTENT_RE.test(normalizedPrompt)) {
-    return false;
-  }
-
-  return (
-    CONTENT_FETCH_VERB_RE.test(normalizedPrompt) &&
-    CONTENT_FETCH_TARGET_RE.test(normalizedPrompt)
-  );
-}
 
 export class QueryLoop {
   private static readonly COMPACTION_RETAIN_RECENT = 12;
@@ -624,7 +546,6 @@ export class QueryLoop {
 
   private readonly sessionMemoryUpdateInFlight = new Map<string, Promise<SessionMemorySnapshot | null>>();
 
-  private static readonly TASK_CLOSURE_REPAIR_MAX_ATTEMPTS = 2;
 
   private static readonly REACTIVE_COMPACTION_MAX_ATTEMPTS = 3;
 
@@ -711,10 +632,6 @@ export class QueryLoop {
     let consecutiveSameToolFailureCount = 0;
     const recentFailureTargetWindow: Array<string | null> = [];
     let doomLoopGuardNotes: string[] = [];
-    let substantiveWorkVersion = 0;
-    let lastTaskUpdateVersion = 0;
-    let taskClosureRepairCount = 0;
-    let taskClosureRepairNotes: string[] = [];
     let lengthContinuationCount = 0;
     let emptyResponseRetryCount = 0;
     let forceDisableThinkingForNextTurn = false;
@@ -911,11 +828,9 @@ export class QueryLoop {
           status: input.resumeReason === "workspace_reopen" && iteration === 1 ? "resuming" : "querying_model"
         });
 
-        const activeTask = this.getActiveTaskForTurn(input.workspace.id, refreshedSession);
-        if (!this.isTaskClosurePending(activeTask, substantiveWorkVersion, lastTaskUpdateVersion)) {
-          taskClosureRepairCount = 0;
-          taskClosureRepairNotes = [];
-        }
+        const activeTask = refreshedSession.kind === "primary"
+          ? this.options.taskStore.getPlan(input.workspace.id, input.sessionId, input.promptId)
+          : null;
         const agentDefinition = this.getSessionAgentDefinition(
           input.workspace.id,
           refreshedSession
@@ -952,10 +867,7 @@ export class QueryLoop {
           agentType,
           appSettings,
           sessionWorkingDirectories,
-          extraContextNotes: [
-            ...taskClosureRepairNotes,
-            ...doomLoopGuardNotes
-          ]
+          extraContextNotes: doomLoopGuardNotes
         });
         const modelTarget: ModelInvocationTarget = {
           modelId: refreshedSession.modelId ?? null,
@@ -1267,19 +1179,8 @@ export class QueryLoop {
                   sessionScratchDir: sessionWorkingDirectories.sessionScratchDir
                 })
               : null,
-          lastUserPrompt: input.initialUserPrompt,
-          iterationNo: iteration,
-          workspaceRoot: input.workspace.rootPath,
-          accessPermission: appSettings.accessPermission,
-          session: refreshedSession,
-          activeTask,
-          hadSubstantiveWorkThisRun: substantiveWorkVersion > 0,
-          substantiveWorkVersion,
-          lastTaskUpdateVersion,
-          taskClosureRepairCount,
           lengthContinuationCount,
-          emptyResponseRetryCount,
-          visibleMessages
+          emptyResponseRetryCount
         });
 
         if (evaluation.transition === "continue_with_tool") {
@@ -1296,28 +1197,6 @@ export class QueryLoop {
             input.promptId,
             input.signal
           );
-          const hasTaskUpdate = toolExecutionResult.executedToolNames.includes("TaskUpdate");
-          const hasNonReadOnlySubstantive = toolExecutionResult.executedToolNames.some(
-            (toolName) =>
-              this.isSubstantiveToolName(toolName) && !isConcurrentReadOnlyTool(toolName)
-          );
-          if (hasTaskUpdate && !hasNonReadOnlySubstantive) {
-            // 同轮已完成 TaskUpdate 且仅伴随只读检查时，不再因只读工具重新触发 TaskClosureRepair
-            lastTaskUpdateVersion = substantiveWorkVersion;
-            taskClosureRepairCount = 0;
-            taskClosureRepairNotes = [];
-          } else {
-            for (const toolName of toolExecutionResult.executedToolNames) {
-              if (toolName === "TaskUpdate") {
-                lastTaskUpdateVersion = substantiveWorkVersion;
-                taskClosureRepairCount = 0;
-                taskClosureRepairNotes = [];
-              }
-              if (this.isSubstantiveToolName(toolName)) {
-                substantiveWorkVersion += 1;
-              }
-            }
-          }
           if (toolExecutionResult.outcome === "requires_action") {
             return;
           }
@@ -1503,20 +1382,6 @@ export class QueryLoop {
           continue;
         }
 
-        if (evaluation.transition === "repair_task_closure") {
-          taskClosureRepairCount += 1;
-          taskClosureRepairNotes = [evaluation.repairNote];
-          this.options.logger.debug(
-            {
-              sessionId: refreshedSession.id,
-              taskId: activeTask?.id ?? null,
-              taskClosureRepairCount
-            },
-            "Injecting task closure repair note"
-          );
-          continue;
-        }
-
         if (evaluation.transition === "respond_to_user") {
           const finalContent = evaluation.thinkingBlocks?.length
             ? [
@@ -1544,36 +1409,6 @@ export class QueryLoop {
             promptId: input.promptId
           });
           this.finishSession(input.workspace, refreshedSession, finalMessage.createdAt, "idle");
-          return;
-        }
-
-        if (evaluation.transition === "await_user") {
-          const waitingContent = evaluation.thinkingBlocks?.length
-            ? [
-                ...evaluation.thinkingBlocks,
-                { type: "text" as const, text: evaluation.assistantText }
-              ]
-            : undefined;
-          const waitingMetadata = {
-            modelId: evaluation.trace?.request.modelId ?? refreshedSession.modelId ?? null,
-            model: evaluation.trace?.request.model ?? null,
-            thinkingEffort:
-              evaluation.trace?.request.thinkingEffort ?? refreshedSession.thinkingEffort ?? null,
-            ...(evaluation.trace ? { trace: evaluation.trace } : {})
-          };
-          const waitingMessage = this.appendMessage(input.workspace, input.sessionId, {
-            role: "assistant",
-            kind: "status",
-            content: waitingContent,
-            contentText: evaluation.assistantText,
-            thought: evaluation.thought ?? undefined,
-            metadata: waitingMetadata,
-            contentJson: evaluation.trace ? { trace: evaluation.trace } : undefined,
-            isSidechain: refreshedSession.kind === "sidechain",
-            taskId: refreshedSession.taskId,
-            promptId: input.promptId
-          });
-          this.finishSession(input.workspace, refreshedSession, waitingMessage.createdAt, "waiting_user");
           return;
         }
 
@@ -2300,11 +2135,8 @@ export class QueryLoop {
         };
       }
       return {
-        transition: "await_user",
-        assistantText:
-          input.iterationNo > 1
-            ? "I reached a state where I need more specific guidance to continue."
-            : "I need a more specific instruction or a concrete command to continue.",
+        transition: "error",
+        errorText: "模型连续返回空响应，请重试。",
         trace
       };
     }
@@ -2319,54 +2151,8 @@ export class QueryLoop {
       };
     }
 
-    const taskClosureRepair = this.buildTaskClosureRepairNote(input);
-    if (taskClosureRepair) {
-      if (input.taskClosureRepairCount < QueryLoop.TASK_CLOSURE_REPAIR_MAX_ATTEMPTS) {
-        return {
-          transition: "repair_task_closure",
-          repairNote: taskClosureRepair,
-          trace
-        };
-      }
-      // 达到最大修复尝试次数后，不再丢弃模型已经生成的最终回复，而是记录警告并降级放行
-      this.options.logger.warn(
-        {
-          sessionId: input.session.id,
-          taskId: input.activeTask?.id ?? null,
-          taskClosureRepairCount: input.taskClosureRepairCount
-        },
-        "Task closure repair limit reached; allowing assistant response through without discarding reply"
-      );
-    }
-
-    const looksLikeCompletionReport =
-      /(?:已完成|已修复|已更新|已创建|已解决|已提交|已保存|修改完成|修复完成|\b(?:done|completed|fixed|updated)\b)/iu.test(
-        assistantText
-      );
-    const hasExplicitBlockerPhrase =
-      /(?:^|[.!?\n]\s*)(?:i\s+)?(?:need a more specific|need more specific|cannot continue|can't continue|please provide|please clarify|could you clarify|which file|which path)/i.test(
-        assistantText
-      ) ||
-      /(?:请提供|需要你提供|需要您提供|无法继续|请问你是|请问您|哪一个文件|哪个文件|哪一个目录|请补充)/u.test(
-        assistantText
-      );
-    const hasPoliteConfirmationPhrase = /(?:请确认|请告知)/u.test(assistantText);
-    const looksBlocked =
-      assistantText.length <= 400 &&
-      !/```/.test(assistantText) &&
-      (hasExplicitBlockerPhrase || (hasPoliteConfirmationPhrase && !looksLikeCompletionReport));
     const thinkingBlocks = this.extractTranscriptThinkingBlocks(input.decision);
     const thought = input.decision?.thought ?? null;
-
-    if (looksBlocked) {
-      return {
-        transition: "await_user",
-        assistantText,
-        thought,
-        thinkingBlocks,
-        trace
-      };
-    }
 
     return {
       transition: "respond_to_user",
@@ -2401,27 +2187,6 @@ export class QueryLoop {
     }
 
     return blocks.length > 0 ? blocks : undefined;
-  }
-
-  private buildTaskClosureRepairNote(input: EvaluateTurnInput): string | null {
-    if (!this.isTaskClosurePending(input.activeTask, input.substantiveWorkVersion, input.lastTaskUpdateVersion)) {
-      return null;
-    }
-
-    const task = input.activeTask;
-    if (!task) {
-      return null;
-    }
-
-    return [
-      "# Task Closure Repair",
-      `当前显式 task ${task.id}（${task.title}）仍然是 ${task.status}，但本轮已经发生了实质性工作。`,
-      "- 在向用户回复之前，必须先使用 TaskUpdate，让 task 状态和真实进展对齐。",
-      "- 如果任务已经完成，更新 status=completed，并填写 latest_summary 与 resolution。resolution 至少应包含 outcome；有实际证据时补 changed_files、verification、risks、requires_user_action。",
-      "- 如果任务被阻塞或失败，更新 status=blocked/failed，并在 latest_summary 与 error_text 里写清原因；只要已经形成了明确结果，也可以一并写 resolution。",
-      "- 如果任务仍在推进中，保持 status=running，并更新 latest_summary 和必要的 plan steps，让 task 反映本轮新进展。",
-      "- 不要直接回复用户，也不要忽略这个修复要求。先把 task 更新到位，再决定下一步。"
-    ].join("\n");
   }
 
   private buildTurnOperations(input: EvaluateTurnInput): QueryLoopTurnOperation[] {
@@ -2489,12 +2254,10 @@ export class QueryLoop {
           continue;
         }
 
-        const rewrittenPlan = this.rewriteToolPlanIfNeeded(plan, input);
-
         operations.push({
           type: "tool_execution",
           execution: {
-            plan: rewrittenPlan,
+            plan,
             toolCallId:
               block.toolCallId ??
               decision.toolCalls?.[block.toolCallIndex]?.id ??
@@ -2555,7 +2318,7 @@ export class QueryLoop {
     const operations: QueryLoopTurnOperation[] = plannedToolCalls.map((plannedToolCall, index) => ({
       type: "tool_execution",
       execution: {
-        plan: this.rewriteToolPlanIfNeeded(plannedToolCall.plan, input),
+        plan: plannedToolCall.plan,
         toolCallId:
           toolCalls[plannedToolCall.toolCallIndex]?.id ??
           (plannedToolCall.toolCallIndex === 0 && decision.toolCallId ? decision.toolCallId : null) ??
@@ -2579,89 +2342,6 @@ export class QueryLoop {
     }
 
     return operations;
-  }
-
-  private rewriteToolPlanIfNeeded(
-    plan: ToolCallPlan,
-    input: Pick<
-      EvaluateTurnInput,
-      "lastUserPrompt" | "workspaceRoot" | "accessPermission" | "iterationNo" | "visibleMessages" | "decision"
-    >
-  ): ToolCallPlan {
-    // 快速短路：绝大多数工具并非 BrowserOpen，避免不必要的历史消息遍历开销
-    if (plan.toolName !== "BrowserOpen") {
-      return plan;
-    }
-
-    const url = typeof plan.input.url === "string" ? plan.input.url : null;
-    if (!url) {
-      return plan;
-    }
-
-    const hasAttemptedWebFetch = Boolean(
-      input.visibleMessages?.some((message) => {
-        if (Array.isArray(message.content)) {
-          if (
-            message.content.some(
-              (block) =>
-                (block?.type === "tool_use" && (block as any)?.name === "WebFetch") ||
-                (block?.type === "tool_result" && (block as any)?.tool_name === "WebFetch")
-            )
-          ) {
-            return true;
-          }
-        }
-        const meta = (message.metadata ?? message.contentJson) as Record<string, unknown> | null | undefined;
-        if (meta?.toolName === "WebFetch") {
-          return true;
-        }
-        if (Array.isArray(meta?.toolCalls)) {
-          return (meta.toolCalls as any[]).some((tc) => tc?.function?.name === "WebFetch");
-        }
-        return false;
-      })
-    );
-
-    const assistantText = this.buildAssistantResponseText(input as EvaluateTurnInput);
-
-    const hasOtherBrowserToolsPlanned = Boolean(
-      input.decision?.plannedToolCalls?.some(
-        (call) =>
-          call.plan.toolName === "BrowserInspect" ||
-          call.plan.toolName === "BrowserAction" ||
-          call.plan.toolName === "BrowserScreenshot"
-      ) ||
-      input.decision?.blocks?.some(
-        (block) =>
-          block.type === "tool_call" &&
-          (block.toolName === "BrowserInspect" ||
-            block.toolName === "BrowserAction" ||
-            block.toolName === "BrowserScreenshot")
-      )
-    );
-
-    if (
-      !shouldRewriteBrowserOpenToWebFetch(plan, input.lastUserPrompt, {
-        iterationNo: input.iterationNo,
-        hasAttemptedWebFetch,
-        assistantText,
-        hasOtherBrowserToolsPlanned
-      })
-    ) {
-      return plan;
-    }
-
-    return createToolPlanFromInput(
-      "WebFetch",
-      {
-        url,
-        extraction_mode: inferWebFetchExtractionMode(url, input.lastUserPrompt)
-      },
-      {
-        workspaceRoot: input.workspaceRoot,
-        accessPermission: input.accessPermission
-      }
-    );
   }
 
   private buildAssistantResponseText(input: EvaluateTurnInput): string {
@@ -3070,65 +2750,6 @@ export class QueryLoop {
     return batch;
   }
 
-  private getActiveTaskForTurn(
-    workspaceRoot: string,
-    session: SessionSnapshot
-  ): TaskSnapshot | null {
-    if (session.taskId) {
-      const linkedTask = this.options.taskStore.getTask(workspaceRoot, session.taskId);
-      if (linkedTask) {
-        return linkedTask;
-      }
-    }
-
-    const candidateTasks = this.options.taskStore
-      .listTasks(workspaceRoot)
-      .filter(
-        (task) =>
-          task.sessionId === session.id &&
-          task.kind === "user_request" &&
-          task.status !== "completed"
-      )
-      .sort((left, right) => {
-        const statusOrder = (status: TaskSnapshot["status"]): number => {
-          switch (status) {
-            case "running":
-              return 0;
-            case "pending":
-              return 1;
-            case "failed":
-              return 2;
-            case "blocked":
-              return 3;
-            case "completed":
-              return 4;
-            default:
-              return 5;
-          }
-        };
-        const statusDelta = statusOrder(left.status) - statusOrder(right.status);
-        if (statusDelta !== 0) {
-          return statusDelta;
-        }
-        return right.updatedAt.localeCompare(left.updatedAt);
-      });
-
-    return candidateTasks[0] ?? null;
-  }
-
-  private isSubstantiveToolName(_toolName: QueryLoopToolExecution["plan"]["toolName"]): boolean {
-    return true;
-  }
-
-  private isTaskClosurePending(
-    _task: TaskSnapshot | null,
-    _substantiveWorkVersion: number,
-    _lastTaskUpdateVersion: number
-  ): boolean {
-    // 显式 Task* 工具已移除，不再因未调用 TaskUpdate 而阻塞最终回复
-    return false;
-  }
-
   private getSessionAgentDefinition(
     rootPath: string,
     session: SessionSnapshot
@@ -3250,6 +2871,15 @@ export class QueryLoop {
     status: SessionSnapshot["status"]
   ): void {
     const finalMessages = this.options.transcriptStore.listMessages(workspace.id, session.id);
+    const plan = session.kind === "primary" && session.latestPromptId
+      ? this.options.taskStore.getPlan(workspace.id, session.id, session.latestPromptId) : null;
+    if (plan?.status === "running") {
+      // An ended turn leaves unfinished steps intact. No inferred business outcome.
+      const updated = this.options.taskStore.updateTask(workspace.id, plan.id, {
+        status: status === "error" ? "failed" : "pending"
+      });
+      this.options.onTaskUpdated(workspace.id, updated);
+    }
     const updatedSession = this.updateSession(workspace, session.id, {
       status,
       lastMessageAt,

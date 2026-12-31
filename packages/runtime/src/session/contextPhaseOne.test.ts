@@ -42,9 +42,10 @@ test("model quotes must be exact user text and malformed trailers retain prose",
   assert.deepEqual(parseSummary("摘要\nANCHORS_JSON:["), { text: "摘要", quotes: [] });
 });
 
-test("explicit go-ahead supersedes an earlier temporary implementation pause", () => {
+test("anchors keep both instructions in order without inferring authorization", () => {
   const anchors = buildAnchors([msg(1, "先别修改代码，只分析。"), msg(2, "方案没问题，请开始实施。")], [], [], 128000);
-  assert.equal(anchors[0]?.supersededBy, "m2");
+  assert.deepEqual(anchors.map(a => a.content), ["先别修改代码，只分析。", "方案没问题，请开始实施。"]);
+  assert.ok(anchors.every(a => !a.supersededBy && a.kind === "objective"));
 });
 
 test("tool requests, errors, skipped results, background and recovered calls are not successes", () => {

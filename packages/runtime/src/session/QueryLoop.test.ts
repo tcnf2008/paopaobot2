@@ -1,159 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  QueryLoop,
-  inferWebFetchExtractionMode,
-  shouldRewriteBrowserOpenToWebFetch
-} from "./QueryLoop.ts";
+import { QueryLoop } from "./QueryLoop.ts";
+import { createToolPlanFromInput } from "../tooling/registry.ts";
 
-test("QueryLoop rewrites content-fetch BrowserOpen requests to WebFetch", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://www.qq.com"
-        },
-        inputJson: "{\"url\":\"https://www.qq.com\"}",
-        inputSummary: "https://www.qq.com",
-        stepTitle: "Open browser page"
-      },
-      "请拉取腾讯首页的内容"
-    ),
-    true
-  );
-});
-
-test("QueryLoop keeps BrowserOpen for explicit browser interaction tasks", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://www.qq.com"
-        },
-        inputJson: "{\"url\":\"https://www.qq.com\"}",
-        inputSummary: "https://www.qq.com",
-        stepTitle: "Open browser page"
-      },
-      "请打开腾讯首页并截图"
-    ),
-    false
-  );
-});
-
-test("QueryLoop does not rewrite BrowserOpen to WebFetch when iterationNo > 1", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://op.jinritemai.com/docs/api-docs/15/7383"
-        },
-        inputJson: "{\"url\":\"https://op.jinritemai.com/docs/api-docs/15/7383\"}",
-        inputSummary: "https://op.jinritemai.com/docs/api-docs/15/7383",
-        stepTitle: "Open browser page"
-      },
-      "请读取下这个文档内容：https://op.jinritemai.com/docs/api-docs/15/7383 整理下接口契约",
-      {
-        iterationNo: 2
-      }
-    ),
-    false
-  );
-});
-
-test("QueryLoop does not rewrite BrowserOpen to WebFetch when WebFetch was already attempted", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://op.jinritemai.com/docs/api-docs/15/7383"
-        },
-        inputJson: "{\"url\":\"https://op.jinritemai.com/docs/api-docs/15/7383\"}",
-        inputSummary: "https://op.jinritemai.com/docs/api-docs/15/7383",
-        stepTitle: "Open browser page"
-      },
-      "请读取下这个文档内容：https://op.jinritemai.com/docs/api-docs/15/7383 整理下接口契约",
-      {
-        hasAttemptedWebFetch: true
-      }
-    ),
-    false
-  );
-});
-
-test("QueryLoop does not rewrite BrowserOpen to WebFetch when assistantText expresses browser intent", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://op.jinritemai.com/docs/api-docs/15/7383"
-        },
-        inputJson: "{\"url\":\"https://op.jinritemai.com/docs/api-docs/15/7383\"}",
-        inputSummary: "https://op.jinritemai.com/docs/api-docs/15/7383",
-        stepTitle: "Open browser page"
-      },
-      "请读取下这个文档内容：https://op.jinritemai.com/docs/api-docs/15/7383 整理下接口契约",
-      {
-        assistantText: "WebFetch 拿不到 JS 渲染的表格，我改用浏览器打开页面读取渲染后的内容。"
-      }
-    ),
-    false
-  );
-  // 英文意图识别测试
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://op.jinritemai.com/docs/api-docs/15/7383"
-        },
-        inputJson: "{\"url\":\"https://op.jinritemai.com/docs/api-docs/15/7383\"}",
-        inputSummary: "https://op.jinritemai.com/docs/api-docs/15/7383",
-        stepTitle: "Open browser page"
-      },
-      "Please read this document: https://op.jinritemai.com/docs/api-docs/15/7383",
-      {
-        assistantText: "WebFetch failed to get dynamic tables. I will open the browser to inspect rendered DOM."
-      }
-    ),
-    false
-  );
-});
-
-test("QueryLoop does not rewrite BrowserOpen to WebFetch when other browser tools are planned in the same turn", () => {
-  assert.equal(
-    shouldRewriteBrowserOpenToWebFetch(
-      {
-        toolName: "BrowserOpen",
-        input: {
-          url: "https://op.jinritemai.com/docs/api-docs/15/7383"
-        },
-        inputJson: "{\"url\":\"https://op.jinritemai.com/docs/api-docs/15/7383\"}",
-        inputSummary: "https://op.jinritemai.com/docs/api-docs/15/7383",
-        stepTitle: "Open browser page"
-      },
-      "请读取下这个文档内容：https://op.jinritemai.com/docs/api-docs/15/7383 整理下接口契约",
-      {
-        hasOtherBrowserToolsPlanned: true
-      }
-    ),
-    false
-  );
-});
-
-test("inferWebFetchExtractionMode prefers portal for homepage fetches", () => {
-  assert.equal(
-    inferWebFetchExtractionMode("https://www.qq.com", "请拉取腾讯首页的内容"),
-    "portal"
-  );
-  assert.equal(
-    inferWebFetchExtractionMode("https://example.com/article/123", "请抓取这篇文章内容"),
-    "article"
-  );
+test("model-selected BrowserOpen is preserved for both structured and legacy tool calls", () => {
+  const loop = QueryLoop.prototype;
+  const plan = createToolPlanFromInput("BrowserOpen", { url: "https://example.com/" }, { workspaceRoot: process.cwd() });
+  for (const blocks of [undefined, [{ type: "tool_call", toolCallIndex: 0, toolName: "BrowserOpen" }]]) {
+    const result = loop["evaluateTurn"]({
+      decision: { plan, blocks, assistantText: "请拉取网站内容", toolCallId: "one", plannedToolCalls: [{ plan, toolCallIndex: 0 }] } as unknown as import("../model/types.ts").QueryTurnDecision,
+      fallbackPlan: null
+    });
+    if (result.transition !== "continue_with_tool") assert.fail(result.transition);
+    const operation = result.operations[0]!;
+    if (operation.type !== "tool_execution") assert.fail(operation.type);
+    assert.equal(operation.execution.plan.toolName, "BrowserOpen");
+  }
 });
 
 test("QueryLoop uses the required model retry backoff schedule", () => {

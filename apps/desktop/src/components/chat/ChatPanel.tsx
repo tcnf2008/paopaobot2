@@ -1,3 +1,4 @@
+import { TaskPlanCard } from "./TaskPlanCard";
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
@@ -973,6 +974,7 @@ function buildRenderItems(
   };
 
   for (const message of messages) {
+    if (getToolName(message) === "UpdatePlan" && message.kind !== "error") continue;
     if (shouldHideSubagentCompletionFromChat(message)) {
       continue;
     }
@@ -1385,6 +1387,7 @@ export function ChatPanel({
   const session = usePaopaoSelector((state) => state.session);
   const appSettings = usePaopaoSelector((state) => state.appSettings);
   const workspaceId = usePaopaoSelector((state) => state.workspace?.id ?? null);
+  const tasks = usePaopaoSelector(state => state.tasks);
   const messages = usePaopaoSelector((state) => state.messages);
   const streamingText = usePaopaoSelector((state) => state.streamingText);
   const streamingThought = usePaopaoSelector((state) => state.streamingThought);
@@ -1788,6 +1791,7 @@ export function ChatPanel({
 
     return (
       <section className="message-turn">
+        <TaskPlanCard task={tasks.find(task => task.planPromptId && task.sessionId === item.userMessage.sessionId && task.planPromptId === item.userMessage.promptId)} />
         {item.isRunning || showProcessDetails ? (
           <div className="execution-shell">
             <div className="execution-divider">

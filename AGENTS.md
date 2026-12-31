@@ -12,6 +12,8 @@
 
 > **基本原则**：不要把 `docs/` 或根目录设计文档里的未来规划直接当成已实现；一切以当前代码和入口文件为准。
 
+> **模型与 Runtime 的职责边界**：由模型结合上下文和真实工具结果理解需求、判断是否继续及如何交付。Runtime 负责工具执行、协议校验、权限审批、资源与循环保护、持久化和展示。禁止用正则或关键词推断业务语义、授权变化或任务状态，禁止据此改写工具选择或最终回复。计划仅用于展示进度，不设置强制验收或证据引用门槛。
+
 ---
 
 ## 2. 快速导航（先看代码再看文档）
@@ -46,7 +48,7 @@
 - **Web 能力**：`WebFetch`、`WebSearch`
 - **当前会话历史**：`ContextSearch`、`ContextRead`，仅查询当前会话可见正文。V4 压缩快照保存历史用户原文节选及工具执行证据，旧快照按需升级。
 - **记忆系统**：`MemoryRead`、`MemorySearch`、`MemoryWrite`、`MemoryConsolidate`
-- **任务系统**：`TaskCreate`、`TaskList`、`TaskRead`、`TaskUpdate`、`TaskCancel`
+- **任务系统**：主会话用 `UpdatePlan` 按 promptId 保存和展示最新计划。模型管理步骤和交付判断，Runtime 不根据自然语言推断业务状态或强制验收。
 - **技能系统**：`SkillList`、`SkillLoad`、`SkillRun`
 - **浏览器**：`BrowserOpen`、`BrowserInspect`、`BrowserAction`、`BrowserScreenshot`
 - **代理与附件**：`Subagent`、`AttachFile`

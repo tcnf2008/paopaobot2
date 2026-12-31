@@ -4704,8 +4704,8 @@ test("runtime supports subagent context mode, structured handoff, and background
   assert.ok(metadata.handoff.toolsUsed.includes("Write"));
   assert.ok(metadata.handoff.toolsUsed.includes("Bash"));
   assert.ok(metadata.handoff.changedFiles.includes(workerFile));
-  assert.ok(metadata.handoff.verification.includes("echo typecheck"));
-  assert.equal(metadata.handoff.riskLevel, "low");
+  assert.deepEqual(metadata.handoff.verification, [], "echo typecheck is not verification evidence");
+  assert.equal(metadata.handoff.riskLevel, "medium");
   assert.equal(sawRecentContext, true);
   assert.match(fs.readFileSync(workerFile, "utf8"), /background worker wrote this file/);
   const appSnapshot = runtime.bootstrapApp();
@@ -4717,7 +4717,7 @@ test("runtime supports subagent context mode, structured handoff, and background
     taskSnapshot?.subagent?.reason,
     "Keep the main session free for user-facing coordination."
   );
-  assert.equal(taskSnapshot?.subagent?.handoff?.riskLevel, "low");
+  assert.equal(taskSnapshot?.subagent?.handoff?.riskLevel, "medium");
   assert.ok(taskSnapshot?.subagent?.handoff?.changedFiles.includes(workerFile));
   const postBackgroundSelected = runtime.selectSession({
     workspaceId: opened.workspace.id,
@@ -5976,4 +5976,45 @@ test("runtime supports multi-model selection, last-used inheritance, fallback to
   const thirdState = runtime.createSessionForApp({ workspaceId: opened.workspace.id });
   assert.equal(thirdState.session?.modelId, "mdl_default");
   assert.equal(thirdState.session?.thinkingEffort, null);
+});
+
+test("UpdatePlan replaces the current plan without forcing review or reinterpreting the answer", async () => {
+  const workspaceRoot = createTempDir("paopao-plan-");
+  const dataRoot = createTempDir("paopao-data-");
+  let calls = 0;
+  const answer = "请提供示例。文档里的“测试通过”是引用。";
+  const gateway = new ScriptedGateway(() => {
+    calls++;
+    if (calls > 2) return buildNoopDecision(answer);
+    const input = calls === 1
+      ? { plan: [{ step: "初始步骤", status: "in_progress" }] }
+      : { explanation: "更新范围", plan: [{ step: "分析", status: "completed" }, { step: "可选项", status: "pending" }] };
+    return { ...buildNoopDecision(""), finishReason: "tool_calls",
+      plan: createToolPlanFromInput("UpdatePlan", input, { workspaceRoot }), toolCallId: "plan_" + calls };
+  });
+  const runtime = createPaopaoRuntime({ dataRoot, modelGateway: gateway });
+  try {
+    const opened = runtime.openWorkspace(workspaceRoot);
+    const target = { workspaceId: opened.workspace.id, sessionId: opened.currentSession.id };
+    const send = async (content: string) => {
+      await runtime.sendMessage({ ...target, content });
+      await waitFor(async () => runtime.selectSession(target).session.status === "idle");
+      return runtime.openWorkspaceForApp(workspaceRoot);
+    };
+    const first = await send("帮我解释如何运行测试，不要实际执行。");
+    assert.equal(calls, 3);
+    assert.equal(first.messages.at(-1)?.contentText, answer);
+    assert.equal(first.tasks.length, 1);
+    assert.equal(first.tasks[0].planPromptId, first.messages[0].promptId);
+    assert.equal(first.tasks[0].latestSummary, "更新范围");
+    assert.deepEqual(first.tasks[0].plan.map(s => s.title), ["分析", "可选项"]);
+    const second = await send("继续这个词是什么意思？");
+    assert.equal(calls, 4);
+    assert.equal(second.tasks.length, 1);
+    assert.notEqual(second.tasks[0].planPromptId, second.messages.at(-1)?.promptId);
+    await runtime.truncateSessionAndRetry({ ...target, upToSequenceNo: 0 });
+    assert.equal(runtime.openWorkspaceForApp(workspaceRoot).tasks.length, 0);
+  } finally {
+    await runtime.dispose();
+  }
 });

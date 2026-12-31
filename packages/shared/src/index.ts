@@ -16,6 +16,7 @@ export type BuiltinToolName =
   | "Grep"
   | "Glob"
   | "MemoryRead"
+  | "UpdatePlan"
   | "ContextRead"
   | "ContextSearch"
   | "MemorySearch"
@@ -47,6 +48,7 @@ export const KNOWN_TOOL_NAMES: ToolName[] = [
   "Grep",
   "Glob",
   "MemoryRead",
+  "UpdatePlan",
   "ContextRead",
   "ContextSearch",
   "MemorySearch",
@@ -563,6 +565,7 @@ export type TaskResolutionSnapshot = {
 };
 
 export type TaskSnapshot = {
+  planPromptId?: string;
   id: string;
   workspaceId: string;
   sessionId: string;

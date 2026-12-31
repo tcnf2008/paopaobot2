@@ -1406,6 +1406,10 @@ export class PaopaoRuntime {
       input.upToSequenceNo
     );
 
+    this.taskStore.deleteTruncatedPlans(input.workspaceId, session.id, new Set(
+      keptMessages.flatMap(message => message.kind === "tool_result" &&
+        message.metadata?.toolName === "UpdatePlan" && message.promptId ? [message.promptId] : [])
+    ));
     const lastMsg = keptMessages[keptMessages.length - 1];
     const latestKeptUserMessage = [...keptMessages]
       .reverse()
@@ -1439,6 +1443,7 @@ export class PaopaoRuntime {
     const sessions = workspaceCache.sessions;
     const currentSession = updatedSession;
     const tasks = this.listWorkspaceTasks(input.workspaceId, true);
+    workspaceCache.tasks = tasks;
 
     this.emitEvent({
       eventType: "workspace.updated",
@@ -3383,9 +3388,9 @@ export class PaopaoRuntime {
         content: automation.prompt,
         awaitCompletion: true
       });
-      session = this.sessionStore.getSession(automation.workspaceRoot, session.id) ?? session;
-      const task = session.taskId ? this.taskStore.getTask(automation.workspaceRoot, session.taskId) : null;
-      const messages = this.transcriptStore.listMessages(automation.workspaceRoot, session.id);
+      session = this.sessionStore.getSession(workspace.id, session.id) ?? session;
+      const task = session.taskId ? this.taskStore.getTask(workspace.id, session.taskId) : null;
+      const messages = this.transcriptStore.listMessages(workspace.id, session.id);
       const summary =
         task?.latestSummary ??
         [...messages]

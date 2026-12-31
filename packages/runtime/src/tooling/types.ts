@@ -75,6 +75,7 @@ export type ToolCommandParseContext = {
 } & ToolPathScope;
 
 export type ToolExecutionContext = {
+  promptId?: string | null;
   workspaceRoot: string;
   workspaceRoots?: string[];
   defaultCwd?: string;

@@ -5523,3 +5523,19 @@ textarea {
     display: none;
   }
 }
+
+.task-plan-card {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--border-heavy);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.task-plan-card summary { cursor: pointer; }
+.task-plan-card > summary { color: var(--text-primary); font-weight: 600; }
+.task-plan-card > :not(summary) { margin-top: 7px; }
+.task-plan-card [data-state="running"] { color: var(--primary-light); }
